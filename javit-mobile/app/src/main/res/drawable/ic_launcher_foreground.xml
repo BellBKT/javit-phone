@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- วงแหวน Arc Reactor ชั้นนอก (Cyan) -->
+    <path
+        android:pathData="M54,20 A34,34 0 1,1 53.99,20 Z"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="2.2"
+        android:fillColor="#00000000" />
+
+    <!-- ส่วนโค้งเกราะทองแดง/ทอง สไตล์ Iron Man -->
+    <path
+        android:pathData="M32,28 A34,34 0 0,1 76,28"
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M76,80 A34,34 0 0,1 32,80"
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+
+    <!-- วงแหวนชั้นกลาง (เรืองแสง Cyan) -->
+    <path
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z"
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.8"
+        android:fillColor="#1600E5FF" />
+
+    <!-- ขีด Arc Reactor 8 ทิศ -->
+    <path
+        android:pathData="M54,22 L54,28 M54,80 L54,86 M22,54 L28,54 M80,54 L86,54 M31,31 L36,36 M72,72 L77,77 M77,31 L72,36 M36,72 L31,77"
+        android:strokeColor="#7DD3FC"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round" />
+
+    <!-- แกนพลังงานสามเหลี่ยม Arc Reactor Mark VI -->
+    <path
+        android:pathData="M39,43 L69,43 L54,70 Z"
+        android:strokeColor="#E0F2FE"
+        android:strokeWidth="2.8"
+        android:strokeLineJoin="round"
+        android:fillColor="#4400E5FF" />
+
+    <!-- จุดพลังงานตรงกลาง -->
+    <path
+        android:pathData="M54,48 A5,5 0 1,1 53.99,48 Z"
+        android:fillColor="#E0F2FE" />
+</vector>
