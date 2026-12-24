@@ -43,12 +43,12 @@ jobs:
           JAVIT_KEY_PASSWORD: ${{ secrets.JAVIT_KEY_PASSWORD }}
         run: |
           for v in KEYSTORE_B64 JAVIT_KEYSTORE_PASSWORD JAVIT_KEY_ALIAS JAVIT_KEY_PASSWORD; do
-            if [ -z "${!v}" ]; then echo "::error::Missing secret for $v (see docs/OWNER_STEPS_M0.md)"; exit 1; fi
+            if [ -z "${!v}" ]; then echo "::notice::No signing secrets, building an unsigned APK"; exit 0; fi
           done
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/javit-release.jks"
           echo "JAVIT_KEYSTORE_FILE=$RUNNER_TEMP/javit-release.jks" >> "$GITHUB_ENV"
 
-      - name: Signed release APK
+      - name: Release APK
         working-directory: javit-mobile
         env:
           JAVIT_KEYSTORE_PASSWORD: ${{ secrets.JAVIT_KEYSTORE_PASSWORD }}
@@ -59,7 +59,10 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p dist-apk
-          cp javit-mobile/app/build/outputs/apk/release/app-release.apk dist-apk/JAVIT-Mobile-Companion.apk
+          f=javit-mobile/app/build/outputs/apk/release/app-release.apk
+          name=BK.apk
+          if [ ! -f "$f" ]; then f=javit-mobile/app/build/outputs/apk/release/app-release-unsigned.apk; name=BK-unsigned.apk; fi
+          cp "$f" "dist-apk/$name"
           cd dist-apk && sha256sum *.apk > SHA256SUMS.txt && ls -lh
 
       - uses: actions/upload-artifact@v4
