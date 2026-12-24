@@ -43,7 +43,7 @@ jobs:
           JAVIT_KEY_PASSWORD: ${{ secrets.JAVIT_KEY_PASSWORD }}
         run: |
           for v in KEYSTORE_B64 JAVIT_KEYSTORE_PASSWORD JAVIT_KEY_ALIAS JAVIT_KEY_PASSWORD; do
-            if [ -z "${!v}" ]; then echo "::notice::No signing secrets, building an unsigned APK"; exit 0; fi
+            if [ -z "${!v}" ]; then echo "::notice::No signing secrets, building a debug APK"; exit 0; fi
           done
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/javit-release.jks"
           echo "JAVIT_KEYSTORE_FILE=$RUNNER_TEMP/javit-release.jks" >> "$GITHUB_ENV"
@@ -54,14 +54,16 @@ jobs:
           JAVIT_KEYSTORE_PASSWORD: ${{ secrets.JAVIT_KEYSTORE_PASSWORD }}
           JAVIT_KEY_ALIAS: ${{ secrets.JAVIT_KEY_ALIAS }}
           JAVIT_KEY_PASSWORD: ${{ secrets.JAVIT_KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+        run: |
+          # without the signing secrets fall back to a debug build: installable, but not updatable in place
+          if [ -n "$JAVIT_KEYSTORE_FILE" ]; then gradle assembleRelease --no-daemon; else gradle assembleDebug --no-daemon; fi
 
       - name: Rename APK
         run: |
           mkdir -p dist-apk
           f=javit-mobile/app/build/outputs/apk/release/app-release.apk
           name=BK.apk
-          if [ ! -f "$f" ]; then f=javit-mobile/app/build/outputs/apk/release/app-release-unsigned.apk; name=BK-unsigned.apk; fi
+          if [ ! -f "$f" ]; then f=javit-mobile/app/build/outputs/apk/release/../debug/app-debug.apk; fi
           cp "$f" "dist-apk/$name"
           cd dist-apk && sha256sum *.apk > SHA256SUMS.txt && ls -lh
 
@@ -71,11 +73,11 @@ jobs:
           path: dist-apk/*
           if-no-files-found: error
 
-      - name: Publish Release (optional)
-        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+      - name: Publish download link
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: mobile-v${{ inputs.version }}
-          name: JAVIT Mobile Companion v${{ inputs.version }} (Android APK)
-          make_latest: "false"
+          tag_name: bk-latest
+          target_commitish: ${{ github.sha }}
+          name: BK latest
+          prerelease: true
           files: dist-apk/*
