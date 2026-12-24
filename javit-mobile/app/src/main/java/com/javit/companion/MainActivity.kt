@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +43,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
@@ -60,12 +62,15 @@ import com.javit.companion.launcher.AppDrawer
 import com.javit.companion.data.model.ConnectionStatus
 import com.javit.companion.data.model.DeviceState
 import com.javit.companion.ui.avatar3d.AvatarAnimState
-import com.javit.companion.ui.avatar3d.FilamentAvatarView
+import com.javit.companion.ui.home.BkHome
 import com.javit.companion.viewmodel.JavitViewModel
 
 class MainActivity : ComponentActivity() {
+    private var homeSignal by mutableIntStateOf(0)
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.hasCategory(Intent.CATEGORY_HOME)) homeSignal++
         applyWindowMode(intent)
     }
 
@@ -85,7 +90,7 @@ class MainActivity : ComponentActivity() {
         applyWindowMode(intent)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF38BDF8))) {
-                JavitCompanionApp()
+                JavitCompanionApp(homeSignal)
             }
         }
     }
@@ -93,70 +98,66 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JavitCompanionApp(vm: JavitViewModel = viewModel()) {
-    var tab by remember { mutableIntStateOf(0) }
+fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
+    var panel by remember { mutableStateOf<Int?>(null) } // null = home screen
     var showApps by remember { mutableStateOf(false) }
-    if (showApps) AppDrawer(onClose = { showApps = false })
     val connStatus by vm.connectionStatus.collectAsState()
     val devState by vm.deviceState.collectAsState()
+    LaunchedEffect(homeSignal) {
+        panel = null
+        showApps = false
+    }
+    if (showApps) AppDrawer(onClose = { showApps = false })
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("BK", fontWeight = FontWeight.Bold) },
-                actions = {
-                    TextButton(onClick = { showApps = true }) { Text("แอป") }
-                    val dotColor = when (connStatus) {
-                        ConnectionStatus.CONNECTED -> Color(0xFF22C55E)
-                        ConnectionStatus.CONNECTING -> Color(0xFFF59E0B)
-                        else -> Color(0xFFEF4444)
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = 14.dp)
-                    ) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
-                        Spacer(Modifier.width(6.dp))
-                        Text(connStatus.labelTh, fontSize = 12.sp)
+    Box(Modifier.fillMaxSize()) {
+        // Home (and its Filament engine) stays alive underneath to avoid create/destroy crashes
+        BkHome(
+            vm, visible = panel == null,
+            onApps = { showApps = true }, onChat = { panel = 0 }, onSettings = { panel = 3 }
+        )
+        panel?.let { tab ->
+            BackHandler { panel = null }
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("BK", fontWeight = FontWeight.Bold) },
+                        navigationIcon = {
+                            IconButton(onClick = { panel = null }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "กลับหน้าหลัก")
+                            }
+                        },
+                        actions = {
+                            Text("บอร์ด: ${connStatus.labelTh}", fontSize = 12.sp, modifier = Modifier.padding(end = 14.dp))
+                        }
+                    )
+                },
+                bottomBar = {
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = tab == 0, onClick = { panel = 0 },
+                            icon = { Icon(Icons.AutoMirrored.Filled.Chat, null) }, label = { Text("แชท") }
+                        )
+                        NavigationBarItem(
+                            selected = tab == 1, onClick = { panel = 1 },
+                            icon = { Icon(Icons.Default.Mic, null) }, label = { Text("เสียงบอร์ด") }
+                        )
+                        NavigationBarItem(
+                            selected = tab == 2, onClick = { panel = 2 },
+                            icon = { Icon(Icons.Default.Tune, null) }, label = { Text("ควบคุม") }
+                        )
+                        NavigationBarItem(
+                            selected = tab == 3, onClick = { panel = 3 },
+                            icon = { Icon(Icons.Default.SettingsEthernet, null) }, label = { Text("ระบบ") }
+                        )
                     }
                 }
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = tab == 0, onClick = { tab = 0 },
-                    icon = { Icon(Icons.Default.Home, null) }, label = { Text("หน้าหลัก") }
-                )
-                NavigationBarItem(
-                    selected = tab == 1, onClick = { tab = 1 },
-                    icon = { Icon(Icons.AutoMirrored.Filled.Chat, null) }, label = { Text("แชท") }
-                )
-                NavigationBarItem(
-                    selected = tab == 2, onClick = { tab = 2 },
-                    icon = { Icon(Icons.Default.Mic, null) }, label = { Text("เสียง") }
-                )
-                NavigationBarItem(
-                    selected = tab == 3, onClick = { tab = 3 },
-                    icon = { Icon(Icons.Default.Tune, null) }, label = { Text("ควบคุม") }
-                )
-                NavigationBarItem(
-                    selected = tab == 4, onClick = { tab = 4 },
-                    icon = { Icon(Icons.Default.SettingsEthernet, null) }, label = { Text("ระบบ") }
-                )
-            }
-        }
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            // เก็บ HomeScreen (และ Filament 3D Engine) ไว้ตลอดไม่สร้าง-ทำลายซ้ำเมื่อสลับแท็บ (แก้แอปเด้งปิด!)
-            HomeScreen(connStatus, devState, vm, isVisible = (tab == 0))
-            if (tab != 0) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            ) { padding ->
+                Box(Modifier.fillMaxSize().padding(padding)) {
                     when (tab) {
-                        1 -> ChatScreen(vm)
-                        2 -> VoiceScreen(connStatus, devState, vm)
-                        3 -> ControlScreen(devState, vm)
-                        4 -> SystemScreen(connStatus, devState, vm)
+                        0 -> ChatScreen(vm)
+                        1 -> VoiceScreen(connStatus, devState, vm)
+                        2 -> ControlScreen(devState, vm)
+                        else -> SystemScreen(connStatus, devState, vm)
                     }
                 }
             }
@@ -172,6 +173,8 @@ private fun VoiceScreen(status: ConnectionStatus, state: DeviceState, vm: JavitV
     val speaking by vm.mobileSpeaking.collectAsState()
     val txPkts by vm.micTxPackets.collectAsState()
     val rxPkts by vm.spkRxPackets.collectAsState()
+    val wakeOn by vm.wakeEnabled.collectAsState()
+    val wakeStatus by vm.wakeStatusText.collectAsState()
 
     var hasMicPerm by remember {
         mutableStateOf(
@@ -214,6 +217,15 @@ private fun VoiceScreen(status: ConnectionStatus, state: DeviceState, vm: JavitV
                     if (mobileMode) "ใช้ไมค์และลำโพงมือถือ (บอร์ดหลักจะปิดไมค์อัตโนมัติป้องกันเสียงซ้ำ)"
                     else "ใช้ไมค์และลำโพงของบอร์ดหลัก ES3C28P ตามปกติ",
                     fontSize = 12.sp, color = Color.Gray
+                )
+                FilterChip(
+                    selected = wakeOn,
+                    onClick = {
+                        if (hasMicPerm) vm.setMobileWakeEnabled(!wakeOn)
+                        else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    enabled = status == ConnectionStatus.CONNECTED,
+                    label = { Text(if (wakeOn) "คำปลุกบอร์ด: เปิด ($wakeStatus)" else "คำปลุกบอร์ด: ปิด") }
                 )
             }
         }
@@ -277,299 +289,6 @@ private fun VoiceScreen(status: ConnectionStatus, state: DeviceState, vm: JavitV
                 Text("เจ้าของเสียง: ${state.audioOwner}", fontSize = 12.sp, color = Color.Gray)
             }
         }
-    }
-}
-
-@Composable
-private fun HomeScreen(status: ConnectionStatus, state: DeviceState, vm: JavitViewModel, isVisible: Boolean = true) {
-    val context = LocalContext.current
-    val msgs by vm.messages.collectAsState()
-    val mobileMode by vm.mobileVoiceActive.collectAsState()
-    val mobileTalking by vm.mobileTalking.collectAsState()
-    val mobileSpeaking by vm.mobileSpeaking.collectAsState()
-    val wakeOn by vm.wakeEnabled.collectAsState()
-    val wakeStatus by vm.wakeStatusText.collectAsState()
-    val reloadKey by vm.modelReloadKey.collectAsState()
-    var previewAnim by remember { mutableStateOf<AvatarAnimState?>(null) }
-
-    var hasMicPerm by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val homePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        val micOk = res[Manifest.permission.RECORD_AUDIO] == true ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        hasMicPerm = micOk
-        if (micOk) vm.setMobileAudioMode(true)
-    }
-    fun requestMicAndNotif() {
-        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        homePermLauncher.launch(perms.toTypedArray())
-    }
-
-    val phoneBusy by vm.busy.collectAsState()
-    val autoAnim = if (phoneBusy) AvatarAnimState.THINKING else AvatarAnimState.from(state, mobileTalking, mobileSpeaking)
-    val activeAnim = previewAnim ?: autoAnim
-
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // หน้าต่างแสดงผลตัวละคร JAVIT 3D (65–70% ของจอ) + วงแหวน JARVIS / Arc Reactor HUD ซ้อนทับด้านบนให้เห็นชัดเจน 100%
-        Card(
-            modifier = Modifier.fillMaxWidth().weight(0.68f),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF0A2040))
-        ) {
-            Box(Modifier.fillMaxSize()) {
-                FilamentAvatarView(
-                    targetState = activeAnim,
-                    modelReloadKey = reloadKey,
-                    active = isVisible,
-                    modifier = Modifier.fillMaxSize()
-                )
-                // วาดวงแหวนโฮโลแกรม JARVIS HUD ทับด้านบน (ไม่บังการแตะหมุนหุ่น เพราะ Canvas ไม่มี pointerInput)
-                StarkHudOverlay(
-                    animState = activeAnim,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Surface(
-                    color = Color(0xAA020C1B),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
-                ) {
-                    Text(
-                        "${state.avatarLabelTh()} • ${activeAnim.labelTh}",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        color = Color(0xFF7DD3FC)
-                    )
-                }
-                if (previewAnim != null) {
-                    TextButton(
-                        onClick = { previewAnim = null },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
-                    ) { Text("กลับอัตโนมัติ", fontSize = 11.sp, color = Color(0xFF38BDF8)) }
-                }
-                Text(
-                    "BK // ONLINE",
-                    fontSize = 10.sp,
-                    color = Color(0xAA7DD3FC),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp)
-                )
-            }
-        }
-
-        // แถบทดสอบ 8 ท่า Animation (แตะเพื่อลองดูท่า 3D ได้ทันที)
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            items(AvatarAnimState.entries) { anim ->
-                FilterChip(
-                    selected = activeAnim == anim,
-                    onClick = { previewAnim = if (previewAnim == anim) null else anim },
-                    label = { Text(anim.clipName, fontSize = 11.sp) }
-                )
-            }
-        }
-
-        // ปุ่มพูดไมค์มือถือ + สวิตช์คำปลุก "จาวิส / Jarvis" วางตรงหน้าหลักเลย!
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val connected = status == ConnectionStatus.CONNECTED
-            val pttColor = when {
-                !connected -> Color(0xFF334155)
-                mobileTalking -> Color(0xFF22C55E)
-                mobileSpeaking -> Color(0xFFA855F7)
-                else -> Color(0xFF0284C7)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1.35f)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(pttColor)
-                    .pointerInput(connected, hasMicPerm, mobileMode) {
-                        if (!connected) return@pointerInput
-                        detectTapGestures(
-                            onPress = {
-                                if (!hasMicPerm) {
-                                    requestMicAndNotif()
-                                    return@detectTapGestures
-                                }
-                                if (!mobileMode) vm.setMobileAudioMode(true)
-                                vm.startMobileTalk()
-                                tryAwaitRelease()
-                                vm.stopMobileTalk()
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (mobileTalking) Icons.Default.GraphicEq else Icons.Default.Mic,
-                        contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        when {
-                            !connected -> "ยังไม่เชื่อมต่อ"
-                            mobileTalking -> "กำลังฟัง..."
-                            mobileSpeaking -> "AI พูดอยู่ (กดแทรก)"
-                            else -> "กดค้างพูดกับจาวิท"
-                        },
-                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp
-                    )
-                }
-            }
-
-            FilterChip(
-                selected = wakeOn,
-                onClick = {
-                    if (!hasMicPerm) {
-                        requestMicAndNotif()
-                    } else {
-                        vm.setMobileWakeEnabled(!wakeOn)
-                    }
-                },
-                enabled = connected,
-                leadingIcon = { Icon(Icons.Default.RecordVoiceOver, null, modifier = Modifier.size(16.dp)) },
-                label = { Text(if (wakeOn) "คำปลุก: เปิด" else "คำปลุก: ปิด", fontSize = 12.sp) },
-                modifier = Modifier.weight(1f).height(46.dp)
-            )
-        }
-
-        Card(Modifier.fillMaxWidth().weight(0.18f), shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.padding(10.dp)) {
-                val last = msgs.lastOrNull()
-                if (wakeOn) {
-                    Text("โหมดคำปลุกมือถือ: $wakeStatus", color = Color(0xFF38BDF8), fontSize = 11.sp)
-                }
-                if (last == null) {
-                    Text("บทสนทนาล่าสุด: ยังไม่มีข้อความ", color = Color.Gray, fontSize = 12.sp)
-                } else {
-                    Text(
-                        "${if (last.role == 'u') "คุณ" else "BK"}: ${last.text}",
-                        fontSize = 12.sp,
-                        maxLines = 2
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** ลวดลายวงแหวนโฮโลแกรมแนว Iron Man / JARVIS HUD (วาดทับบน 3D โดยเว้นตรงกลางให้หุ่นเด่นชัด) */
-@Composable
-private fun StarkHudOverlay(animState: AvatarAnimState, modifier: Modifier = Modifier) {
-    val hudColor = when (animState) {
-        AvatarAnimState.LISTENING -> Color(0xFF22D3EE)
-        AvatarAnimState.THINKING -> Color(0xFFF59E0B)
-        AvatarAnimState.SPEAKING -> Color(0xFF38BDF8)
-        AvatarAnimState.HAPPY -> Color(0xFF34D399)
-        AvatarAnimState.ALERT -> Color(0xFFEF4444)
-        AvatarAnimState.SURPRISED -> Color(0xFFFBBF24)
-        else -> Color(0xFF00E5FF)
-    }
-
-    val infinite = rememberInfiniteTransition(label = "stark_hud")
-    val rotCw by infinite.animateFloat(
-        initialValue = 0f, targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(22000, easing = LinearEasing), RepeatMode.Restart),
-        label = "cw"
-    )
-    val rotCcw by infinite.animateFloat(
-        initialValue = 360f, targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(14000, easing = LinearEasing), RepeatMode.Restart),
-        label = "ccw"
-    )
-
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val center = Offset(w * 0.5f, h * 0.48f)
-        val minDim = minOf(w, h)
-
-        // 1. วงแหวน Arc Reactor / JARVIS HUD ชั้นนอกสุด (หมุนตามเข็ม)
-        val rOuter = minDim * 0.46f
-        rotate(rotCw, pivot = center) {
-            for (deg in 0 until 360 step 90) {
-                drawArc(
-                    color = hudColor.copy(alpha = 0.50f),
-                    startAngle = deg + 8f,
-                    sweepAngle = 58f,
-                    useCenter = false,
-                    topLeft = Offset(center.x - rOuter, center.y - rOuter),
-                    size = Size(rOuter * 2, rOuter * 2),
-                    style = Stroke(width = 4f, cap = StrokeCap.Round)
-                )
-            }
-            for (deg in 0 until 360 step 12) {
-                val rad = Math.toRadians(deg.toDouble())
-                val inner = rOuter - 12f
-                val outer = rOuter - 2f
-                drawLine(
-                    color = hudColor.copy(alpha = 0.35f),
-                    start = Offset(center.x + (inner * kotlin.math.cos(rad)).toFloat(), center.y + (inner * kotlin.math.sin(rad)).toFloat()),
-                    end = Offset(center.x + (outer * kotlin.math.cos(rad)).toFloat(), center.y + (outer * kotlin.math.sin(rad)).toFloat()),
-                    strokeWidth = 2f
-                )
-            }
-        }
-
-        // 2. วงแหวนชั้นกลางแบบเส้นประเรืองแสง (หมุนทวนเข็ม)
-        val rMid = minDim * 0.37f
-        rotate(rotCcw, pivot = center) {
-            for (deg in 0 until 360 step 45) {
-                drawArc(
-                    color = hudColor.copy(alpha = 0.38f),
-                    startAngle = deg + 5f,
-                    sweepAngle = 24f,
-                    useCenter = false,
-                    topLeft = Offset(center.x - rMid, center.y - rMid),
-                    size = Size(rMid * 2, rMid * 2),
-                    style = Stroke(width = 2.5f, cap = StrokeCap.Round)
-                )
-            }
-        }
-
-        // 3. แท่นวงแหวนโฮโลแกรมใต้เท้าหุ่น
-        val padY = h * 0.88f
-        drawOval(
-            color = hudColor.copy(alpha = 0.55f),
-            topLeft = Offset(w * 0.18f, padY - 14f),
-            size = Size(w * 0.64f, 28f),
-            style = Stroke(width = 2.5f)
-        )
-        drawOval(
-            color = hudColor.copy(alpha = 0.25f),
-            topLeft = Offset(w * 0.26f, padY - 8f),
-            size = Size(w * 0.48f, 16f),
-            style = Stroke(width = 1.5f)
-        )
-
-        // 4. กรอบมุม HUD 4 มุม (สีฟ้า Cyan + จุดทอง Stark)
-        val m = 12f
-        val arm = 26f
-        val cCol = hudColor.copy(alpha = 0.72f)
-        drawLine(cCol, Offset(m, m), Offset(m + arm, m), 3f)
-        drawLine(cCol, Offset(m, m), Offset(m, m + arm), 3f)
-        drawLine(cCol, Offset(w - m, m), Offset(w - m - arm, m), 3f)
-        drawLine(cCol, Offset(w - m, m), Offset(w - m, m + arm), 3f)
-        drawLine(cCol, Offset(m, h - m), Offset(m + arm, h - m), 3f)
-        drawLine(cCol, Offset(m, h - m), Offset(m, h - m - arm), 3f)
-        drawLine(cCol, Offset(w - m, h - m), Offset(w - m - arm, h - m), 3f)
-        drawLine(cCol, Offset(w - m, h - m), Offset(w - m, h - m - arm), 3f)
     }
 }
 
@@ -789,7 +508,7 @@ private fun SystemScreen(status: ConnectionStatus, state: DeviceState, vm: Javit
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ตัวละคร 3D (.glb) และประวัติแชท", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                Text("โมเดลปัจจุบัน: ${if (customModel) "ไฟล์ .glb ที่ผู้ใช้เลือกเอง" else "JAVIT 3D เริ่มต้น (8 Animation)"}", fontSize = 12.sp, color = Color.Gray)
+                Text("โมเดลปัจจุบัน: ${if (customModel) "ไฟล์ .glb ที่ผู้ใช้เลือกเอง" else "BK เริ่มต้น"}", fontSize = 12.sp, color = Color.Gray)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { glbPicker.launch(arrayOf("*/*")) },

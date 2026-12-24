@@ -18,6 +18,7 @@ import com.javit.companion.core.ai.GeminiException
 import com.javit.companion.data.audio.JavitAudioEngine
 import com.javit.companion.data.local.mergeHistory
 import com.javit.companion.data.audio.JavitWakeListener
+import com.javit.companion.data.audio.PhoneVoice
 import com.javit.companion.data.local.ChatHistoryStore
 import com.javit.companion.data.model.ChatMessage
 import com.javit.companion.data.model.ConnectionStatus
@@ -116,6 +117,32 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _hasApiKey.value = vault.get("gemini") != null
     }
 
+    val voice = PhoneVoice(application)
+    private var speakAnswer = false
+
+    /** Mic button: start listening, or stop whatever voice activity is running. */
+    fun talk() {
+        if (voice.listening.value || voice.speaking.value) {
+            voice.stop()
+            resumeWake()
+            return
+        }
+        _notice.value = ""
+        wakeListener.setPaused(true) // the board wake word would hold the same microphone
+        voice.listen { text, error ->
+            resumeWake()
+            if (text == null) {
+                _notice.value = error
+            } else {
+                setPhoneMode(true)
+                speakAnswer = true
+                sendMessage(text)
+            }
+        }
+    }
+
+    private fun resumeWake() = wakeListener.setPaused(connectionStatus.value != ConnectionStatus.CONNECTED)
+
     private fun askGemini(history: List<ChatMessage>) {
         val key = vault.get("gemini") ?: return
         _busy.value = true
@@ -126,9 +153,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     agent.reply(key, history.map { Turn(it.role, it.text) })
                 }
                 appendMessage(ChatMessage(role = 'a', text = answer))
+                if (speakAnswer) voice.speak(answer)
             } catch (e: GeminiException) {
                 _notice.value = e.message.orEmpty()
             } finally {
+                speakAnswer = false
                 _busy.value = false
             }
         }
@@ -336,6 +365,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun setVolume(vol: Int) = client.sendCmd("volume", vol.coerceIn(0, 100))
 
     override fun onCleared() {
+        voice.release()
         JavitBackgroundService.stop(getApplication())
         wakeListener.destroy()
         audioEngine.stop()

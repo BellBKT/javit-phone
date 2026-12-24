@@ -145,7 +145,7 @@ private fun loadGlbModel(context: Context, mv: ModelViewer): AvatarAnimationCont
         val bytes = if (isCustom) {
             customFile.readBytes()
         } else {
-            context.assets.open("models/javit_avatar.glb").use { it.readBytes() }
+            context.assets.open("models/bk_avatar.glb").use { it.readBytes() }
         }
         val buffer = ByteBuffer.allocateDirect(bytes.size).apply {
             put(bytes)
@@ -157,13 +157,13 @@ private fun loadGlbModel(context: Context, mv: ModelViewer): AvatarAnimationCont
         if (isCustom) {
             mv.transformToUnitCube()
         } else {
-            // จัดตำแหน่งโมเดล 1.72m ให้ยืนตรงหันหน้าเข้ากล้องเต็มตัวที่จุดหมุน (0, 0, -4)
+            // จัดตำแหน่งโมเดล BK ให้ยืนตรงหันหน้าเข้ากล้องเต็มตัวที่จุดหมุน (0, 0, -4)
             // (ไม่ใช้ transformToUnitCube เพราะ skinned Mixamo bbox ก่อนเล่นอนิเมชันทำให้สเกลเพี้ยน)
             val asset = mv.asset
             if (asset != null) {
                 val tm = mv.engine.transformManager
                 val rootInst = tm.getInstance(asset.root)
-                val s = 1.55f
+                val s = 0.0273f // BK is ~98 units tall in bk_avatar.glb, shown ~2.7 units
                 val m = floatArrayOf(
                     s,    0f,   0f,   0f,
                     0f,   s,    0f,   0f,
