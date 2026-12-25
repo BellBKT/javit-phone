@@ -39,8 +39,14 @@ jobs:
           gradle testDebugUnitTest compileReleaseKotlin --no-daemon --console=plain 2>&1 | tee /tmp/gradle-test.log
           rc=$?
           if [ $rc -ne 0 ]; then
-            grep -E "(^e: |FAILED|AssertionError|Exception|Unresolved|Compilation error|error:)" /tmp/gradle-test.log | tail -n 20 | while IFS= read -r line; do
-              echo "::error::$line"
+            awk '/FAILURE:|What went wrong:|^\* Try:/,/^$/' /tmp/gradle-test.log | head -n 25 | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::$line"
+            done
+            grep -h "<failure" app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | head -n 15 | while IFS= read -r line; do
+              echo "::error::TEST: $line"
+            done
+            tail -n 30 /tmp/gradle-test.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::TAIL: $line"
             done
             exit $rc
           fi
