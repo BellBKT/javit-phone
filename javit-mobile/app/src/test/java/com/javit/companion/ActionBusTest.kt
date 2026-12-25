@@ -13,17 +13,27 @@ class ActionBusTest {
     @Test fun parsesThaiAndEnglishScreenAliases() {
         assertEquals(BkScreen.SmartHome("ห้องนอน"), BkScreenParser.parse("สวิตช์ไฟ", "ห้องนอน"))
         assertEquals(BkScreen.SmartHome(null), BkScreenParser.parse("หน้าสวิชไฟ tuya"))
+        assertEquals(BkScreen.SmartHome(null), BkScreenParser.parse("เครื่องปรับอากาศ"))
         assertEquals(BkScreen.SmartHome(null), BkScreenParser.parse("tuya"))
         assertEquals(BkScreen.SmartHome(null), BkScreenParser.parse("smart_home"))
+        assertEquals(BkScreen.SmartHome(null), BkScreenParser.parse("ac"))
         assertEquals(BkScreen.Memory("กาแฟ"), BkScreenParser.parse("ความจำ", "กาแฟ"))
         assertEquals(BkScreen.Tasks, BkScreenParser.parse("งาน"))
         assertEquals(BkScreen.Tasks, BkScreenParser.parse("เตือนความจำ"))
         assertEquals(BkScreen.Apps("line"), BkScreenParser.parse("แอป", "line"))
         assertEquals(BkScreen.Chat, BkScreenParser.parse("แชท"))
+        assertEquals(BkScreen.Chat, BkScreenParser.parse("ข้อความ"))
         assertEquals(BkScreen.System, BkScreenParser.parse("ตั้งค่า"))
         assertEquals(BkScreen.Home, BkScreenParser.parse("หน้าแรก"))
-        assertNull(BkScreenParser.parse("unknown_panel"))
-        assertNull(BkScreenParser.parse("   "))
+    }
+
+    @Test fun rejectsUnrelatedWordsWithoutSubstringFalsePositives() {
+        listOf(
+            "spaceship", "back", "account", "action", "highlight", "flight",
+            "apple", "mapping", "domain", "ไฟล์", "โปรไฟล์", "จำเป็น", "ประจำ", "   "
+        ).forEach { bad ->
+            assertNull("Expected null for '$bad'", BkScreenParser.parse(bad))
+        }
     }
 
     @Test fun openScreenToolUpdatesReactiveState() {

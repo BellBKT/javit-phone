@@ -19,7 +19,20 @@ data class BkSettings(
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
-    fun load(): BkSettings {
+    private val lock = Any()
+
+    fun load(): BkSettings = synchronized(lock) { loadUnlocked() }
+
+    fun save(settings: BkSettings): Boolean = synchronized(lock) { saveUnlocked(settings) }
+
+    /** Atomic read-modify-write so concurrent callers never clobber each other's fields. */
+    fun update(transform: (BkSettings) -> BkSettings): BkSettings = synchronized(lock) {
+        val next = transform(loadUnlocked())
+        saveUnlocked(next)
+        next
+    }
+
+    private fun loadUnlocked(): BkSettings {
         val raw = store.readText { runCatching { JSONObject(it) }.isSuccess } ?: return BkSettings()
         return try {
             val o = JSONObject(raw)
@@ -35,7 +48,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                 phoneMode = o.optBoolean("phoneMode", true),
                 wakeMode = o.optInt("wakeMode", 1).coerceIn(0, 2),
                 consolidate = o.optBoolean("consolidate", false),
-                tuyaRegion = o.optString("tuyaRegion", "sg").ifBlank { "sg" },
+                tuyaRegion = o.optString("tuyaRegion", "sg").lowercase().ifBlank { "sg" },
                 favoritePackages = favs
             )
         } catch (_: Exception) {
@@ -43,12 +56,12 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         }
     }
 
-    fun save(settings: BkSettings): Boolean {
+    private fun saveUnlocked(settings: BkSettings): Boolean {
         val o = JSONObject()
             .put("phoneMode", settings.phoneMode)
             .put("wakeMode", settings.wakeMode.coerceIn(0, 2))
             .put("consolidate", settings.consolidate)
-            .put("tuyaRegion", settings.tuyaRegion.ifBlank { "sg" })
+            .put("tuyaRegion", settings.tuyaRegion.lowercase().ifBlank { "sg" })
             .put("favoritePackages", JSONArray(settings.favoritePackages))
         return store.writeText(o.toString())
     }

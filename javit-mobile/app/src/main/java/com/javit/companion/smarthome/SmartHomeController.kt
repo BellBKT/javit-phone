@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,6 +23,7 @@ class SmartHomeController(
     private val metaStore: AtomicFileStore,
     private val client: TuyaCloudClient = TuyaCloudClient()
 ) {
+    private val roomHintsLock = Any()
     private val roomHints = LinkedHashMap<String, String>()
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<SmartHomeState> = _state.asStateFlow()
@@ -38,45 +40,55 @@ class SmartHomeController(
         val reg = region.trim().lowercase().ifEmpty { "sg" }
         vault.put(KEY_ACCESS_ID, id)
         vault.put(KEY_ACCESS_SECRET, secret)
-        val settings = settingsStore.load().copy(tuyaRegion = reg)
-        settingsStore.save(settings)
+        settingsStore.update { it.copy(tuyaRegion = reg) }
         client.invalidateToken()
-        _state.value = _state.value.copy(
-            configured = id.isNotEmpty() && secret.isNotEmpty(),
-            region = reg,
-            accessIdHint = TuyaConfigImport.maskAccessId(id),
-            notice = if (id.isNotEmpty() && secret.isNotEmpty()) "บันทึก Tuya credentials ลง Keystore แล้ว" else ""
-        )
+        _state.update {
+            it.copy(
+                configured = id.isNotEmpty() && secret.isNotEmpty(),
+                region = reg,
+                accessIdHint = TuyaConfigImport.maskAccessId(id),
+                lastUpdatedMs = 0L,
+                notice = if (id.isNotEmpty() && secret.isNotEmpty()) "บันทึก Tuya credentials ลง Keystore แล้ว" else ""
+            )
+        }
     }
 
     fun clearCredentials() {
         vault.put(KEY_ACCESS_ID, "")
         vault.put(KEY_ACCESS_SECRET, "")
         client.invalidateToken()
-        _state.value = _state.value.copy(
-            configured = false,
-            accessIdHint = "",
-            devices = emptyList(),
-            notice = "ลบ Tuya credentials แล้ว"
-        )
+        _state.update {
+            it.copy(
+                configured = false,
+                accessIdHint = "",
+                devices = emptyList(),
+                lastUpdatedMs = 0L,
+                notice = "ลบ Tuya credentials แล้ว"
+            )
+        }
     }
 
     /** Imports esp32s31 tuya.json: seals cloud keys into Keystore and keeps only room hints on disk. */
     fun importTuyaJson(rawJson: String): String {
         val parsed = TuyaConfigImport.parse(rawJson)
+        if (parsed.credentials == null && parsed.roomByDeviceId.isEmpty()) {
+            throw IllegalArgumentException("ไม่พบกุญแจ Tuya จริงหรือข้อมูลห้องในไฟล์ tuya.json (ตรวจว่าไม่ใช่ไฟล์ตัวอย่าง)")
+        }
         parsed.credentials?.let {
             saveCredentials(it.accessId, it.accessSecret, it.region)
         }
         if (parsed.roomByDeviceId.isNotEmpty()) {
-            roomHints.putAll(parsed.roomByDeviceId)
-            saveRoomHints()
+            synchronized(roomHintsLock) {
+                roomHints.putAll(parsed.roomByDeviceId)
+                saveRoomHintsLocked()
+            }
         }
         val msg = buildString {
             append("นำเข้า tuya.json แล้ว")
-            if (parsed.credentials != null) append(" · บันทึกกุญแจ Tuya ลง Keystore")
+            if (parsed.credentials != null) append(" · บันทึกกุญแจลง Keystore แล้ว (แนะนำลบไฟล์ tuya.json ออกจากเครื่อง)")
             if (parsed.roomByDeviceId.isNotEmpty()) append(" · ห้อง ${parsed.roomByDeviceId.size} อุปกรณ์")
         }
-        _state.value = _state.value.copy(notice = msg)
+        _state.update { it.copy(notice = msg) }
         return msg
     }
 
@@ -86,19 +98,28 @@ class SmartHomeController(
 
     fun refreshBlocking(): List<SmartDevice> {
         val creds = currentCredentials() ?: throw TuyaException("ยังไม่ได้ตั้งค่า Tuya Access ID / Secret")
-        _state.value = _state.value.copy(loading = true, notice = "")
+        _state.update { it.copy(loading = true, notice = "") }
         return try {
-            val devices = client.listDevices(creds, roomHints)
-            _state.value = _state.value.copy(
-                configured = true,
-                loading = false,
-                devices = devices,
-                notice = if (devices.isEmpty()) "ไม่พบอุปกรณ์ในบัญชี Smart Life" else "",
-                lastUpdatedMs = System.currentTimeMillis()
-            )
+            val hintsSnapshot = synchronized(roomHintsLock) { LinkedHashMap(roomHints) }
+            val devices = client.listDevices(creds, hintsSnapshot)
+            _state.update {
+                it.copy(
+                    configured = true,
+                    loading = false,
+                    devices = devices,
+                    notice = if (devices.isEmpty()) "ไม่พบอุปกรณ์ในบัญชี Smart Life" else "",
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+            }
             devices
         } catch (e: Exception) {
-            _state.value = _state.value.copy(loading = false, notice = e.message ?: "โหลดรายการอุปกรณ์ไม่สำเร็จ")
+            _state.update {
+                it.copy(
+                    loading = false,
+                    lastUpdatedMs = System.currentTimeMillis(),
+                    notice = e.message ?: "โหลดรายการอุปกรณ์ไม่สำเร็จ"
+                )
+            }
             throw e
         }
     }
@@ -119,12 +140,10 @@ class SmartHomeController(
                 updateDeviceLocal(dev.copy(hasAcState = true, acPower = if (on) 1 else 0))
             } else {
                 client.sendSwitch(creds, dev, on, channel)
-                val code = dev.primarySwitchCode(channel)
-                val updatedState = dev.state.toMutableMap().apply { if (code.isNotEmpty()) put(code, on) }
-                updateDeviceLocal(dev.copy(state = updatedState))
+                updateDeviceLocal(applySwitchStateLocally(dev, on, channel))
             }
         }.onFailure { e ->
-            _state.value = _state.value.copy(notice = e.message ?: "สั่งอุปกรณ์ไม่สำเร็จ")
+            _state.update { it.copy(notice = e.message ?: "สั่งอุปกรณ์ไม่สำเร็จ") }
         }
     }
 
@@ -134,15 +153,9 @@ class SmartHomeController(
             val dev = _state.value.devices.firstOrNull { it.id == deviceId }
                 ?: throw TuyaException("ไม่พบอุปกรณ์")
             client.sendBrightness(creds, dev, pct)
-            val bCode = TuyaSign.brightCode(dev.statusCodes)
-            val updated = dev.state.toMutableMap().apply {
-                val sw = dev.primarySwitchCode(1)
-                if (sw.isNotEmpty()) put(sw, true)
-                if (bCode.isNotEmpty()) put(bCode, TuyaSign.brightToRaw(pct, bCode == "bright_value_v2"))
-            }
-            updateDeviceLocal(dev.copy(state = updated))
+            updateDeviceLocal(applyBrightnessLocally(dev, pct))
         }.onFailure { e ->
-            _state.value = _state.value.copy(notice = e.message ?: "ปรับความสว่างไม่สำเร็จ")
+            _state.update { it.copy(notice = e.message ?: "ปรับความสว่างไม่สำเร็จ") }
         }
     }
 
@@ -158,20 +171,9 @@ class SmartHomeController(
             val dev = _state.value.devices.firstOrNull { it.id == deviceId }
                 ?: throw TuyaException("ไม่พบอุปกรณ์")
             client.sendAc(creds, dev, power, temp, mode, fan)
-            val nextMode = mode?.let { TuyaSign.acModeCode(it) }?.takeIf { it >= 0 } ?: dev.effectiveAcMode()
-            val nextFan = fan?.let { TuyaSign.acFanCode(it) }?.takeIf { it >= 0 } ?: dev.acWind
-            val nextPower = if (temp != null || mode != null || fan != null) 1 else if (power == false) 0 else 1
-            updateDeviceLocal(
-                dev.copy(
-                    hasAcState = true,
-                    acPower = nextPower,
-                    acTemp = temp ?: dev.effectiveAcTemp(),
-                    acMode = nextMode,
-                    acWind = nextFan
-                )
-            )
+            updateDeviceLocal(applyAcLocally(dev, power, temp, mode, fan))
         }.onFailure { e ->
-            _state.value = _state.value.copy(notice = e.message ?: "สั่งแอร์ไม่สำเร็จ")
+            _state.update { it.copy(notice = e.message ?: "สั่งแอร์ไม่สำเร็จ") }
         }
     }
 
@@ -212,13 +214,13 @@ class SmartHomeController(
                     JSONObject().put("devices", JSONArray(list.map { deviceSummaryJson(it) }))
                 }
                 "read" -> {
-                    val dev = resolveDevice(creds, args.optString("name"))
+                    val dev = resolveDevice(args.optString("name"))
                     val updated = client.readDevice(creds, dev)
                     updateDeviceLocal(updated)
                     deviceSummaryJson(updated)
                 }
                 "set" -> {
-                    val dev = resolveDevice(creds, args.optString("name"))
+                    val dev = resolveDevice(args.optString("name"))
                     val channel = args.optInt("channel", 1)
                     val rawVal = args.optString("value").trim().lowercase()
                     val code = args.optString("code").trim()
@@ -231,30 +233,41 @@ class SmartHomeController(
                         code.isNotEmpty() -> {
                             val v: Any = args.opt("value") ?: true
                             client.sendRawCommand(creds, dev, code, v)
+                            val nextState = dev.state.toMutableMap().apply { put(code, v) }
+                            updateDeviceLocal(dev.copy(state = nextState))
                         }
                         dev.isAc() && (hasAcArgs || rawVal.isNotEmpty()) -> {
-                            val power = parsePowerWord(rawVal, dev.isOn(1))
+                            val power = if (rawVal.isNotEmpty()) {
+                                parsePowerWord(rawVal, dev.isOn(1))
+                                    ?: throw TuyaException("value ต้องเป็น on, off หรือ toggle")
+                            } else {
+                                null
+                            }
                             val temp = if (args.has("temperature") && !args.isNull("temperature")) args.optInt("temperature") else null
                             val mode = args.optString("mode").ifBlank { null }
                             val fan = args.optString("fan").ifBlank { null }
                             client.sendAc(creds, dev, power, temp, mode, fan)
-                            val updated = dev.copy(
-                                hasAcState = true,
-                                acPower = if (hasAcArgs) 1 else if (power == false) 0 else 1,
-                                acTemp = temp ?: dev.effectiveAcTemp(),
-                                acMode = mode?.let { TuyaSign.acModeCode(it) }?.takeIf { it >= 0 } ?: dev.effectiveAcMode()
-                            )
-                            updateDeviceLocal(updated)
+                            updateDeviceLocal(applyAcLocally(dev, power, temp, mode, fan))
                         }
-                        hasColor -> client.sendColor(creds, dev, args.optString("color"))
-                        hasBright -> client.sendBrightness(creds, dev, args.optInt("brightness"))
+                        hasColor || hasBright -> {
+                            var current = dev
+                            if (hasColor) {
+                                val color = args.optString("color")
+                                client.sendColor(creds, current, color)
+                                current = applyColorLocally(current, color)
+                            }
+                            if (hasBright) {
+                                val pct = args.optInt("brightness")
+                                client.sendBrightness(creds, current, pct)
+                                current = applyBrightnessLocally(current, pct)
+                            }
+                            updateDeviceLocal(current)
+                        }
                         rawVal.isNotEmpty() -> {
                             val targetOn = parsePowerWord(rawVal, dev.isOn(channel))
                                 ?: throw TuyaException("value ต้องเป็น on, off หรือ toggle")
                             client.sendSwitch(creds, dev, targetOn, channel)
-                            val swCode = dev.primarySwitchCode(channel)
-                            val nextState = dev.state.toMutableMap().apply { if (swCode.isNotEmpty()) put(swCode, targetOn) }
-                            updateDeviceLocal(dev.copy(state = nextState))
+                            updateDeviceLocal(applySwitchStateLocally(dev, targetOn, channel))
                         }
                         else -> throw TuyaException("ระบุ value (on/off/toggle), brightness, color, หรือ temperature")
                     }
@@ -267,7 +280,73 @@ class SmartHomeController(
         }
     }
 
-    private fun resolveDevice(creds: TuyaCredentials, name: String): SmartDevice {
+    private fun applySwitchStateLocally(dev: SmartDevice, on: Boolean, channel: Int): SmartDevice {
+        val next = dev.state.toMutableMap()
+        if (channel == 0 && dev.channels > 1) {
+            for (ch in 1..dev.channels) {
+                val code = TuyaSign.switchCode(dev.statusCodes, ch)
+                if (code.isNotEmpty()) next[code] = on
+            }
+        } else {
+            val code = dev.primarySwitchCode(channel)
+            if (code.isNotEmpty()) next[code] = on
+        }
+        return dev.copy(state = next)
+    }
+
+    private fun applyBrightnessLocally(dev: SmartDevice, pct: Int): SmartDevice {
+        val bCode = TuyaSign.brightCode(dev.statusCodes)
+        val next = dev.state.toMutableMap().apply {
+            val sw = dev.primarySwitchCode(1)
+            if (sw.isNotEmpty()) put(sw, true)
+            if (bCode.isNotEmpty()) put(bCode, TuyaSign.brightToRaw(pct, bCode == "bright_value_v2"))
+        }
+        return dev.copy(state = next)
+    }
+
+    private fun applyColorLocally(dev: SmartDevice, colorInput: String): SmartDevice {
+        val spec = TuyaSign.parseColor(colorInput) ?: return dev
+        val next = dev.state.toMutableMap()
+        val sw = dev.primarySwitchCode(1)
+        if (sw.isNotEmpty()) next[sw] = true
+        if (spec.isWhite) {
+            val tCode = TuyaSign.tempCode(dev.statusCodes)
+            if (next.containsKey("work_mode")) next["work_mode"] = "white"
+            if (tCode.isNotEmpty()) next[tCode] = TuyaSign.tempToRaw(spec.tempPct, tCode == "temp_value_v2")
+        } else {
+            val cCode = TuyaSign.colourCode(dev.statusCodes)
+            if (next.containsKey("work_mode")) next["work_mode"] = "colour"
+            if (cCode == "colour_data_v2") {
+                next[cCode] = JSONObject().put("h", spec.h).put("s", spec.s).put("v", spec.v)
+            } else if (cCode.isNotEmpty()) {
+                next[cCode] = TuyaSign.colourV1Hex(spec.h, spec.s, spec.v)
+            }
+        }
+        return dev.copy(state = next)
+    }
+
+    private fun applyAcLocally(
+        dev: SmartDevice,
+        power: Boolean?,
+        temp: Int?,
+        mode: String?,
+        fan: String?
+    ): SmartDevice {
+        val parsedMode = mode?.let { TuyaSign.acModeCode(it) }?.takeIf { it >= 0 }
+        var nextMode = parsedMode ?: dev.effectiveAcMode()
+        if (temp != null && parsedMode == null && nextMode == 3) nextMode = 0
+        val nextFan = fan?.let { TuyaSign.acFanCode(it) }?.takeIf { it >= 0 } ?: dev.acWind
+        val nextPower = if (power == false) 0 else 1
+        return dev.copy(
+            hasAcState = true,
+            acPower = nextPower,
+            acTemp = temp ?: dev.effectiveAcTemp(),
+            acMode = nextMode,
+            acWind = nextFan
+        )
+    }
+
+    private fun resolveDevice(name: String): SmartDevice {
         if (_state.value.devices.isEmpty()) refreshBlocking()
         val list = _state.value.devices
         val key = TuyaSign.normWord(name)
@@ -276,7 +355,8 @@ class SmartHomeController(
         val partial = list.filter {
             val n = TuyaSign.normWord(it.name)
             val r = TuyaSign.normWord(it.room)
-            n.contains(key) || key.contains(n) || (key.length >= 3 && r.contains(key))
+            (n.isNotEmpty() && (n.contains(key) || key.contains(n))) ||
+                (key.length >= 3 && r.isNotEmpty() && r.contains(key))
         }
         if (partial.size == 1) return partial[0]
         if (partial.size > 1) {
@@ -316,8 +396,12 @@ class SmartHomeController(
     }
 
     private fun updateDeviceLocal(updated: SmartDevice) {
-        val next = _state.value.devices.map { if (it.id == updated.id) updated else it }
-        _state.value = _state.value.copy(devices = next, notice = "")
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { if (it.id == updated.id) updated else it },
+                notice = ""
+            )
+        }
     }
 
     private fun currentCredentials(): TuyaCredentials? {
@@ -343,16 +427,18 @@ class SmartHomeController(
         val raw = metaStore.readText { runCatching { JSONObject(it) }.isSuccess } ?: return
         runCatching {
             val rooms = JSONObject(raw).optJSONObject("rooms") ?: return
-            val keys = rooms.keys()
-            while (keys.hasNext()) {
-                val id = keys.next()
-                val room = rooms.optString(id).trim()
-                if (room.isNotEmpty()) roomHints[id] = room
+            synchronized(roomHintsLock) {
+                val keys = rooms.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next()
+                    val room = rooms.optString(id).trim()
+                    if (room.isNotEmpty()) roomHints[id] = room
+                }
             }
         }
     }
 
-    private fun saveRoomHints() {
+    private fun saveRoomHintsLocked() {
         val rooms = JSONObject()
         roomHints.forEach { (k, v) -> rooms.put(k, v) }
         metaStore.writeText(JSONObject().put("rooms", rooms).toString())

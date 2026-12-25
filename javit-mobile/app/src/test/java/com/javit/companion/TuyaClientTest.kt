@@ -59,9 +59,9 @@ class TuyaClientTest {
         assertEquals(4, http.requests.size)
     }
 
-    @Test fun errorMessagesNeverLeakSecrets() {
+    @Test fun errorMessagesScrubSecretsAndTokens() {
         val http = ScriptedTuyaHttp(
-            200 to """{"success":false,"code":1004,"msg":"sign invalid"}"""
+            200 to """{"success":false,"code":1004,"msg":"bad secret SUPER_SECRET_NEVER_LEAK"}"""
         )
         val client = TuyaCloudClient(http, clockMs = { 1700000000000L })
         val err = assertThrows(TuyaException::class.java) { client.listDevices(creds) }
@@ -92,22 +92,27 @@ class TuyaClientTest {
         assertEquals(1, ac.acPower)
     }
 
-    @Test fun irAcFallsBackToV1CommandsOn1106() {
+    @Test fun irAcFallsBackToV1CommandsOn1106AndCoercesFanMode() {
         val http = ScriptedTuyaHttp(
             tokOk,
             200 to """{"success":false,"code":1106,"msg":"permission deny"}""",
             200 to """{"success":true,"result":true}"""
         )
         val client = TuyaCloudClient(http, clockMs = { 1700000000000L })
-        val ac = SmartDevice(id = "ac1", name = "แอร์ห้องนอน", category = "infrared_ac", irHubId = "hub1", irCategoryId = 5)
-        assertTrue(client.sendAc(creds, ac, temp = 24, mode = "cool", fan = "low"))
+        // AC currently in fan mode (3); setting temp without explicit mode must coerce to cool (0)
+        val ac = SmartDevice(
+            id = "ac1", name = "แอร์ห้องนอน", category = "infrared_ac",
+            irHubId = "hub1", irCategoryId = 5, hasAcState = true, acPower = 1, acMode = 3, acTemp = 25
+        )
+        assertTrue(client.sendAc(creds, ac, temp = 24))
         assertTrue(http.requests[1].second.contains("/v2.0/infrareds/hub1/air-conditioners/ac1/scenes/command"))
         assertTrue(http.requests[2].second.contains("/v1.0/devices/ac1/commands"))
         assertTrue(http.requests[2].third.contains("\"PowerOn\""))
+        assertTrue(http.requests[2].third.contains("\"M\""))
         assertTrue(http.requests[2].third.contains("\"T\""))
     }
 
-    @Test fun importTuyaJsonSealsSecretsAndKeepsOnlyRoomHintsOnDisk() {
+    @Test fun importTuyaJsonHandlesBomUppercaseRegionAndSealsSecrets() {
         val dir = Files.createTempDirectory("bk-tuya-import").toFile()
         try {
             val vault = MemorySecretStore()
@@ -115,18 +120,19 @@ class TuyaClientTest {
             val metaFile = File(dir, "tuya_meta.json")
             val controller = SmartHomeController(vault, settingsStore, AtomicFileStore(metaFile))
 
-            val json = """
+            val jsonWithBom = "\uFEFF" + """
             {
-              "cloud": { "region": "sg", "access_id": "real_id_1234", "access_secret": "REAL_SECRET_999" },
+              "cloud": { "region": "SG", "access_id": "real_id_1234", "access_secret": "REAL_SECRET_999" },
               "devices": [
                 { "id": "bf_01", "name": "ไฟเพดาน", "room": "ห้องนั่งเล่น", "dp": "switch_1", "via": "cloud" }
               ]
             }
             """.trimIndent()
 
-            val msg = controller.importTuyaJson(json)
+            val msg = controller.importTuyaJson(jsonWithBom)
             assertTrue(msg.contains("Keystore"))
             assertTrue(controller.configured())
+            assertEquals("sg", settingsStore.load().tuyaRegion)
             assertEquals("real_id_1234", vault.get("tuya_access_id"))
             assertEquals("REAL_SECRET_999", vault.get("tuya_access_secret"))
             assertTrue(metaFile.exists())
@@ -135,35 +141,55 @@ class TuyaClientTest {
             assertFalse(diskText.contains("REAL_SECRET_999"))
             assertFalse(diskText.contains("real_id_1234"))
 
-            // Placeholder example file must not produce credentials
-            val placeholder = TuyaConfigImport.parse("""{"cloud":{"region":"sg","access_id":"YOUR_TUYA_ACCESS_ID","access_secret":"YOUR_TUYA_ACCESS_SECRET"}}""")
-            assertNull(placeholder.credentials)
+            // Placeholder example file (any casing) must not produce credentials and throws on import
+            val placeholderJson = """{"cloud":{"region":"sg","access_id":"your_tuya_access_id","access_secret":"YOUR_TUYA_ACCESS_SECRET"}}"""
+            assertNull(TuyaConfigImport.parse(placeholderJson).credentials)
+            assertThrows(IllegalArgumentException::class.java) { controller.importTuyaJson(placeholderJson) }
             assertThrows(IllegalArgumentException::class.java) { TuyaConfigImport.parse("{not-json") }
         } finally {
             dir.deleteRecursively()
         }
     }
 
-    @Test fun smartHomeToolListsAndSetsDeviceState() {
+    @Test fun smartHomeToolUpdatesAllChannelsBrightnessAndRejectsBadAcValue() {
         val dir = Files.createTempDirectory("bk-tuya-tool").toFile()
         try {
             val vault = MemorySecretStore()
             val settingsStore = BkSettingsStore(AtomicFileStore(File(dir, "settings.json")))
             val http = ScriptedTuyaHttp(
                 tokOk,
-                200 to """{"success":true,"result":{"devices":[{"id":"d1","name":"ไฟเพดานหลัก","category":"kg","online":true,"status":[{"code":"switch_1","value":false}]}]}}""",
+                200 to """{"success":true,"result":{"devices":[
+                    {"id":"d1","name":"ไฟเพดานหลัก","category":"kg","online":true,"status":[{"code":"switch_1","value":false},{"code":"switch_2","value":false}]},
+                    {"id":"b1","name":"หลอดไฟโต๊ะ","category":"dj","online":true,"status":[{"code":"switch_led","value":false},{"code":"bright_value_v2","value":100}]},
+                    {"id":"ac1","name":"แอร์ห้องนอน","category":"infrared_ac","online":true,"status":[]}
+                ]}}""",
+                200 to """{"success":true,"result":true}""",
                 200 to """{"success":true,"result":true}"""
             )
             val controller = SmartHomeController(vault, settingsStore, AtomicFileStore(File(dir, "meta.json")), TuyaCloudClient(http, { 1700000000000L }))
             controller.saveCredentials(creds.accessId, creds.accessSecret, creds.region)
 
             val listed = controller.smartHomeTool().run(JSONObject("""{"action":"list"}"""))
-            assertEquals(1, listed.getJSONArray("devices").length())
+            assertEquals(3, listed.getJSONArray("devices").length())
             assertNotNull(controller.state.value.devices.firstOrNull())
 
-            val setRes = controller.smartHomeTool().run(JSONObject("""{"action":"set","name":"ไฟเพดานหลัก","value":"เปิด"}"""))
-            assertTrue(setRes.optBoolean("ok"))
-            assertTrue(controller.state.value.devices.first().isOn(1))
+            // channel=0 turns ON all channels and updates local UI state for both channels
+            val setAll = controller.smartHomeTool().run(JSONObject("""{"action":"set","name":"ไฟเพดานหลัก","value":"เปิด","channel":0}"""))
+            assertTrue(setAll.optBoolean("ok"))
+            val sw = controller.state.value.devices.first { it.id == "d1" }
+            assertTrue(sw.isOn(1))
+            assertTrue(sw.isOn(2))
+
+            // brightness updates local UI state immediately
+            val setBright = controller.smartHomeTool().run(JSONObject("""{"action":"set","name":"หลอดไฟโต๊ะ","brightness":80}"""))
+            assertTrue(setBright.optBoolean("ok"))
+            val bulb = controller.state.value.devices.first { it.id == "b1" }
+            assertTrue(bulb.isOn(1))
+            assertEquals(80, bulb.brightnessPct())
+
+            // invalid value on AC must return error instead of silently turning AC ON
+            val badAc = controller.smartHomeTool().run(JSONObject("""{"action":"set","name":"แอร์ห้องนอน","value":"banana"}"""))
+            assertTrue(badAc.has("error"))
         } finally {
             dir.deleteRecursively()
         }

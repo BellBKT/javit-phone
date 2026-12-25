@@ -143,12 +143,16 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPhoneMode(on: Boolean) {
         _phoneMode.value = on
-        settingsStore.save(settingsStore.load().copy(phoneMode = on))
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.update { it.copy(phoneMode = on) }
+        }
     }
 
     fun setConsolidateMemory(on: Boolean) {
         _consolidateMemory.value = on
-        settingsStore.save(settingsStore.load().copy(consolidate = on))
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.update { it.copy(consolidate = on) }
+        }
     }
 
     fun setApiKey(key: String) {
@@ -174,11 +178,23 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun importTuyaConfig(uri: Uri) {
         viewModelScope.launch {
             _notice.value = try {
-                val raw = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)!!
-                        .use { it.readBytes().toString(Charsets.UTF_8) }
+                val msg = withContext(Dispatchers.IO) {
+                    val stream = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: throw IllegalArgumentException("เปิดไฟล์ไม่ได้")
+                    val bytes = stream.use { input ->
+                        val cap = 256 * 1024
+                        val buf = ByteArray(cap + 1)
+                        var total = 0
+                        while (total <= cap) {
+                            val n = input.read(buf, total, buf.size - total)
+                            if (n <= 0) break
+                            total += n
+                        }
+                        if (total > cap) throw IllegalArgumentException("ไฟล์ tuya.json ใหญ่เกิน 256 KB")
+                        buf.copyOf(total)
+                    }
+                    smartHome.importTuyaJson(bytes.toString(Charsets.UTF_8))
                 }
-                val msg = smartHome.importTuyaJson(raw)
                 if (smartHome.configured()) smartHome.refresh()
                 msg
             } catch (e: Exception) {
@@ -299,8 +315,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            combine(connectionStatus, mobileTalking, mobileSpeaking) { st, talk, spk ->
-                st != ConnectionStatus.CONNECTED || talk || spk
+            combine(connectionStatus, mobileTalking, mobileSpeaking, audio.listening, audio.speaking) { st, talk, spk, pListen, pSpeak ->
+                st != ConnectionStatus.CONNECTED || talk || spk || pListen || pSpeak
             }.collect { shouldPause ->
                 wakeListener.setPaused(shouldPause)
             }
@@ -416,8 +432,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendMessage(text: String) {
         val clean = text.trim()
-        if (clean.isBlank()) return
-        if (_phoneMode.value && (_busy.value || !_hasApiKey.value)) return
+        if (clean.isBlank()) {
+            audio.clearPendingSpeech()
+            return
+        }
+        if (_phoneMode.value && (_busy.value || !_hasApiKey.value)) {
+            audio.clearPendingSpeech()
+            return
+        }
         appendMessage(ChatMessage(role = 'u', text = clean))
         if (_phoneMode.value) askGemini(_messages.value) else client.sendAsk(clean)
     }

@@ -38,55 +38,60 @@ fun BkScreen.titleTh(): String = when (this) {
 object BkScreenParser {
     val supportedNames = listOf("home", "smart_home", "memory", "tasks", "apps", "chat", "system")
 
+    private val asciiWordRegex = Regex("[a-z0-9]+")
+
     fun parse(raw: String, filter: String? = null): BkScreen? {
-        val norm = raw.trim().lowercase().replace(Regex("[\\s_\\-]+"), "")
-        if (norm.isEmpty()) return null
+        val trimmed = raw.trim().lowercase()
+        if (trimmed.isEmpty()) return null
         val cleanFilter = filter?.trim()?.ifEmpty { null }
 
+        // Split ASCII words BEFORE stripping separators so short tokens ("ac", "app", "main", "bk")
+        // never falsely match substrings inside unrelated words like "spaceship" or "account".
+        val words = asciiWordRegex.findAll(trimmed).map { it.value }.toSet()
+        val compact = trimmed.replace(Regex("[\\s_\\-]+"), "")
+        // Scrub Thai words containing "ไฟ" ("ไฟล์", "โปรไฟล์") so they never trigger SmartHome.
+        val thaiScrubbed = compact.replace("โปรไฟล์", "").replace("ไฟล์", "")
+
         return when {
-            matchesAny(
-                norm,
-                "smarthome", "tuya", "smartlife", "switch", "switches", "light", "lights", "ac",
-                "สวิตช์", "สวิช", "สวิทช์", "ไฟ", "แอร์", "สมาร์ทโฮม", "ทูย่า", "อุปกรณ์บ้าน"
-            ) -> BkScreen.SmartHome(cleanFilter)
+            hasExactWord(words, "smarthome", "tuya", "smartlife", "switch", "switches", "light", "lights", "ac") ||
+                hasCompactExact(compact, "smarthome", "smartlife") ||
+                hasThaiPhrase(
+                    thaiScrubbed,
+                    "สวิตช์", "สวิช", "สวิทช์", "ไฟ", "แอร์", "เครื่องปรับอากาศ",
+                    "ปลั๊ก", "รีโมต", "รีโมท", "สมาร์ทโฮม", "ทูย่า", "อุปกรณ์บ้าน"
+                ) -> BkScreen.SmartHome(cleanFilter)
 
-            matchesAny(
-                norm,
-                "task", "tasks", "reminder", "reminders", "timer", "timers", "todo",
-                "งาน", "เตือน", "แจ้งเตือน", "จับเวลา", "นัดหมาย"
-            ) -> BkScreen.Tasks
+            hasExactWord(words, "task", "tasks", "reminder", "reminders", "timer", "timers", "todo", "alarm") ||
+                hasThaiPhrase(
+                    thaiScrubbed,
+                    "งาน", "เตือน", "แจ้งเตือน", "จับเวลา", "นัดหมาย", "นาฬิกาปลุก"
+                ) -> BkScreen.Tasks
 
-            matchesAny(
-                norm,
-                "memory", "memories", "ltm", "ความจำ", "จำ"
-            ) -> BkScreen.Memory(cleanFilter)
+            hasExactWord(words, "memory", "memories", "ltm") ||
+                hasThaiPhrase(thaiScrubbed, "ความจำ", "บันทึกความจำ", "โน้ต") -> BkScreen.Memory(cleanFilter)
 
-            matchesAny(
-                norm,
-                "app", "apps", "drawer", "launcher", "แอป", "แอพ"
-            ) -> BkScreen.Apps(cleanFilter)
+            hasExactWord(words, "app", "apps", "drawer", "launcher") ||
+                hasThaiPhrase(thaiScrubbed, "แอป", "แอพ") -> BkScreen.Apps(cleanFilter)
 
-            matchesAny(
-                norm,
-                "chat", "history", "message", "messages", "แชท", "สนทนา", "ประวัติ"
-            ) -> BkScreen.Chat
+            hasExactWord(words, "chat", "history", "message", "messages") ||
+                hasThaiPhrase(thaiScrubbed, "แชท", "สนทนา", "ประวัติ", "ข้อความ") -> BkScreen.Chat
 
-            matchesAny(
-                norm,
-                "system", "setting", "settings", "config", "board", "satellite",
-                "ตั้งค่า", "ระบบ", "บอร์ด"
-            ) -> BkScreen.System
+            hasExactWord(words, "system", "setting", "settings", "config", "board", "satellite") ||
+                hasThaiPhrase(thaiScrubbed, "ตั้งค่า", "ระบบ", "บอร์ด") -> BkScreen.System
 
-            matchesAny(
-                norm,
-                "home", "main", "bk", "หน้าแรก", "หน้าหลัก", "โฮม"
-            ) -> BkScreen.Home
+            hasExactWord(words, "home", "main", "bk") ||
+                hasThaiPhrase(thaiScrubbed, "หน้าแรก", "หน้าหลัก", "โฮม") -> BkScreen.Home
 
             else -> null
         }
     }
 
-    private fun matchesAny(norm: String, vararg tokens: String): Boolean {
-        return tokens.any { tok -> norm == tok || (tok.length >= 2 && norm.contains(tok)) }
-    }
+    private fun hasExactWord(words: Set<String>, vararg targets: String): Boolean =
+        targets.any { it in words }
+
+    private fun hasCompactExact(compact: String, vararg targets: String): Boolean =
+        targets.any { compact == it || compact.contains(it) }
+
+    private fun hasThaiPhrase(text: String, vararg phrases: String): Boolean =
+        phrases.any { text.contains(it) }
 }

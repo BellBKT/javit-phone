@@ -5,6 +5,7 @@ import com.javit.companion.core.settings.BkSettingsStore
 import com.javit.companion.storage.AtomicFileStore
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,7 +28,7 @@ class AtomicFileStoreTest {
         }
     }
 
-    @Test fun recoversFromTmpThenBakWhenPrimaryCorrupt() {
+    @Test fun recoversFromTmpThenBakWithoutPoisoningBackup() {
         val dir = Files.createTempDirectory("bk-recover").toFile()
         try {
             val primary = File(dir, "ltm.jsonl")
@@ -40,11 +41,24 @@ class AtomicFileStoreTest {
             bak.writeText("""{"id":1}""", Charsets.UTF_8)
             assertEquals("""{"id":1}""", store.readText(validJson))
             assertEquals("""{"id":1}""", primary.readText(Charsets.UTF_8))
+            // .bak MUST remain valid and never be overwritten with "{broken"
+            assertEquals("""{"id":1}""", bak.readText(Charsets.UTF_8))
 
+            // A second corruption still recovers from the preserved .bak
+            primary.writeText("{broken-again", Charsets.UTF_8)
+            assertEquals("""{"id":1}""", store.readText(validJson))
+
+            // .tmp takes precedence over .bak when valid
             primary.writeText("{broken", Charsets.UTF_8)
             tmp.writeText("""{"id":2}""", Charsets.UTF_8)
             assertEquals("""{"id":2}""", store.readText(validJson))
             assertEquals("""{"id":2}""", primary.readText(Charsets.UTF_8))
+            assertFalse(tmp.exists())
+
+            // Valid primary cleans up any stale .tmp left behind
+            tmp.writeText("""{"id":999}""", Charsets.UTF_8)
+            assertEquals("""{"id":2}""", store.readText(validJson))
+            assertFalse(tmp.exists())
 
             assertTrue(store.deleteAll())
             assertNull(store.readText(validJson))
@@ -53,26 +67,22 @@ class AtomicFileStoreTest {
         }
     }
 
-    @Test fun settingsRoundTripAndDefaultsOnCorrupt() {
+    @Test fun settingsRoundTripUpdateAndRecovery() {
         val dir = Files.createTempDirectory("bk-settings").toFile()
         try {
             val file = File(dir, "settings.json")
             val settingsStore = BkSettingsStore(AtomicFileStore(file))
             assertEquals(BkSettings(), settingsStore.load())
 
-            val updated = BkSettings(
-                phoneMode = false,
-                wakeMode = 2,
-                consolidate = true,
-                tuyaRegion = "us",
-                favoritePackages = listOf("com.example.a", "com.example.b")
-            )
-            assertTrue(settingsStore.save(updated))
-            assertEquals(updated, settingsStore.load())
+            val first = BkSettings(phoneMode = false, wakeMode = 2, consolidate = true, tuyaRegion = "us")
+            assertTrue(settingsStore.save(first))
+            val second = settingsStore.update { it.copy(tuyaRegion = "SG", favoritePackages = listOf("com.example.a")) }
+            assertEquals("sg", second.tuyaRegion)
+            assertEquals(second, settingsStore.load())
 
-            // Corrupt primary recovers previous valid backup
+            // Corrupt primary recovers previous valid backup (`first`)
             file.writeText("not-json", Charsets.UTF_8)
-            assertEquals(BkSettings(), settingsStore.load())
+            assertEquals(first, settingsStore.load())
         } finally {
             dir.deleteRecursively()
         }

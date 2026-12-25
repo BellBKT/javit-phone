@@ -53,12 +53,15 @@ fun SmartHomeCenter(
     val notice by vm.notice.collectAsState()
     val hasKey by vm.hasApiKey.collectAsState()
 
-    var selectedRoom by remember(initialRoomFilter) {
+    var selectedRoom by remember {
         mutableStateOf(initialRoomFilter?.trim()?.ifEmpty { null })
     }
+    LaunchedEffect(initialRoomFilter) {
+        selectedRoom = initialRoomFilter?.trim()?.ifEmpty { null }
+    }
 
-    LaunchedEffect(state.configured) {
-        if (state.configured && state.devices.isEmpty() && !state.loading) {
+    LaunchedEffect(state.configured, state.lastUpdatedMs) {
+        if (state.configured && state.lastUpdatedMs == 0L && !state.loading) {
             vm.refreshSmartHome()
         }
     }
@@ -143,9 +146,10 @@ fun SmartHomeCenter(
                         )
                     }
                     items(rooms) { room ->
+                        val isSelected = selectedRoom != null && room.contains(selectedRoom!!, ignoreCase = true)
                         FilterChip(
-                            selected = selectedRoom != null && room.contains(selectedRoom!!, ignoreCase = true),
-                            onClick = { selectedRoom = if (selectedRoom == room) null else room },
+                            selected = isSelected,
+                            onClick = { selectedRoom = if (isSelected) null else room },
                             label = { Text(room) }
                         )
                     }
@@ -323,18 +327,21 @@ private fun MultiChannelSwitchCard(device: SmartDevice, vm: JavitViewModel) {
                         .background(if (device.online) Color(0xFF22C55E) else Color(0xFF64748B))
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                for (ch in 1..device.channels.coerceAtMost(4)) {
-                    val on = device.isOn(ch)
-                    FilterChip(
-                        selected = on,
-                        onClick = { vm.toggleSmartDevice(device.id, ch) },
-                        label = { Text("ช่อง $ch") },
-                        modifier = Modifier.weight(1f)
-                    )
+            val allChannels = (1..device.channels.coerceAtMost(8)).toList()
+            allChannels.chunked(4).forEach { rowChannels ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowChannels.forEach { ch ->
+                        val on = device.isOn(ch)
+                        FilterChip(
+                            selected = on,
+                            onClick = { vm.toggleSmartDevice(device.id, ch) },
+                            label = { Text("ช่อง $ch") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -344,7 +351,8 @@ private fun MultiChannelSwitchCard(device: SmartDevice, vm: JavitViewModel) {
 @Composable
 private fun AcDeviceCard(device: SmartDevice, vm: JavitViewModel) {
     val isOn = device.isOn(1)
-    val temp = device.effectiveAcTemp()
+    val remoteTemp = device.effectiveAcTemp()
+    var targetTemp by remember(device.id, remoteTemp) { mutableIntStateOf(remoteTemp) }
     val mode = device.effectiveAcMode()
     Card(
         colors = CardDefaults.cardColors(containerColor = if (isOn) Color(0xFF14314A) else Color(0xFF132238)),
@@ -380,16 +388,24 @@ private fun AcDeviceCard(device: SmartDevice, vm: JavitViewModel) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedIconButton(onClick = { vm.setSmartAc(device.id, temp = (temp - 1).coerceAtLeast(16)) }) {
+                OutlinedIconButton(onClick = {
+                    val next = (targetTemp - 1).coerceAtLeast(16)
+                    targetTemp = next
+                    vm.setSmartAc(device.id, temp = next)
+                }) {
                     Icon(Icons.Default.Remove, contentDescription = "ลดอุณหภูมิ")
                 }
                 Text(
-                    "${temp}°C · ${TuyaSign.acModeName(mode).ifEmpty { "cool" }}",
+                    "${targetTemp}°C · ${TuyaSign.acModeName(mode).ifEmpty { "cool" }}",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
                 )
-                OutlinedIconButton(onClick = { vm.setSmartAc(device.id, temp = (temp + 1).coerceAtMost(30)) }) {
+                OutlinedIconButton(onClick = {
+                    val next = (targetTemp + 1).coerceAtMost(30)
+                    targetTemp = next
+                    vm.setSmartAc(device.id, temp = next)
+                }) {
                     Icon(Icons.Default.Add, contentDescription = "เพิ่มอุณหภูมิ")
                 }
             }

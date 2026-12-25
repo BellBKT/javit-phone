@@ -484,6 +484,8 @@ private fun LegacyBoardControls(status: ConnectionStatus, state: DeviceState, vm
     val mobileMode by vm.mobileVoiceActive.collectAsState()
     val talking by vm.mobileTalking.collectAsState()
     val speaking by vm.mobileSpeaking.collectAsState()
+    val txPkts by vm.micTxPackets.collectAsState()
+    val rxPkts by vm.spkRxPackets.collectAsState()
     val wakeOn by vm.wakeEnabled.collectAsState()
     val wakeStatus by vm.wakeStatusText.collectAsState()
     var sliderVol by remember(state.volume) { mutableFloatStateOf(state.volume.toFloat()) }
@@ -492,14 +494,17 @@ private fun LegacyBoardControls(status: ConnectionStatus, state: DeviceState, vm
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var pendingPermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasMicPerm = granted
-        if (granted) vm.setMobileAudioMode(true)
+        if (granted) pendingPermAction?.invoke()
+        pendingPermAction = null
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider()
         Text("ควบคุมบอร์ด ES3C28P เดิม", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+        Text("สถานะบอร์ด: ${state.avatarLabelTh()} • อารมณ์: ${state.emotionLabelTh()}", color = Color.Gray, fontSize = 12.sp)
         Text("ระดับเสียงบอร์ด: ${sliderVol.toInt()}%", fontSize = 12.sp)
         Slider(
             value = sliderVol,
@@ -524,7 +529,10 @@ private fun LegacyBoardControls(status: ConnectionStatus, state: DeviceState, vm
                 onClick = {
                     if (mobileMode) vm.setMobileAudioMode(false)
                     else if (hasMicPerm) vm.setMobileAudioMode(true)
-                    else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    else {
+                        pendingPermAction = { vm.setMobileAudioMode(true) }
+                        permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
                 },
                 enabled = enabled,
                 label = { Text(if (mobileMode) "เสียงผ่านมือถือ: เปิด" else "เสียงผ่านมือถือ: ปิด", fontSize = 12.sp) }
@@ -533,7 +541,10 @@ private fun LegacyBoardControls(status: ConnectionStatus, state: DeviceState, vm
                 selected = wakeOn,
                 onClick = {
                     if (hasMicPerm) vm.setMobileWakeEnabled(!wakeOn)
-                    else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    else {
+                        pendingPermAction = { vm.setMobileWakeEnabled(true) }
+                        permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
                 },
                 enabled = enabled,
                 label = { Text(if (wakeOn) "คำปลุกบอร์ด: $wakeStatus" else "คำปลุกบอร์ด: ปิด", fontSize = 12.sp) }
@@ -543,7 +554,7 @@ private fun LegacyBoardControls(status: ConnectionStatus, state: DeviceState, vm
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .size(92.dp)
+                    .size(116.dp)
                     .clip(CircleShape)
                     .background(if (talking) Color(0xFF22C55E) else if (speaking) Color(0xFFA855F7) else Color(0xFF0284C7))
                     .pointerInput(mobileMode) {
@@ -555,7 +566,20 @@ private fun LegacyBoardControls(status: ConnectionStatus, state: DeviceState, vm
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Text(if (talking) "กำลังฟัง" else "กดค้างพูด", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    when {
+                        talking -> "กำลังฟัง..."
+                        speaking -> "AI กำลังตอบ\n(กดพูดแทรก)"
+                        else -> "กดค้างพูด"
+                    },
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("UDP เสียง: MIC $txPkts / SPK $rxPkts", fontSize = 11.sp, color = Color.Gray)
+                Text("เจ้าของเสียง: ${state.audioOwner}", fontSize = 11.sp, color = Color.Gray)
             }
         }
     }

@@ -107,8 +107,9 @@ data class ImportedTuyaConfig(
  */
 object TuyaConfigImport {
     fun parse(rawJson: String): ImportedTuyaConfig {
+        val cleaned = rawJson.removePrefix("\uFEFF").trim()
         val root = try {
-            JSONObject(rawJson)
+            JSONObject(cleaned)
         } catch (e: Exception) {
             throw IllegalArgumentException("ไฟล์ tuya.json อ่านไม่ได้", e)
         }
@@ -117,8 +118,8 @@ object TuyaConfigImport {
         val creds = if (cloud != null) {
             val id = cloud.optString("access_id").trim()
             val secret = cloud.optString("access_secret").trim()
-            val region = cloud.optString("region", "sg").trim().ifEmpty { "sg" }
-            val isPlaceholder = id.startsWith("YOUR_") || secret.startsWith("YOUR_")
+            val region = cloud.optString("region", "sg").trim().lowercase().ifEmpty { "sg" }
+            val isPlaceholder = id.startsWith("YOUR_", ignoreCase = true) || secret.startsWith("YOUR_", ignoreCase = true)
             if (id.isNotEmpty() && secret.isNotEmpty() && !isPlaceholder && TuyaSign.hostFor(region) != null) {
                 TuyaCredentials(id, secret, region)
             } else {

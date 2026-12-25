@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /** Safe error message for the user/AI: must NEVER contain accessSecret or accessToken. */
 class TuyaException(message: String, val apiCode: Int = 0) : IOException(message)
@@ -52,10 +53,12 @@ class TuyaCloudClient(
     private var tokenUntilMs: Long = 0L
     private var tokenFingerprint: String = ""
 
-    fun invalidateToken() = synchronized(tokenLock) {
-        cachedToken = ""
-        tokenUntilMs = 0L
-        tokenFingerprint = ""
+    fun invalidateToken(onlyIfMatches: String? = null) = synchronized(tokenLock) {
+        if (onlyIfMatches == null || cachedToken == onlyIfMatches) {
+            cachedToken = ""
+            tokenUntilMs = 0L
+            tokenFingerprint = ""
+        }
     }
 
     private fun ensureToken(creds: TuyaCredentials): String = synchronized(tokenLock) {
@@ -70,11 +73,18 @@ class TuyaCloudClient(
         val tok = result?.optString("access_token").orEmpty()
         if (tok.isEmpty()) throw TuyaException("Tuya Cloud ไม่ได้ส่ง token กลับมา")
         val expSec = result?.optLong("expire_time", 7200L) ?: 7200L
-        val safeMarginSec = if (expSec > 300L) expSec - 120L else expSec
+        val safeMarginSec = if (expSec > 300L) expSec - 120L else (expSec - 15L).coerceAtLeast(1L)
         cachedToken = tok
         tokenUntilMs = now + safeMarginSec * 1000L
         tokenFingerprint = fp
         tok
+    }
+
+    private fun scrub(text: String, creds: TuyaCredentials, token: String): String {
+        var out = text
+        if (creds.accessSecret.isNotEmpty()) out = out.replace(creds.accessSecret, "[REDACTED]")
+        if (token.isNotEmpty()) out = out.replace(token, "[REDACTED]")
+        return out
     }
 
     private fun callSigned(
@@ -85,7 +95,7 @@ class TuyaCloudClient(
         tokenCall: Boolean,
         token: String
     ): JSONObject {
-        val host = TuyaSign.hostFor(creds.region)
+        val host = TuyaSign.hostFor(creds.region.lowercase())
             ?: throw TuyaException("ไม่รู้จัก region Tuya (${creds.region})")
         val t = clockMs().toString()
         val toSign = TuyaSign.stringToSign(method, body, "", pathWithQuery)
@@ -99,24 +109,27 @@ class TuyaCloudClient(
         }
         val (code, resp) = try {
             http.request(method, "https://$host$pathWithQuery", headers, body)
-        } catch (e: IOException) {
+        } catch (_: IOException) {
             throw TuyaException("เชื่อมต่อ Tuya Cloud ไม่ได้")
+        } catch (_: IllegalArgumentException) {
+            throw TuyaException("ค่า Access ID หรือพารามิเตอร์ Tuya มีอักขระที่ใช้ไม่ได้")
         }
         if (code != 200) {
             throw TuyaException("Tuya Cloud ตอบ HTTP $code", code)
         }
         val doc = try {
             JSONObject(resp)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             throw TuyaException("คำตอบจาก Tuya Cloud อ่านไม่ได้")
         }
         if (doc.optBoolean("success", false)) return doc
         val apiCode = doc.optInt("code", 0)
-        val msg = doc.optString("msg", "error")
+        val msg = scrub(doc.optString("msg", "error"), creds, token)
         val hint = when {
-            apiCode == 2009 && msg.contains("client", ignoreCase = true) -> " (Access ID ไม่ถูกต้อง)"
+            apiCode == 2009 -> " (Access ID ไม่ถูกต้อง)"
             apiCode == 1004 -> " (Access Secret ไม่ถูกต้อง หรือเวลาเครื่องไม่ตรง)"
             apiCode == 1106 -> " (ไม่มีสิทธิ์: ตรวจ IoT Core ใน Service API และการผูก Smart Life)"
+            apiCode == 1010 || apiCode == 1011 -> " (Token หมดอายุ)"
             else -> ""
         }
         throw TuyaException("Tuya $apiCode: $msg$hint", apiCode)
@@ -128,13 +141,17 @@ class TuyaCloudClient(
             callSigned(creds, method, pathWithQuery, body, tokenCall = false, token = tok)
         } catch (e: TuyaException) {
             if (e.apiCode != 1010 && e.apiCode != 1011) throw e
-            invalidateToken()
+            invalidateToken(onlyIfMatches = tok)
             val refreshed = ensureToken(creds)
             callSigned(creds, method, pathWithQuery, body, tokenCall = false, token = refreshed)
         }
     }
 
+    private fun encSeg(seg: String): String = URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+
     fun listDevices(creds: TuyaCredentials, roomHints: Map<String, String> = emptyMap()): List<SmartDevice> {
+        // Ensure token first: if credentials are invalid, don't waste a second failing fallback call
+        ensureToken(creds)
         val devices = mutableListOf<SmartDevice>()
         var firstErr: TuyaException? = null
         try {
@@ -143,7 +160,6 @@ class TuyaCloudClient(
             addDevices(arr, roomHints, devices)
         } catch (e: TuyaException) {
             firstErr = e
-            if (cachedToken.isEmpty()) throw e
         }
 
         if (devices.isEmpty()) {
@@ -169,7 +185,7 @@ class TuyaCloudClient(
         if ((TuyaSign.isIrAcCat(device.category) || device.irCategoryId == 5) && device.irHubId.isNotEmpty()) {
             return readAcStatus(creds, device)
         }
-        val doc = api(creds, "GET", "/v1.0/devices/${device.id}/status")
+        val doc = api(creds, "GET", "/v1.0/devices/${encSeg(device.id)}/status")
         val st = parseStatusArray(doc.optJSONArray("result"))
         return device.copy(state = st)
     }
@@ -188,7 +204,7 @@ class TuyaCloudClient(
             cmds.put(JSONObject().put("code", code).put("value", on))
         }
         val body = JSONObject().put("commands", cmds).toString()
-        api(creds, "POST", "/v1.0/devices/${device.id}/commands", body)
+        api(creds, "POST", "/v1.0/devices/${encSeg(device.id)}/commands", body)
         return true
     }
 
@@ -200,7 +216,7 @@ class TuyaCloudClient(
         val swCode = device.primarySwitchCode(1)
         if (swCode.isNotEmpty()) cmds.put(JSONObject().put("code", swCode).put("value", true))
         cmds.put(JSONObject().put("code", bCode).put("value", TuyaSign.brightToRaw(pct, v2)))
-        api(creds, "POST", "/v1.0/devices/${device.id}/commands", JSONObject().put("commands", cmds).toString())
+        api(creds, "POST", "/v1.0/devices/${encSeg(device.id)}/commands", JSONObject().put("commands", cmds).toString())
         return true
     }
 
@@ -230,7 +246,7 @@ class TuyaCloudClient(
             }
             cmds.put(JSONObject().put("code", cCode).put("value", value))
         }
-        api(creds, "POST", "/v1.0/devices/${device.id}/commands", JSONObject().put("commands", cmds).toString())
+        api(creds, "POST", "/v1.0/devices/${encSeg(device.id)}/commands", JSONObject().put("commands", cmds).toString())
         return true
     }
 
@@ -251,25 +267,28 @@ class TuyaCloudClient(
         }
         val hasParams = temp != null || modeCode != null || fanCode != null
         val wantPower = when {
-            hasParams -> 1
             power == false -> 0
+            hasParams -> 1
             else -> 1
         }
         var useMode = modeCode ?: device.effectiveAcMode()
-        if (temp != null && modeCode == null && useMode == 3) useMode = 0
+        val coercedToCool = temp != null && modeCode == null && useMode == 3
+        if (coercedToCool) useMode = 0
         val useTemp = temp ?: device.effectiveAcTemp()
         val useWind = fanCode ?: if (device.acWind in 0..3) device.acWind else 0
 
         if (TuyaSign.isIrAcCat(device.category) || device.irCategoryId == 5) {
             if (device.irHubId.isNotEmpty()) {
-                val (url, body) = if (!hasParams) {
-                    "/v2.0/infrareds/${device.irHubId}/air-conditioners/${device.id}/command" to
+                val hubSeg = encSeg(device.irHubId)
+                val devSeg = encSeg(device.id)
+                val (url, body) = if (wantPower == 0 || !hasParams) {
+                    "/v2.0/infrareds/$hubSeg/air-conditioners/$devSeg/command" to
                         JSONObject().put("code", "power").put("value", wantPower).toString()
                 } else {
                     val b = JSONObject().put("power", 1).put("mode", useMode)
                     if (useMode != 3) b.put("temp", useTemp)
                     if (useMode != 2 && useMode != 4) b.put("wind", useWind)
-                    "/v2.0/infrareds/${device.irHubId}/air-conditioners/${device.id}/scenes/command" to b.toString()
+                    "/v2.0/infrareds/$hubSeg/air-conditioners/$devSeg/scenes/command" to b.toString()
                 }
                 try {
                     api(creds, "POST", url, body)
@@ -284,11 +303,11 @@ class TuyaCloudClient(
                 cmds.put(JSONObject().put("code", "PowerOff").put("value", "PowerOff"))
             } else {
                 cmds.put(JSONObject().put("code", "PowerOn").put("value", "PowerOn"))
-                if (modeCode != null) cmds.put(JSONObject().put("code", "M").put("value", useMode))
+                if (modeCode != null || coercedToCool) cmds.put(JSONObject().put("code", "M").put("value", useMode))
                 if (temp != null) cmds.put(JSONObject().put("code", "T").put("value", useTemp))
                 if (fanCode != null) cmds.put(JSONObject().put("code", "F").put("value", useWind))
             }
-            api(creds, "POST", "/v1.0/devices/${device.id}/commands", JSONObject().put("commands", cmds).toString())
+            api(creds, "POST", "/v1.0/devices/${encSeg(device.id)}/commands", JSONObject().put("commands", cmds).toString())
             return true
         }
 
@@ -300,7 +319,7 @@ class TuyaCloudClient(
             if (temp != null && device.state.containsKey("temp_set")) {
                 cmds.put(JSONObject().put("code", "temp_set").put("value", useTemp))
             }
-            if (modeCode != null && device.state.containsKey("mode")) {
+            if ((modeCode != null || coercedToCool) && device.state.containsKey("mode")) {
                 cmds.put(JSONObject().put("code", "mode").put("value", TuyaSign.acModeName(useMode)))
             }
             val fanKey = listOf("wind_speed", "fan_speed", "fan_speed_enum").firstOrNull { device.state.containsKey(it) }
@@ -308,13 +327,16 @@ class TuyaCloudClient(
                 cmds.put(JSONObject().put("code", fanKey).put("value", TuyaSign.acFanName(useWind)))
             }
         }
-        api(creds, "POST", "/v1.0/devices/${device.id}/commands", JSONObject().put("commands", cmds).toString())
+        if (cmds.length() == 0) {
+            throw TuyaException("ไม่พบคำสั่งที่รองรับสำหรับแอร์ ${device.name}")
+        }
+        api(creds, "POST", "/v1.0/devices/${encSeg(device.id)}/commands", JSONObject().put("commands", cmds).toString())
         return true
     }
 
     fun sendRawCommand(creds: TuyaCredentials, device: SmartDevice, code: String, value: Any): Boolean {
         val cmds = JSONArray().put(JSONObject().put("code", code).put("value", value))
-        api(creds, "POST", "/v1.0/devices/${device.id}/commands", JSONObject().put("commands", cmds).toString())
+        api(creds, "POST", "/v1.0/devices/${encSeg(device.id)}/commands", JSONObject().put("commands", cmds).toString())
         return true
     }
 
@@ -352,7 +374,7 @@ class TuyaCloudClient(
             val hub = list[idx]
             if (!TuyaSign.isIrHubCat(hub.category)) continue
             val rem = try {
-                api(creds, "GET", "/v2.0/infrareds/${hub.id}/remotes")
+                api(creds, "GET", "/v2.0/infrareds/${encSeg(hub.id)}/remotes")
             } catch (_: TuyaException) {
                 continue
             }
@@ -385,7 +407,11 @@ class TuyaCloudClient(
     private fun readAcStatus(creds: TuyaCredentials, device: SmartDevice): SmartDevice {
         if (device.irHubId.isEmpty()) return device
         return try {
-            val doc = api(creds, "GET", "/v2.0/infrareds/${device.irHubId}/remotes/${device.id}/ac/status")
+            val doc = api(
+                creds,
+                "GET",
+                "/v2.0/infrareds/${encSeg(device.irHubId)}/remotes/${encSeg(device.id)}/ac/status"
+            )
             val res = doc.optJSONObject("result") ?: return device
             fun num(k: String): Int = when (val v = res.opt(k)) {
                 is Number -> v.toInt()
