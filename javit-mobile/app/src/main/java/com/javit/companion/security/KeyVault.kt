@@ -10,11 +10,17 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Abstract secret store so domain controllers can be unit-tested off Android Keystore. */
+interface SecretStore {
+    fun put(name: String, value: String)
+    fun get(name: String): String?
+}
+
 /** Secrets encrypted with an AES key that never leaves the Android Keystore. */
-class KeyVault(context: Context) {
+class KeyVault(context: Context) : SecretStore {
     private val prefs = context.getSharedPreferences("javit_vault", Context.MODE_PRIVATE)
 
-    fun put(name: String, value: String) {
+    override fun put(name: String, value: String) {
         if (value.isEmpty()) {
             prefs.edit().remove(name).apply()
             return
@@ -25,7 +31,7 @@ class KeyVault(context: Context) {
     }
 
     /** null = not set, or no longer decryptable (the user just enters it again). */
-    fun get(name: String): String? = try {
+    override fun get(name: String): String? = try {
         prefs.getString(name, null)?.let {
             val blob = Base64.decode(it, Base64.NO_WRAP)
             val cipher = Cipher.getInstance(MODE)
