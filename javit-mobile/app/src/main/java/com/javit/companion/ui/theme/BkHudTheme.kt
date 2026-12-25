@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -356,6 +357,18 @@ fun BkTelemetryGauge(
     }
 }
 
+/** Stark / Iron Man chamfered octagonal HUD shape with beveled top-left & bottom-right corners. */
+fun starkChamferShape(cutDp: Float = 12f) = GenericShape { size, _ ->
+    val c = (cutDp * 2.6f).coerceAtMost(size.minDimension * 0.35f)
+    moveTo(c, 0f)
+    lineTo(size.width, 0f)
+    lineTo(size.width, size.height - c)
+    lineTo(size.width - c, size.height)
+    lineTo(0f, size.height)
+    lineTo(0f, c)
+    close()
+}
+
 @Composable
 fun BkHudCard(
     modifier: Modifier = Modifier,
@@ -365,22 +378,23 @@ fun BkHudCard(
 ) {
     val bg = if (active) BkColors.PanelActive else BkColors.Panel
     val border = BorderStroke(
-        width = if (active) 1.4.dp else 1.dp,
+        width = if (active) 1.5.dp else 1.dp,
         color = if (active) BkColors.BorderGlow else BkColors.Border
     )
+    val shape = starkChamferShape(11f)
     if (onClick != null) {
         Card(
             onClick = onClick,
             colors = CardDefaults.cardColors(containerColor = bg),
             border = border,
-            shape = RoundedCornerShape(16.dp),
+            shape = shape,
             modifier = modifier
         ) { content() }
     } else {
         Card(
             colors = CardDefaults.cardColors(containerColor = bg),
             border = border,
-            shape = RoundedCornerShape(16.dp),
+            shape = shape,
             modifier = modifier
         ) { content() }
     }

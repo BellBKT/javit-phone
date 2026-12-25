@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.javit.companion.core.ai.LiveConnectionState
 import com.javit.companion.smarthome.SmartDevice
 import com.javit.companion.smarthome.TuyaSign
 import com.javit.companion.ui.theme.BkColors
@@ -51,9 +52,10 @@ fun SmartHomeCenter(
     onOpenSystem: () -> Unit
 ) {
     val state by vm.smartHome.state.collectAsState()
-    val listening by vm.audio.listening.collectAsState()
-    val speaking by vm.audio.speaking.collectAsState()
-    val partialText by vm.audio.partialText.collectAsState()
+    val liveState by vm.liveState.collectAsState()
+    val speaking by vm.liveSpeaking.collectAsState()
+    val partialText by vm.liveTranscriptIn.collectAsState()
+    val listening = liveState == LiveConnectionState.READY
     val busy by vm.busy.collectAsState()
     val notice by vm.notice.collectAsState()
     val hasKey by vm.hasApiKey.collectAsState()
@@ -221,11 +223,13 @@ fun SmartHomeCenter(
             listening = listening,
             speaking = speaking,
             statusText = when {
-                listening && partialText.isNotEmpty() -> "กำลังฟัง: $partialText"
-                listening -> "กำลังฟัง... (เช่น 'ปิดไฟห้องนอน' หรือ 'กลับหน้าแรก')"
+                speaking -> "BK กำลังตอบเสียงสด..."
+                listening && partialText.isNotEmpty() -> "Gemini Live: $partialText"
+                listening -> "Gemini 4 Live พร้อมฟัง (สั่งเปิด/ปิดไฟตามชื่อได้เลย)"
+                liveState == LiveConnectionState.CONNECTING -> "กำลังเชื่อมต่อ Gemini 4 Live..."
                 busy -> "กำลังดำเนินการ..."
                 notice.isNotEmpty() -> notice
-                else -> "แตะไมค์สั่งเปิด/ปิดไฟ หรือกลับหน้าแรก"
+                else -> "แตะไมค์คุยสด Gemini 4 Live สั่งเปิด/ปิดไฟ หรือกลับหน้าแรก"
             },
             onMic = { vm.talk() }
         )

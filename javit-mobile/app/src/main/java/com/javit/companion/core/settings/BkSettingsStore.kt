@@ -19,7 +19,12 @@ data class BkSettings(
     val consolidate: Boolean = false,
     val tuyaRegion: String = "sg",
     val favoritePackages: List<String> = emptyList(),
-    val preferredModel: String = "gemini-3.8-flash",
+    val preferredModel: String = "gemini-4-live",
+    val liveVoiceName: String = "Aoede",
+    val avatarFaceMode: Boolean = false,
+    val satelliteHubEnabled: Boolean = true,
+    val satelliteKey: String = "",
+    val satelliteMirrorPhone: Boolean = true,
     val micSensitivity: Int = 8,
     val micAgcEnabled: Boolean = true,
     val ttsSpeed: Float = 1.05f,
@@ -49,7 +54,9 @@ class BkSettingsStore(private val store: AtomicFileStore) {
     private fun normalize(raw: BkSettings): BkSettings = raw.copy(
         wakeMode = raw.wakeMode.coerceIn(0, 2),
         tuyaRegion = raw.tuyaRegion.trim().lowercase().ifBlank { "sg" },
-        preferredModel = raw.preferredModel.trim().ifBlank { "gemini-3.8-flash" },
+        preferredModel = raw.preferredModel.trim().ifBlank { "gemini-4-live" },
+        liveVoiceName = raw.liveVoiceName.trim().ifBlank { "Aoede" },
+        satelliteKey = raw.satelliteKey.trim().take(48),
         micSensitivity = raw.micSensitivity.coerceIn(1, 10),
         ttsSpeed = raw.ttsSpeed.coerceIn(0.6f, 1.6f),
         ttsPitch = raw.ttsPitch.coerceIn(0.6f, 1.4f),
@@ -78,7 +85,12 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     consolidate = o.optBoolean("consolidate", false),
                     tuyaRegion = o.optString("tuyaRegion", "sg"),
                     favoritePackages = favs,
-                    preferredModel = o.optString("preferredModel", "gemini-3.8-flash"),
+                    preferredModel = o.optString("preferredModel", "gemini-4-live"),
+                    liveVoiceName = o.optString("liveVoiceName", "Aoede"),
+                    avatarFaceMode = o.optBoolean("avatarFaceMode", false),
+                    satelliteHubEnabled = o.optBoolean("satelliteHubEnabled", true),
+                    satelliteKey = o.optString("satelliteKey", ""),
+                    satelliteMirrorPhone = o.optBoolean("satelliteMirrorPhone", true),
                     micSensitivity = o.optInt("micSensitivity", 8),
                     micAgcEnabled = o.optBoolean("micAgcEnabled", true),
                     ttsSpeed = o.optDouble("ttsSpeed", 1.05).toFloat(),
@@ -105,6 +117,11 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("tuyaRegion", s.tuyaRegion)
             .put("favoritePackages", JSONArray(s.favoritePackages))
             .put("preferredModel", s.preferredModel)
+            .put("liveVoiceName", s.liveVoiceName)
+            .put("avatarFaceMode", s.avatarFaceMode)
+            .put("satelliteHubEnabled", s.satelliteHubEnabled)
+            .put("satelliteKey", s.satelliteKey)
+            .put("satelliteMirrorPhone", s.satelliteMirrorPhone)
             .put("micSensitivity", s.micSensitivity)
             .put("micAgcEnabled", s.micAgcEnabled)
             .put("ttsSpeed", s.ttsSpeed.toDouble())

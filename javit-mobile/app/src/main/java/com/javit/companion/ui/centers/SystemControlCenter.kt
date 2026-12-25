@@ -151,12 +151,12 @@ fun SystemControlCenter(
                         ) { Text("บันทึก") }
                     }
 
-                    Text("โมเดลหลัก (สลับรุ่นสำรองอัตโนมัติถ้าติดโควต้า):", fontSize = 12.sp, color = BkColors.TextSecondary)
+                    Text("โมเดลเสียงสด Gemini Live (ลำดับเดียวกับบอร์ดหลัก ESP32):", fontSize = 12.sp, color = BkColors.TextSecondary)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            Triple("gemini-3.8-flash", "Gemini 3.8 Flash", "แนะนำ • ฉลาด ตอบละเอียดครบทุกเรื่อง"),
-                            Triple("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "เร็วมาก ประหยัดโควต้า"),
-                            Triple("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite", "รุ่นสำรองมาตรฐาน")
+                            Triple("gemini-4-live", "Gemini 4 Live", "อันดับ 1 แนะนำ • ตอบสด < 1 วิ เสียงธรรมชาติ + เรียก Tool สด"),
+                            Triple("gemini-3.8-live", "Gemini 3.8 Live", "รุ่นสำรอง Live ที่เสถียรมาก"),
+                            Triple("gemini-3.1-flash-live-preview", "Gemini 3.1 Flash Live", "รุ่นสำรอง Lite เร็วมาก")
                         ).forEach { (id, title, desc) ->
                             val sel = settings.preferredModel == id
                             FilterChip(
@@ -169,6 +169,18 @@ fun SystemControlCenter(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    Text("เสียงพูดจริงของ Gemini Live (24kHz):", fontSize = 12.sp, color = BkColors.TextSecondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Aoede", "Puck", "Fenrir", "Kore").forEach { v ->
+                            FilterChip(
+                                selected = settings.liveVoiceName == v,
+                                onClick = { vm.updateSettings { it.copy(liveVoiceName = v) } },
+                                label = { Text(v, fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
@@ -601,6 +613,77 @@ fun SystemControlCenter(
                         }
                     }
                     if (notice.isNotEmpty()) Text(notice, fontSize = 12.sp, color = BkColors.Amber)
+                }
+            }
+
+            // =========================================================================
+            // 5.5 MULTI-SATELLITE UDP HUB (ESP32-S3 SUPER MINI + ES3C28P SATELLITE)
+            // =========================================================================
+            val satPeers by vm.satellitePeers.collectAsState()
+            val satRunning by vm.satelliteRunning.collectAsState()
+            var satKeyInput by remember(settings.satelliteKey) { mutableStateOf(settings.satelliteKey) }
+            BkHudCard(active = satRunning && satPeers.any { it.isOnline() }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(Icons.Default.Sensors, "ศูนย์บอร์ดรอง ESP32 (Multi-Satellite UDP 47810)", BkColors.Cyan)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("เปิดรับบอร์ดรอง S3 Super Mini & ES3C28P", color = BkColors.TextPrimary, fontSize = 13.sp)
+                            Text(
+                                if (satRunning) "กำลังฟัง UDP :47810 • ออนไลน์ ${satPeers.count { it.isOnline() }} บอร์ด"
+                                else "ปิดอยู่",
+                                fontSize = 11.sp,
+                                color = if (satRunning) BkColors.Emerald else BkColors.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.satelliteHubEnabled,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(satelliteHubEnabled = on) } }
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("ออกเสียงตอบที่ลำโพงมือถือพร้อมบอร์ดรอง", color = BkColors.TextPrimary, fontSize = 12.sp)
+                        Switch(
+                            checked = settings.satelliteMirrorPhone,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(satelliteMirrorPhone = on) } }
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = satKeyInput,
+                            onValueChange = { satKeyInput = it },
+                            label = { Text("รหัสลับ Satellite HMAC (เว้นว่างได้)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(onClick = { vm.updateSettings { it.copy(satelliteKey = satKeyInput) } }) {
+                            Text("บันทึก")
+                        }
+                    }
+                    if (satPeers.isNotEmpty()) {
+                        satPeers.forEach { p ->
+                            val on = p.isOnline()
+                            Text(
+                                "${if (on) "🟢" else "⚪"} ${p.label} (${p.ip}) • MIC ${p.micRxPkts} / SPK ${p.spkTxPkts}",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (on) BkColors.Emerald else BkColors.TextSecondary
+                            )
+                        }
+                    } else {
+                        Text(
+                            "ยังไม่พบบอร์ดรอง — เปิดบอร์ด ESP32-S3 Super Mini หรือ ES3C28P โหมด Satellite ใน Wi-Fi เดียวกัน จะเชื่อมต่ออัตโนมัติ",
+                            fontSize = 11.sp,
+                            color = BkColors.TextSecondary
+                        )
+                    }
                 }
             }
 

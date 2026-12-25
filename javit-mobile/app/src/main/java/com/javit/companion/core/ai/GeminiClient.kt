@@ -26,9 +26,9 @@ class GeminiException(message: String, val code: Int = 0) : IOException(message)
 object HttpTransport : Transport {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
         .build()
@@ -47,8 +47,9 @@ object HttpTransport : Transport {
 
 class GeminiClient(
     private val transport: Transport = HttpTransport,
-    // Smart primary model first (gemini-3.8-flash), fast lite models as automatic fallback
-    val models: List<String> = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+    // Fast text REST fallback order (Live voice uses Gemini 4 Live WebSocket as #1!)
+    // gemini-3.5-flash-lite responds in ~1-2s; gemini-3.8-flash kept as fallback so REST never stalls 70s
+    val models: List<String> = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash")
 ) {
     /** Returns the model's `content` object (parts kept as sent, so thoughtSignature survives) and the model used. */
     fun generate(
@@ -64,7 +65,14 @@ class GeminiClient(
         }
         var last = GeminiException("ไม่มี model ให้เรียก")
         for (model in candidates) {
-            val reply = postWithSingleRetry(model, apiKey, request.toString())
+            val reply = try {
+                postWithSingleRetry(model, apiKey, request.toString())
+            } catch (e: GeminiException) {
+                last = e
+                // If one model timed out (e.g. deep-thinking model stalled), try the next faster model!
+                if (e.message?.contains("Timeout", ignoreCase = true) == true) continue
+                throw e
+            }
             if (reply.code in 200..299) return parse(reply.body) to model
             last = GeminiException(explain(reply), reply.code)
             val detail = errorMessage(reply.body).lowercase()
@@ -83,6 +91,10 @@ class GeminiClient(
         repeat(2) { attempt ->
             try {
                 return transport.post(model, apiKey, body)
+            } catch (e: java.net.SocketTimeoutException) {
+                // Do not stall another 15s retrying the same timed-out model; fail fast to next candidate!
+                lastIo = e
+                throw GeminiException("หมดเวลาการเชื่อมต่อ (${e.javaClass.simpleName})")
             } catch (e: IOException) {
                 lastIo = e
                 if (attempt == 0) Thread.sleep(250)

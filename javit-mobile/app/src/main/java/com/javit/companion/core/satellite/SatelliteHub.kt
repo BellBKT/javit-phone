@@ -1,0 +1,229 @@
+package com.javit.companion.core.satellite
+
+import com.javit.companion.core.log.BkEventLog
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+data class SatellitePeer(
+    val ip: String,
+    val label: String,
+    val lastSeenMs: Long,
+    val micRxPkts: Long,
+    val spkTxPkts: Long,
+    val active: Boolean
+) {
+    fun isOnline(nowMs: Long = System.currentTimeMillis()): Boolean = (nowMs - lastSeenMs) <= 15_000L
+}
+
+/**
+ * Multi-Satellite UDP Host on Xiaomi 11T Pro (UDP 47810 in / UDP 47811 out).
+ * Supports multiple simultaneous ESP32 satellites (e.g. ESP32-S3 Super Mini + ES3C28P):
+ * - Streams 16 kHz mic PCM directly into BK's Gemini 4 Live session
+ * - Streams 24 kHz Gemini voice PCM straight back to the active satellite speaker!
+ */
+class SatelliteHub(
+    private val log: BkEventLog? = null,
+    private val onSatelliteCtrl: (ip: String, ctrlCode: Byte) -> Unit = { _, _ -> },
+    private val onSatelliteMic16k: (ip: String, pcm16: ShortArray) -> Unit = { _, _ -> }
+) {
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    private val _peers = MutableStateFlow<List<SatellitePeer>>(emptyList())
+    val peers: StateFlow<List<SatellitePeer>> = _peers.asStateFlow()
+
+    private val runningFlag = AtomicBoolean(false)
+    private val seqGen = AtomicInteger(0)
+    private val peerMap = ConcurrentHashMap<String, PeerState>()
+
+    @Volatile private var secretKey: String = ""
+    @Volatile private var activeTalkerIp: String? = null
+    @Volatile private var mirrorPhoneSpeaker: Boolean = true
+    private var socket: DatagramSocket? = null
+    private var rxThread: Thread? = null
+
+    private data class PeerState(
+        val address: InetAddress,
+        val ip: String,
+        var label: String,
+        var lastSeenMs: Long,
+        var micRxPkts: Long = 0L,
+        var spkTxPkts: Long = 0L
+    )
+
+    fun configure(key: String, mirrorOnPhone: Boolean) {
+        secretKey = key.trim()
+        mirrorPhoneSpeaker = mirrorOnPhone
+    }
+
+    fun shouldMirrorOnPhone(): Boolean = mirrorPhoneSpeaker || activeTalkerIp == null
+
+    fun activePeerIp(): String? {
+        val ip = activeTalkerIp ?: return null
+        val p = peerMap[ip] ?: return null
+        return if (System.currentTimeMillis() - p.lastSeenMs <= 15_000L) ip else null
+    }
+
+    fun start(): Boolean {
+        if (runningFlag.getAndSet(true)) return true
+        return try {
+            val ds = DatagramSocket(SatelliteProtocol.MAIN_PORT).apply {
+                soTimeout = 500
+                broadcast = true
+            }
+            socket = ds
+            _running.value = true
+            log?.info("SAT", "Multi-Satellite Hub listening UDP :${SatelliteProtocol.MAIN_PORT}")
+            rxThread = Thread({ rxLoop(ds) }, "bk-sat-hub").apply {
+                isDaemon = true
+                start()
+            }
+            true
+        } catch (e: Exception) {
+            runningFlag.set(false)
+            _running.value = false
+            log?.error("SAT", "Failed to bind UDP :${SatelliteProtocol.MAIN_PORT}: ${e.message}")
+            false
+        }
+    }
+
+    fun stop() {
+        runningFlag.set(false)
+        _running.value = false
+        try { socket?.close() } catch (_: Throwable) {}
+        socket = null
+        rxThread?.interrupt()
+        rxThread = null
+        activeTalkerIp = null
+    }
+
+    fun sendCtrlToActive(ctrlCode: Byte) {
+        val ip = activePeerIp() ?: return
+        val peer = peerMap[ip] ?: return
+        sendRaw(peer.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(ctrlCode))
+    }
+
+    /** Streams Gemini 4 Live 24kHz PCM straight back to the active ESP32 satellite (960B = 20ms frames). */
+    fun sendSpeaker24kToActive(pcm24k: ShortArray) {
+        val ip = activePeerIp() ?: return
+        val peer = peerMap[ip] ?: return
+        var pos = 0
+        var burst = 0
+        while (pos < pcm24k.size) {
+            val n = minOf(SatelliteProtocol.SPK_FRAME_SAMPLES, pcm24k.size - pos)
+            if (burst > 0) {
+                try { Thread.sleep(1) } catch (_: InterruptedException) { break }
+            }
+            val payload = SatelliteProtocol.pcm16ToBytes(pcm24k, pos, n)
+            if (sendRaw(peer.address, SatelliteProtocol.MSG_SPK, payload)) {
+                peer.spkTxPkts++
+            }
+            pos += n
+            burst++
+        }
+    }
+
+    private fun sendRaw(dst: InetAddress, type: Byte, payload: ByteArray): Boolean {
+        val ds = socket ?: return false
+        if (ds.isClosed) return false
+        return try {
+            val pkt = SatelliteProtocol.buildPacket(type, seqGen.getAndIncrement() and 0xFFFF, payload, secretKey)
+            ds.send(DatagramPacket(pkt, pkt.size, dst, SatelliteProtocol.SAT_PORT))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun rxLoop(ds: DatagramSocket) {
+        val buf = ByteArray(SatelliteProtocol.MAX_PACKET + 32)
+        val dp = DatagramPacket(buf, buf.size)
+        var lastPublishMs = 0L
+
+        while (runningFlag.get() && !ds.isClosed && !Thread.currentThread().isInterrupted) {
+            try {
+                dp.length = buf.size
+                ds.receive(dp)
+                val parsed = SatelliteProtocol.parsePacket(dp.data, dp.length, secretKey) ?: continue
+                val addr = dp.address
+                val ip = addr.hostAddress ?: continue
+                val now = System.currentTimeMillis()
+
+                val peer = peerMap.computeIfAbsent(ip) {
+                    val idx = peerMap.size + 1
+                    log?.info("SAT", "Satellite #$idx linked: $ip")
+                    PeerState(addr, ip, "บอร์ดรอง #$idx", now)
+                }
+                peer.lastSeenMs = now
+
+                when (parsed.type) {
+                    SatelliteProtocol.MSG_HELLO -> {
+                        val helloName = String(parsed.payload, Charsets.UTF_8).trim()
+                        if (helloName.isNotEmpty() && helloName.length <= 32) {
+                            peer.label = helloName
+                        }
+                        sendRaw(addr, SatelliteProtocol.MSG_HELLO_ACK, "javit-main".toByteArray(Charsets.US_ASCII))
+                        publishPeers()
+                    }
+                    SatelliteProtocol.MSG_PING -> {
+                        sendRaw(addr, SatelliteProtocol.MSG_PONG, ByteArray(0))
+                    }
+                    SatelliteProtocol.MSG_CTRL -> {
+                        if (parsed.payload.isNotEmpty()) {
+                            val code = parsed.payload[0]
+                            if (code == SatelliteProtocol.CTRL_START) activeTalkerIp = ip
+                            onSatelliteCtrl(ip, code)
+                            publishPeers()
+                        }
+                    }
+                    SatelliteProtocol.MSG_MIC -> {
+                        if (parsed.payload.size >= 2) {
+                            peer.micRxPkts++
+                            activeTalkerIp = ip
+                            onSatelliteMic16k(ip, SatelliteProtocol.bytesToPcm16(parsed.payload))
+                        }
+                    }
+                }
+
+                if (now - lastPublishMs > 1500L) {
+                    lastPublishMs = now
+                    publishPeers()
+                }
+            } catch (_: SocketTimeoutException) {
+                val now = System.currentTimeMillis()
+                if (now - lastPublishMs > 3000L) {
+                    lastPublishMs = now
+                    publishPeers()
+                }
+            } catch (_: Throwable) {
+                if (!runningFlag.get()) break
+            }
+        }
+    }
+
+    private fun publishPeers() {
+        val now = System.currentTimeMillis()
+        val active = activeTalkerIp
+        _peers.value = peerMap.values
+            .filter { now - it.lastSeenMs <= 120_000L }
+            .sortedBy { it.ip }
+            .map {
+                SatellitePeer(
+                    ip = it.ip,
+                    label = it.label,
+                    lastSeenMs = it.lastSeenMs,
+                    micRxPkts = it.micRxPkts,
+                    spkTxPkts = it.spkTxPkts,
+                    active = it.ip == active
+                )
+            }
+    }
+}

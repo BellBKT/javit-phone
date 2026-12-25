@@ -73,7 +73,7 @@ class CoreTest {
     @Test fun quotaFallsBackButBadKeyDoesNot() {
         val quota = Fake(HttpReply(429, "{}"), HttpReply(200, ANSWER))
         assertEquals("1024", agent(quota).reply("k", ask))
-        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"), quota.models)
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), quota.models)
         // Request must not force unsupported thinkingLevel=minimal
         assertTrue(!quota.bodies[0].contains("thinkingLevel"))
 
@@ -82,7 +82,7 @@ class CoreTest {
             HttpReply(200, ANSWER)
         )
         assertEquals("1024", agent(unsupported400).reply("k", ask))
-        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"), unsupported400.models)
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), unsupported400.models)
 
         val badKey400 = Fake(HttpReply(400, """{"error":{"message":"API key not valid. Please pass a valid API key."}}"""))
         val badKeyErr = assertThrows(GeminiException::class.java) { agent(badKey400).reply("k", ask) }
@@ -93,6 +93,18 @@ class CoreTest {
         val e = assertThrows(GeminiException::class.java) { agent(bad).reply("k", ask) }
         assertEquals(403, e.code)
         assertEquals(1, bad.models.size)
+
+        // Timeout on first REST model must immediately fall back to next model instead of stalling!
+        val tried = mutableListOf<String>()
+        val timeoutThenOk = object : Transport {
+            override fun post(model: String, apiKey: String, body: String): HttpReply {
+                tried += model
+                if (tried.size == 1) throw java.net.SocketTimeoutException("read timed out")
+                return HttpReply(200, ANSWER)
+            }
+        }
+        assertEquals("1024", Agent(GeminiClient(timeoutThenOk), listOf(Calc.tool), { "sys" }).reply("k", ask))
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), tried)
     }
 
     @Test fun nativeAudioReplyEncodesWavAndHandlesSilentGuard() {

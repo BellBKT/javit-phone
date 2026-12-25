@@ -127,7 +127,7 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v0.9.5", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v1.0.0", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )

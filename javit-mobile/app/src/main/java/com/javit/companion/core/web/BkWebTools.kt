@@ -53,7 +53,9 @@ class BkWebTools(
     private val geminiClient: GeminiClient = GeminiClient(),
     private val apiKeyProvider: () -> String? = { null },
     private val defaultCityProvider: () -> String = { "" },
+    private val gpsProvider: () -> Triple<Double, Double, String>? = { null },
     private val googleSearchEnabledProvider: () -> Boolean = { true },
+    private val onDataCard: (LiveHudCard) -> Unit = {},
     private val log: BkEventLog? = null
 ) {
     fun allTools(): List<Tool> = listOf(
@@ -157,8 +159,12 @@ class BkWebTools(
     }
 
     internal fun runWeather(rawLocation: String): JSONObject {
-        val query = rawLocation.trim().ifEmpty { defaultCityProvider().trim() }
-        val (lat, lon, label) = resolveLocation(query)
+        val explicit = rawLocation.trim()
+        val (lat, lon, label) = if (explicit.isNotEmpty()) {
+            resolveLocation(explicit)
+        } else {
+            gpsProvider() ?: resolveLocation(defaultCityProvider().trim())
+        }
 
         val wxUrl = String.format(
             Locale.US,
@@ -225,6 +231,15 @@ class BkWebTools(
             }
             result.put("forecast", forecast)
         }
+        val pmText = if (result.has("pm25")) " · PM2.5 ${result.optInt("pm25")} µg/m³" else ""
+        onDataCard(
+            LiveHudCard(
+                kind = "WEATHER",
+                tag = "OPEN-METEO LIVE • $label",
+                title = "${String.format(Locale.US, "%.1f", cur.optDouble("temperature_2m", 0.0))}°C · ${describeWmo(wxCode)}",
+                subtitle = "ความชื้น ${cur.optInt("relative_humidity_2m", 0)}% · ลม ${String.format(Locale.US, "%.0f", cur.optDouble("wind_speed_10m", 0.0))} กม./ชม.$pmText"
+            )
+        )
         return result
     }
 
@@ -251,10 +266,24 @@ class BkWebTools(
             }
             items.put(item)
         }
-        return JSONObject()
+        val out = JSONObject()
             .put("source", "บางจาก (ราคาขายปลีก กทม. บาท/ลิตร)")
             .put("effective", root.optString("OilRemark2", root.optString("OilPriceDate", "")))
             .put("prices", items)
+        val topRows = (0 until minOf(items.length(), 4)).mapNotNull { i ->
+            val it = items.optJSONObject(i) ?: return@mapNotNull null
+            it.optString("name").replace(" S EVO", "").take(18) to String.format(Locale.US, "%.2f ฿", it.optDouble("price_now", 0.0))
+        }
+        onDataCard(
+            LiveHudCard(
+                kind = "OIL",
+                tag = "BANGCHAK OIL LIVE",
+                title = "ราคาน้ำมันขายปลีกวันนี้ (บาท/ลิตร)",
+                subtitle = root.optString("OilRemark2", "").take(48),
+                rows = topRows
+            )
+        )
+        return out
     }
 
     internal fun runMarketQuote(rawSymbols: String): JSONObject {
@@ -288,6 +317,33 @@ class BkWebTools(
                         .put("bar_965_baht_per_baht_weight", rounded)
                         .put("usd_thb", usdThb)
                         .put("note", "ราคาประมาณทองคำแท่ง 96.5% จากทองโลก x ค่าเงินบาท (ราคาสมาคมค้าทองคำจริงอาจต่างเล็กน้อย)")
+                )
+            }
+        }
+        if (quotes.length() > 0) {
+            val first = quotes.optJSONObject(0)
+            val rows = mutableListOf<Pair<String, String>>()
+            if (out.has("thai_gold_estimate")) {
+                val g = out.getJSONObject("thai_gold_estimate")
+                rows += "ทองแท่ง 96.5% (ประมาณ)" to "${g.optLong("bar_965_baht_per_baht_weight")} ฿"
+            }
+            for (i in 0 until minOf(quotes.length(), 3)) {
+                val q = quotes.optJSONObject(i) ?: continue
+                if (!q.has("error")) {
+                    val pct = q.optDouble("change_pct", 0.0)
+                    val sign = if (pct >= 0) "+" else ""
+                    rows += q.optString("name").take(18) to String.format(Locale.US, "%.2f (%s%.1f%%)", q.optDouble("price", 0.0), sign, pct)
+                }
+            }
+            if (rows.isNotEmpty()) {
+                onDataCard(
+                    LiveHudCard(
+                        kind = "MARKET",
+                        tag = "TRADINGVIEW LIVE",
+                        title = first?.optString("name", "ราคาตลาด") ?: "ราคาตลาด",
+                        subtitle = "อัปเดตสดจาก TradingView",
+                        rows = rows
+                    )
                 )
             }
         }
@@ -341,9 +397,18 @@ class BkWebTools(
                     .put("published", it.pubDate)
             )
         }
-        return JSONObject()
+        val newsOut = JSONObject()
             .put("source", if (used7d) "Google News (7 วันล่าสุด)" else "Google News")
             .put("headlines", arr)
+        onDataCard(
+            LiveHudCard(
+                kind = "NEWS",
+                tag = if (topic.isEmpty()) "GOOGLE NEWS THAILAND" else "NEWS • $topic",
+                title = items.firstOrNull()?.title?.take(64) ?: "ข่าวล่าสุด",
+                subtitle = items.drop(1).firstOrNull()?.title?.take(64) ?: ""
+            )
+        )
+        return newsOut
     }
 
     internal fun runWebSearch(rawQuery: String): JSONObject {
@@ -389,6 +454,33 @@ class BkWebTools(
         }
         if (!out.has("wikipedia") && !out.has("recent_news")) {
             return JSONObject().put("error", "ค้นหาข้อมูล '$query' จากอินเทอร์เน็ตไม่สำเร็จ")
+        }
+        if (quotes.length() > 0) {
+            val first = quotes.optJSONObject(0)
+            val rows = mutableListOf<Pair<String, String>>()
+            if (out.has("thai_gold_estimate")) {
+                val g = out.getJSONObject("thai_gold_estimate")
+                rows += "ทองแท่ง 96.5% (ประมาณ)" to "${g.optLong("bar_965_baht_per_baht_weight")} ฿"
+            }
+            for (i in 0 until minOf(quotes.length(), 3)) {
+                val q = quotes.optJSONObject(i) ?: continue
+                if (!q.has("error")) {
+                    val pct = q.optDouble("change_pct", 0.0)
+                    val sign = if (pct >= 0) "+" else ""
+                    rows += q.optString("name").take(18) to String.format(Locale.US, "%.2f (%s%.1f%%)", q.optDouble("price", 0.0), sign, pct)
+                }
+            }
+            if (rows.isNotEmpty()) {
+                onDataCard(
+                    LiveHudCard(
+                        kind = "MARKET",
+                        tag = "TRADINGVIEW LIVE",
+                        title = first?.optString("name", "ราคาตลาด") ?: "ราคาตลาด",
+                        subtitle = "อัปเดตสดจาก TradingView",
+                        rows = rows
+                    )
+                )
+            }
         }
         return out
     }
@@ -507,6 +599,33 @@ class BkWebTools(
                 rawTitle.substring(0, dash).trim() to rawTitle.substring(dash + 3).trim()
             } else rawTitle to ""
             if (title.isNotEmpty()) out += NewsHeadline(title, src, pub)
+        }
+        if (quotes.length() > 0) {
+            val first = quotes.optJSONObject(0)
+            val rows = mutableListOf<Pair<String, String>>()
+            if (out.has("thai_gold_estimate")) {
+                val g = out.getJSONObject("thai_gold_estimate")
+                rows += "ทองแท่ง 96.5% (ประมาณ)" to "${g.optLong("bar_965_baht_per_baht_weight")} ฿"
+            }
+            for (i in 0 until minOf(quotes.length(), 3)) {
+                val q = quotes.optJSONObject(i) ?: continue
+                if (!q.has("error")) {
+                    val pct = q.optDouble("change_pct", 0.0)
+                    val sign = if (pct >= 0) "+" else ""
+                    rows += q.optString("name").take(18) to String.format(Locale.US, "%.2f (%s%.1f%%)", q.optDouble("price", 0.0), sign, pct)
+                }
+            }
+            if (rows.isNotEmpty()) {
+                onDataCard(
+                    LiveHudCard(
+                        kind = "MARKET",
+                        tag = "TRADINGVIEW LIVE",
+                        title = first?.optString("name", "ราคาตลาด") ?: "ราคาตลาด",
+                        subtitle = "อัปเดตสดจาก TradingView",
+                        rows = rows
+                    )
+                )
+            }
         }
         return out
     }

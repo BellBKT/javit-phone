@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
+import com.javit.companion.core.ai.LiveConnectionState
+import com.javit.companion.core.web.LiveHudCard
 import com.javit.companion.launcher.AppEntry
 import com.javit.companion.launcher.installedApps
 import com.javit.companion.launcher.isDefaultHomeLauncher
@@ -46,7 +49,10 @@ import com.javit.companion.launcher.openApp
 import com.javit.companion.launcher.openHomeLauncherSettings
 import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.ui.avatar3d.AvatarAnimState
+import com.javit.companion.ui.avatar3d.BkArHeadFaceOverlay
+import com.javit.companion.ui.avatar3d.BkCloseUpVisorFace
 import com.javit.companion.ui.avatar3d.FilamentAvatarView
+import com.javit.companion.ui.avatar3d.HeadScreenAnchor
 import com.javit.companion.ui.theme.BkColors
 import com.javit.companion.ui.theme.BkCyberBackground
 import com.javit.companion.ui.theme.BkHoloRing
@@ -63,9 +69,7 @@ import java.util.Locale
 private fun start(context: Context, intent: Intent) {
     try {
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (_: Exception) {
-        // the phone has no app for this shortcut
-    }
+    } catch (_: Exception) {}
 }
 
 @Composable
@@ -78,26 +82,37 @@ fun BkHome(
     onSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val settings by vm.settings.collectAsState()
     val messages by vm.messages.collectAsState()
     val busy by vm.busy.collectAsState()
     val notice by vm.notice.collectAsState()
     val hasKey by vm.hasApiKey.collectAsState()
-    val listening by vm.audio.listening.collectAsState()
-    val speaking by vm.audio.speaking.collectAsState()
-    val partialText by vm.audio.partialText.collectAsState()
-    val rmsLevel by vm.audio.rmsLevel.collectAsState()
-    val wakeOn by vm.wakeEnabled.collectAsState()
-    val wakeStatus by vm.wakeStatusText.collectAsState()
-    val wakeCapturing by vm.wakeCapturing.collectAsState()
-    val wakeLiveRms by vm.wakeLiveRms.collectAsState()
-    val effectiveListening = listening || wakeCapturing
-    val effectiveRms = maxOf(rmsLevel, wakeLiveRms)
+    val liveState by vm.liveState.collectAsState()
+    val liveModel by vm.liveActiveModel.collectAsState()
+    val liveLatencyMs by vm.liveLatencyMs.collectAsState()
+    val liveSpeaking by vm.liveSpeaking.collectAsState()
+    val liveCapturing by vm.wakeCapturing.collectAsState()
+    val micRms by vm.wakeLiveRms.collectAsState()
+    val speakerRms by vm.liveSpeakerRms.collectAsState()
+    val transcriptIn by vm.liveTranscriptIn.collectAsState()
+    val transcriptOut by vm.liveTranscriptOut.collectAsState()
+    val liveCard by vm.liveCard.collectAsState()
+    val homeWeather by vm.homeWeatherBadge.collectAsState()
+    val satPeers by vm.satellitePeers.collectAsState()
     val smartState by vm.smartHome.state.collectAsState()
     val favoritePkgs by vm.favoritePackages.collectAsState()
     val reloadKey by vm.modelReloadKey.collectAsState()
     val device by vm.deviceState.collectAsState()
     val boardTalking by vm.mobileTalking.collectAsState()
     val boardSpeaking by vm.mobileSpeaking.collectAsState()
+
+    val isLiveReady = liveState == LiveConnectionState.READY
+    val isLiveConnecting = liveState == LiveConnectionState.CONNECTING
+    val effectiveListening = liveCapturing && isLiveReady && !liveSpeaking
+    val voiceRms = maxOf(micRms, speakerRms)
+    val onlineSats = remember(satPeers) { satPeers.count { it.isOnline() } }
+
+    var headAnchor by remember { mutableStateOf(HeadScreenAnchor()) }
 
     val now by produceState(Date()) {
         while (true) {
@@ -115,12 +130,10 @@ fun BkHome(
         value = isDefaultHomeLauncher(context)
     }
 
-    // Load pinned favorite app icons off the main thread
     var favoriteApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     LaunchedEffect(favoritePkgs) {
-        if (favoritePkgs.isEmpty()) {
-            favoriteApps = emptyList()
-        } else {
+        if (favoritePkgs.isEmpty()) favoriteApps = emptyList()
+        else {
             val all = withContext(Dispatchers.IO) { installedApps(context) }
             val byPkg = all.associateBy { it.component.packageName }
             favoriteApps = favoritePkgs.mapNotNull { byPkg[it] }.take(6)
@@ -141,24 +154,28 @@ fun BkHome(
         }
     }
 
+    val locPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        vm.refreshHomeWeather()
+    }
+
     val anim = when {
-        effectiveListening -> AvatarAnimState.LISTENING
-        busy -> AvatarAnimState.THINKING
-        speaking -> AvatarAnimState.SPEAKING
+        liveSpeaking -> AvatarAnimState.SPEAKING
+        busy || isLiveConnecting -> AvatarAnimState.THINKING
+        effectiveListening && micRms > 0.12f -> AvatarAnimState.LISTENING
         else -> AvatarAnimState.from(device, boardTalking, boardSpeaking)
     }
 
     val accent = when {
-        effectiveListening -> BkColors.Emerald
-        busy -> BkColors.Amber
-        speaking -> BkColors.Sky
+        liveSpeaking -> BkColors.Sky
+        busy || isLiveConnecting -> BkColors.Amber
+        isLiveReady -> BkColors.Emerald
         else -> BkColors.Cyan
     }
     val stateLabel = when {
-        effectiveListening -> "LISTENING"
-        busy -> "ANALYZING"
-        speaking -> "SPEAKING"
-        wakeOn -> "FAR-FIELD ARMED"
+        liveSpeaking -> "SPEAKING 24KHZ"
+        busy -> "ANALYZING TOOLS"
+        isLiveConnecting -> "CONNECTING LIVE"
+        isLiveReady -> "LIVE // ${liveModel.removePrefix("gemini-").uppercase()}"
         else -> "STANDBY"
     }
 
@@ -186,46 +203,69 @@ fun BkHome(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // ---- 1. Top J.A.R.V.I.S. Telemetry Header (Clock + Live Arc Gauges) ----
+            // ---- 1. Top J.A.R.V.I.S. Telemetry Header (Clock + GPS Weather + Arc Gauges) ----
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(accent)
-                        )
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
                         Text(
                             "BK // $stateLabel",
                             color = accent,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.2.sp
+                            letterSpacing = 1.1.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Text(
                         SimpleDateFormat("HH:mm:ss", Locale.US).format(now),
-                        fontSize = 30.sp,
+                        fontSize = 29.sp,
                         fontWeight = FontWeight.Light,
-                        letterSpacing = 1.5.sp,
+                        letterSpacing = 1.4.sp,
                         color = BkColors.TextPrimary
                     )
-                    Text(
-                        SimpleDateFormat("EEE d MMM", Locale("th", "TH")).format(now),
-                        fontSize = 11.sp,
-                        color = BkColors.TextSecondary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            SimpleDateFormat("EEE d MMM", Locale("th", "TH")).format(now),
+                            fontSize = 11.sp,
+                            color = BkColors.TextSecondary
+                        )
+                        if (homeWeather.isNotEmpty()) {
+                            Text(
+                                homeWeather,
+                                fontSize = 11.sp,
+                                color = BkColors.Emerald,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable {
+                                    if (!vm.locationProvider.hasPermission()) {
+                                        locPermission.launch(
+                                            arrayOf(
+                                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                                Manifest.permission.ACCESS_COARSE_LOCATION
+                                            )
+                                        )
+                                    } else {
+                                        vm.refreshHomeWeather()
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     BkTelemetryGauge(
                         label = if (telemetry.charging) "CHG" else "PWR",
                         valueText = "${telemetry.batteryPct}%",
@@ -239,35 +279,61 @@ fun BkHome(
                         accent = BkColors.Sky
                     )
                     BkTelemetryGauge(
-                        label = "WIFI",
+                        label = if (isLiveReady && liveLatencyMs > 0) "LIVE" else "WIFI",
                         valueText = when {
+                            isLiveReady && liveLatencyMs in 1..9999 -> "${liveLatencyMs}m"
                             !telemetry.wifiConnected -> "OFF"
                             telemetry.wifiPct >= 0 -> "${telemetry.wifiPct}%"
                             else -> "ON"
                         },
                         fraction = when {
+                            isLiveReady -> 1f
                             !telemetry.wifiConnected -> 0.05f
                             telemetry.wifiPct >= 0 -> telemetry.wifiPct / 100f
                             else -> 0.9f
                         },
-                        accent = if (telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
+                        accent = if (isLiveReady || telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
                     )
                 }
             }
 
-            // ---- 2. Tactical Status & Action Strip (Wake Toggle + Default Launcher CTA + SmartHome Live) ----
+            // ---- 2. Tactical Status & Mode Strip ----
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
                     HudPill(
-                        text = if (wakeOn) "ฟังอัตโนมัติ (เงียบ): เปิด" else "ฟังอัตโนมัติ: ปิด",
-                        icon = if (wakeOn) Icons.Default.GraphicEq else Icons.Default.MicOff,
-                        accent = if (wakeOn) BkColors.Emerald else BkColors.TextSecondary,
-                        active = wakeOn,
-                        onClick = { requireMic { vm.setMobileWakeEnabled(!wakeOn) } }
+                        text = when {
+                            isLiveReady -> "Gemini Live: เปิด"
+                            isLiveConnecting -> "กำลังต่อ Live..."
+                            else -> "คุยสด Live: ปิด"
+                        },
+                        icon = if (isLiveReady) Icons.Default.GraphicEq else Icons.Default.MicOff,
+                        accent = if (isLiveReady) BkColors.Emerald else BkColors.TextSecondary,
+                        active = isLiveReady || isLiveConnecting,
+                        onClick = { requireMic { vm.toggleLiveVoice() } }
                     )
+                }
+                item {
+                    HudPill(
+                        text = if (settings.avatarFaceMode) "โหมด: หน้า BK ใกล้" else "โหมด: หุ่น 3D + ตา AR",
+                        icon = Icons.Default.Visibility,
+                        accent = BkColors.Amber,
+                        active = settings.avatarFaceMode,
+                        onClick = { vm.toggleAvatarFaceMode() }
+                    )
+                }
+                if (onlineSats > 0) {
+                    item {
+                        HudPill(
+                            text = "บอร์ดรอง ($onlineSats)",
+                            icon = Icons.Default.Sensors,
+                            accent = BkColors.Cyan,
+                            active = true,
+                            onClick = onSettings
+                        )
+                    }
                 }
                 if (!isLauncher) {
                     item {
@@ -284,7 +350,7 @@ fun BkHome(
                     val onCount = smartState.devices.count { it.isOn(1) }
                     item {
                         HudPill(
-                            text = if (smartState.devices.isEmpty()) "สวิตช์ไฟ Tuya"
+                            text = if (smartState.devices.isEmpty()) "ไฟบ้าน Tuya"
                             else "ไฟบ้าน ($onCount/${smartState.devices.size})",
                             icon = Icons.Default.Lightbulb,
                             accent = BkColors.Cyan,
@@ -295,31 +361,60 @@ fun BkHome(
                 }
             }
 
-            // ---- 3. Center Iron Man Holographic 3D BK Stage + Live Audio Spectrum ----
+            // ---- 3. Center Hero BK Stage (ZERO Black Box! Transparent 3D + AR Eyes/Mouth OR Close-Up Face) ----
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                FilamentAvatarView(
-                    targetState = anim,
-                    modelReloadKey = reloadKey,
-                    active = visible,
-                    modifier = Modifier.fillMaxSize()
-                )
                 BkHoloRing(
                     accent = accent,
-                    fast = effectiveListening || busy || speaking,
-                    rmsLevel = effectiveRms,
-                    waveActive = effectiveListening || speaking || busy || (wakeOn && wakeLiveRms > 0.08f),
+                    fast = liveSpeaking || busy || isLiveConnecting,
+                    rmsLevel = voiceRms,
+                    waveActive = isLiveReady || liveSpeaking || busy,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (settings.avatarFaceMode) {
+                    BkCloseUpVisorFace(
+                        animState = anim,
+                        accent = accent,
+                        voiceRms = voiceRms,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    FilamentAvatarView(
+                        targetState = anim,
+                        modelReloadKey = reloadKey,
+                        active = visible && !settings.avatarFaceMode,
+                        onHeadAnchor = { headAnchor = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    BkArHeadFaceOverlay(
+                        anchor = headAnchor,
+                        animState = anim,
+                        accent = accent,
+                        voiceRms = voiceRms,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Floating Holographic Data Card (Weather / Oil / Gold / News) popped up by WebTools!
+                liveCard?.let { card ->
+                    FloatingHudDataCard(
+                        card = card,
+                        onDismiss = { vm.dismissLiveCard() },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+                }
             }
 
-            // ---- 4. Holographic Live Subtitle HUD ----
+            // ---- 4. Holographic Live Transcript HUD ----
             BkHudCard(
-                active = effectiveListening || busy || speaking,
+                active = isLiveReady || liveSpeaking || busy,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Box(
@@ -329,20 +424,20 @@ fun BkHome(
                     contentAlignment = Alignment.Center
                 ) {
                     if (!hasKey) {
-                        Button(onClick = onChat) { Text("ใส่ Gemini API Key เพื่อปลุก BK") }
+                        Button(onClick = onSettings) { Text("ใส่ Gemini API Key เพื่อปลุก BK") }
                     } else {
                         val line = when {
-                            listening && partialText.isNotEmpty() -> "กำลังฟัง: $partialText"
-                            wakeCapturing -> "กำลังรับเสียงพูดระยะไกล..."
-                            listening -> "กำลังฟัง... พูดคำสั่งได้เลย"
-                            busy -> "กำลังค้นหาและประมวลผล..."
+                            liveSpeaking && transcriptOut.isNotEmpty() -> transcriptOut
+                            transcriptIn.isNotEmpty() && isLiveReady -> "คุณ: $transcriptIn"
+                            isLiveConnecting -> "กำลังเชื่อมต่อ $liveModel..."
+                            busy -> "กำลังดึงข้อมูลและเรียกเครื่องมือ..."
                             notice.isNotEmpty() -> notice
-                            wakeOn -> messages.lastOrNull()?.text ?: "พร้อมรับคำสั่ง — พูดคุยได้เลย ($wakeStatus)"
-                            else -> messages.lastOrNull()?.text ?: "แตะไมค์ถามอากาศ ราคาน้ำมัน ราคาทอง หรือสั่งไฟบ้าน"
+                            isLiveReady -> messages.lastOrNull()?.text ?: "Gemini Live พร้อมแล้ว พูดคุยกับ BK ได้ทันที!"
+                            else -> messages.lastOrNull()?.text ?: "แตะปุ่มไมค์กลางเพื่อคุยสดด้วย Gemini 4 Live"
                         }
                         Text(
                             line,
-                            color = if (notice.isNotEmpty() && !listening && !busy) BkColors.Amber else BkColors.TextPrimary,
+                            color = if (notice.isNotEmpty() && !isLiveReady && !busy) BkColors.Amber else BkColors.TextPrimary,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
@@ -352,7 +447,7 @@ fun BkHome(
                 }
             }
 
-            // ---- 5. Pinned Favorite Apps Row (Real Launcher Dock, shown when user pins ★ apps) ----
+            // ---- 5. Pinned Favorite Apps Row (Real Launcher Dock) ----
             if (favoriteApps.isNotEmpty()) {
                 BkHudCard(modifier = Modifier.fillMaxWidth()) {
                     LazyRow(
@@ -384,7 +479,7 @@ fun BkHome(
                 }
             }
 
-            // ---- 6. Holographic Quick Dock + Arc-Reactor Mic Core ----
+            // ---- 6. Stark Chamfered Quick Dock + Arc-Reactor Live Mic Core ----
             BkHudCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     Modifier
@@ -399,7 +494,7 @@ fun BkHome(
                     Shortcut(Icons.Default.PhotoCamera, "กล้อง") {
                         start(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
                     }
-                    Shortcut(Icons.Default.Lightbulb, "สวิตช์ไฟ Tuya", tint = BkColors.Cyan, onClick = onSmartHome)
+                    Shortcut(Icons.Default.Lightbulb, "ไฟบ้าน Tuya", tint = BkColors.Cyan, onClick = onSmartHome)
                     Shortcut(Icons.Default.Apps, "แอปทั้งหมด", onClick = onApps)
                 }
             }
@@ -416,15 +511,15 @@ fun BkHome(
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
-                                colors = listOf(accent.copy(alpha = 0.42f), Color.Transparent)
+                                colors = listOf(accent.copy(alpha = 0.45f), Color.Transparent)
                             )
                         )
-                        .border(2.dp, accent.copy(alpha = 0.9f), CircleShape),
+                        .border(2.dp, accent.copy(alpha = 0.92f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     FilledIconButton(
-                        onClick = { requireMic { vm.talk() } },
-                        enabled = hasKey && !busy,
+                        onClick = { requireMic { vm.toggleLiveVoice() } },
+                        enabled = hasKey,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = accent,
                             contentColor = BkColors.Void
@@ -432,8 +527,8 @@ fun BkHome(
                         modifier = Modifier.size(58.dp)
                     ) {
                         Icon(
-                            if (listening || speaking) Icons.Default.Stop else Icons.Default.Mic,
-                            contentDescription = if (listening || speaking) "หยุด" else "พูดกับ BK",
+                            if (isLiveReady || isLiveConnecting) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = if (isLiveReady) "หยุดคุยสด" else "เริ่มคุยสด Gemini 4 Live",
                             modifier = Modifier.size(30.dp)
                         )
                     }
@@ -441,12 +536,72 @@ fun BkHome(
                 Shortcut(Icons.Default.Settings, "ตั้งค่า", onClick = onSettings)
             }
 
-            // Swipe-up Launcher cue
             Text(
                 "⌃ ปัดขึ้นเพื่อเปิดแอปทั้งหมด",
                 color = BkColors.TextSecondary.copy(alpha = 0.65f),
                 fontSize = 10.sp
             )
+        }
+    }
+}
+
+@Composable
+private fun FloatingHudDataCard(
+    card: LiveHudCard,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BkHudCard(active = true, modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    card.tag,
+                    color = BkColors.Cyan,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(22.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "ปิดการ์ด", tint = BkColors.TextSecondary, modifier = Modifier.size(14.dp))
+                }
+            }
+            Text(
+                card.title,
+                color = BkColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (card.subtitle.isNotEmpty()) {
+                Text(
+                    card.subtitle,
+                    color = BkColors.TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (card.rows.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    card.rows.take(4).forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(k, color = BkColors.TextSecondary, fontSize = 11.sp)
+                            Text(v, color = BkColors.Emerald, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
     }
 }
