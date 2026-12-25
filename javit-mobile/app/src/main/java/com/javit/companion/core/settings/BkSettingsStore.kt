@@ -27,9 +27,13 @@ class BkSettingsStore(private val store: AtomicFileStore) {
 
     /** Atomic read-modify-write so concurrent callers never clobber each other's fields. */
     fun update(transform: (BkSettings) -> BkSettings): BkSettings = synchronized(lock) {
-        val next = transform(loadUnlocked())
-        saveUnlocked(next)
-        next
+        val raw = transform(loadUnlocked())
+        val normalized = raw.copy(
+            wakeMode = raw.wakeMode.coerceIn(0, 2),
+            tuyaRegion = raw.tuyaRegion.trim().lowercase().ifBlank { "sg" }
+        )
+        saveUnlocked(normalized)
+        normalized
     }
 
     private fun loadUnlocked(): BkSettings {
