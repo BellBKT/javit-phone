@@ -9,7 +9,10 @@
 | Gemini Text | `ai/TextModelClient` | `core.ai` | 1 |
 | Agent / Tool router | `agent/AgentController`, `AgentSession`, `AgentTools` | `core.agent` | 1 |
 | Persona | `agent/Personas` | `core.agent` | 1 |
-| Tuya + IR | `agent/SmartHome`, `util/TuyaSign.h` | `smarthome` | 2 |
+| Tuya + IR | `agent/SmartHome`, `util/TuyaSign.h` + `esp32s31: tuya_switch` | `smarthome` (`TuyaSign`, `TuyaCloudClient`, `SmartHomeController`, `ui.centers.SmartHomeCenter`) | R2 (โค้ดแล้ว) |
+| Atomic Storage / Settings | `esp32s31: memory_store (.tmp/.bak)`, `settings` | `storage.AtomicFileStore`, `core.settings.BkSettingsStore` | R1 (โค้ดแล้ว) |
+| Unified Action Bus & Voice Nav | `esp32s31: agent_tools`, `ui_types (ActiveScreen)` | `core.action.BkActionBus`, `ui.nav.BkScreen` (`open_screen`, `go_home`) | R1 (โค้ดแล้ว) |
+| Audio Pipeline | `esp32s31: audioTask` | `data.audio.BkAudioCoordinator` | R1 (โค้ดแล้ว) |
 | Secrets | `app/SecretBox` | `security` (Android Keystore) | 1 |
 | Facts / Graph / BM25 | `memory/MemoryStore`, `TextFeatures` | `memory` | 3 |
 | Episodic | `memory/EpisodicLog` | `memory` | 3 |

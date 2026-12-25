@@ -19,9 +19,10 @@
 | T05 | 1 | ปิดเน็ต / key ผิด / 429 | แจ้งข้อผิดพลาด ไม่ crash |
 | T06 | 1 | ปิดเปิดแอป | key และประวัติยังอยู่ |
 | T07 | 1 | โหมด companion เดิม | ยังใช้ได้ |
-| T10 | 2 | ลายเซ็น Tuya เทียบตัวอย่างใน `test_tuya.cpp` | ตรงทุกค่า |
-| T11 | 2 | switch / ไฟ / AC / IR จริง | สถานะอุปกรณ์เปลี่ยนจริง |
-| T12 | 2 | token หมดอายุ | ขอใหม่เอง |
+| T10 | 2 | ลายเซ็น Tuya เทียบตัวอย่างใน `test_tuya.cpp` (`TuyaSignTest.kt`, `TuyaClientTest.kt`) | ตรงทุกค่าใน CI (`gradle testDebugUnitTest`) |
+| T11 | 2 | switch / ไฟ / AC / IR จริง + พูด *"เปิดหน้าสวิตช์ไฟ Tuya"* บนเครื่อง | เปิดหน้า `SmartHomeCenter` และเปลี่ยนสถานะอุปกรณ์จริง |
+| T12 | 2 | token หมดอายุ (`1010`/`1011`) + นำเข้า `tuya.json` | ขอ token ใหม่เอง (`TuyaClientTest`), Secret อยู่ใน Keystore เท่านั้น |
+| T13 | R1 | Atomic `.tmp/.bak` กู้คืนไฟล์เสีย (`AtomicFileStoreTest.kt`) + `open_screen` ไทย/อังกฤษ (`ActionBusTest.kt`) | ผ่านใน CI |
 | T20 | 3 | hash + อันดับ BM25 เทียบ firmware ด้วยข้อมูลไทยชุดเดียวกัน | ตรงกัน |
 | T21 | 3 | import `agent/` จาก SD | จำนวน record ตรง |
 | T22 | 3 | reminder ตอนจอดับและหลัง reboot | เตือนตามเวลา |

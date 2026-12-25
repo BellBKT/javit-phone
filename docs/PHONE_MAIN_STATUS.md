@@ -17,7 +17,12 @@ Repo `BellBKT/javit-robot-es3c28p` · branch `main` · commit `bb3d0f5` (2026-12
 | `javit-satellite` v0.5.1 | ใช้กับ Phone host ได้โดยไม่ต้องแก้ firmware [คาด — อ่านโค้ดแล้ว ยังไม่ทดสอบ] |
 | BK 3D | มี mesh + rig + 11 clips ยังไม่เป็น GLB [ทดสอบ: parse ไฟล์] |
 | `es3c28p-robot/` | ชุดสำหรับ xiaozhi-esp32 README ระบุว่ายังไม่เคยคอมไพล์ ไม่เกี่ยวกับ Phone |
-| branch `esp32s31` | ไม่ได้ audit |
+| branch `esp32s31` | **audit แล้ว (2026-12-25)** [โค้ด]: โครงสร้าง 3 ชั้นสะอาด (`board/` → `core/` → `ui/`), แยก 3 ลูป (`uiTask`/`audioTask`/`systemTask`), ใช้ `AgentTools` รวมปุ่มจอ+เสียง, เขียนไฟล์แบบ atomic `.tmp/.bak` — แต่ไส้ใน Tuya/Memory/Gemini Live ยังเป็น stub (ใช้ตรรกะจริงจาก `main`) |
+
+**ความคืบหน้า branch `phone-main/s31-arch` (v0.8.0):**
+- **[โค้ด]** ยกโครงสร้าง 3 ชั้นจาก `esp32s31`: `storage/AtomicFileStore` (`.tmp/.bak` กู้คืนอัตโนมัติ), `core/settings/BkSettingsStore`, `core/action/BkActionBus` + `ui/nav/BkScreen` (คำสั่งเสียง `open_screen`/`go_home`), `data/audio/BkAudioCoordinator`
+- **[โค้ด]** พอร์ต Tuya Smart Home เต็มรูปแบบ (`smarthome/TuyaSign`, `TuyaCloudClient`, `SmartHomeController`, นำเข้า `tuya.json` แยก Secret ลง Keystore, AI tool `smart_home`, หน้าแนวตั้ง `SmartHomeCenter` เรียกเปิดและสั่งด้วยเสียงได้)
+- **[ยังไม่ได้ทดสอบ]** ยังไม่ได้รัน `gradle testDebugUnitTest compileReleaseKotlin` บนเครื่องนี้ (ไม่มี JDK/Android SDK — รอรันบน GitHub Actions) และยังไม่ได้ทดสอบบน Xiaomi 11T Pro จริง
 
 **แอปที่มีแล้ว:** ค้นหาบอร์ด, TCP client, แชทผ่านบอร์ด, เสียง UDP ไปบอร์ด, คำปลุกด้วย SpeechRecognizer, foreground service, Filament + cross-fade, เปลี่ยน GLB ได้จากในแอป
 **ยังไม่มีเลย:** Gemini, Agent/Tool router, Tuya, Memory, Tasks/Reminders, Satellite host, Launcher/App Drawer, Keystore, unit test, Gradle wrapper

@@ -13,7 +13,8 @@
 |---|---|---|
 | 0 | keystore, สำรอง `agent/` จาก SD, ระบุ Android/HyperOS version, APK เดิม build ได้ | ติดตั้งทับได้ 2 รอบ |
 | 1 | Gradle wrapper, โครง module, Keystore, Gemini Text, Tool router | แชทได้โดยปิด ESP32 |
-| 2 | Tuya: token, list, status, switch, light, AC, IR | สั่งอุปกรณ์จริงได้ |
+| R1 | โครงสร้าง 3 ชั้นเทียบ `esp32s31`, `AtomicFileStore`, `BkActionBus` + คำสั่งเสียง `open_screen`, `BkAudioCoordinator`, โครง Portrait Centers (`phone-main/s31-arch`) | ผ่าน CI unit test + เรียกเปิดหน้าจอด้วยเสียงได้ |
+| 2 / R2 | Tuya: token auto-refresh, list, status, switch, light, AC, IR, `tuya.json` import, Portrait `SmartHomeCenter` (`phone-main/s31-arch`) | ผ่าน CI `TuyaSignTest`/`TuyaClientTest` + สั่งอุปกรณ์จริงได้ |
 | 3 | Memory, episodic, import, tasks/reminders | ผลค้นหาตรงกับ firmware, เตือนได้ตอนจอดับ |
 | 4 | Gemini Live, audio, wake word | คุยเสียงได้, ไม่ได้ยินเสียงตัวเอง |
 | 5 | Satellite host | satellite เดิม (ไม่ flash ใหม่) คุยได้ครบรอบ |
