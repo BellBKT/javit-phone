@@ -29,6 +29,13 @@ class Agent(
         val request = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt()))))
             .put("contents", contents)
+            .put(
+                "generationConfig",
+                JSONObject().put(
+                    "thinkingConfig",
+                    JSONObject().put("thinkingLevel", "minimal")
+                )
+            )
         if (tools.isNotEmpty()) {
             val decls = JSONArray()
             tools.values.forEach {

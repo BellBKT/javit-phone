@@ -17,6 +17,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.javit.companion.ui.theme.BkColors
+import com.javit.companion.ui.theme.BkCyberBackground
+import com.javit.companion.ui.theme.BkHudCard
 import com.javit.companion.viewmodel.JavitViewModel
 
 @Composable
@@ -74,51 +77,45 @@ private fun CenterShell(
     val notice by vm.notice.collectAsState()
     val hasKey by vm.hasApiKey.collectAsState()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0A1424))
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(20.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF132238)),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
+    BkCyberBackground {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(icon, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(44.dp))
-                    Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                    Text(subtitle, color = Color(0xFF94A3B8), fontSize = 13.sp)
-                    if (extraContent != null) {
-                        HorizontalDivider(color = Color(0xFF1E3A5F))
-                        extraContent()
+                BkHudCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(icon, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(44.dp))
+                        Text(title, color = BkColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(subtitle, color = BkColors.TextSecondary, fontSize = 13.sp)
+                        if (extraContent != null) {
+                            HorizontalDivider(color = BkColors.Border)
+                            extraContent()
+                        }
                     }
                 }
             }
-        }
 
-        CenterVoiceBar(
-            hasKey = hasKey,
-            busy = busy,
-            listening = listening,
-            speaking = speaking,
-            statusText = when {
-                listening -> "กำลังฟัง..."
-                busy -> "กำลังคิด..."
-                notice.isNotEmpty() -> notice
-                else -> "พูดสั่งเปิดหน้าอื่น เช่น 'เปิดหน้าสวิตช์ไฟ Tuya' หรือ 'กลับหน้าแรก'"
-            },
-            onMic = { vm.talk() }
-        )
+            CenterVoiceBar(
+                hasKey = hasKey,
+                busy = busy,
+                listening = listening,
+                speaking = speaking,
+                statusText = when {
+                    listening -> "กำลังฟัง..."
+                    busy -> "กำลังคิด..."
+                    notice.isNotEmpty() -> notice
+                    else -> "พูดสั่งเปิดหน้าอื่น เช่น 'เปิดหน้าสวิตช์ไฟ Tuya' หรือ 'กลับหน้าแรก'"
+                },
+                onMic = { vm.talk() }
+            )
+        }
     }
 }

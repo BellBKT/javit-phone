@@ -12,8 +12,8 @@ android {
         applicationId = "com.javit.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.8.0"
+        versionCode = 15
+        versionName = "0.8.1"
     }
 
     // Release signing comes only from the environment (CI secrets); never from a file in the repo.
@@ -64,6 +64,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.datastore:datastore-preferences:1.1.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Google Filament 3D Renderer (Phase 4: แสดงผลโมเดล .glb + 8 Animation)
     val filamentVersion = "1.56.0"

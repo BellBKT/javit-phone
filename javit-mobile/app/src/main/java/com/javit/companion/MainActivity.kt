@@ -53,6 +53,8 @@ import com.javit.companion.ui.centers.TasksCenter
 import com.javit.companion.ui.home.BkHome
 import com.javit.companion.ui.nav.BkScreen
 import com.javit.companion.ui.nav.titleTh
+import com.javit.companion.ui.theme.BkColors
+import com.javit.companion.ui.theme.bkDarkColorScheme
 import com.javit.companion.viewmodel.JavitViewModel
 
 class MainActivity : ComponentActivity() {
@@ -79,7 +81,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applyWindowMode(intent)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF38BDF8))) {
+            MaterialTheme(colorScheme = bkDarkColorScheme()) {
                 JavitCompanionApp(homeSignal)
             }
         }
@@ -118,8 +120,14 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
         if (activeScreen != BkScreen.Home && activeScreen !is BkScreen.Apps) {
             BackHandler { vm.actionBus.goHome() }
             Scaffold(
+                containerColor = BkColors.Void,
                 topBar = {
                     TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color(0xFF040D1D),
+                            titleContentColor = BkColors.TextPrimary,
+                            navigationIconContentColor = BkColors.Cyan
+                        ),
                         title = { Text(activeScreen.titleTh(), fontWeight = FontWeight.Bold) },
                         navigationIcon = {
                             IconButton(onClick = { vm.actionBus.goHome() }) {
@@ -128,13 +136,13 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("บอร์ด: ${connStatus.labelTh}", fontSize = 12.sp, modifier = Modifier.padding(end = 14.dp))
+                                Text("บอร์ด: ${connStatus.labelTh}", fontSize = 12.sp, color = BkColors.TextSecondary, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )
                 },
                 bottomBar = {
-                    NavigationBar {
+                    NavigationBar(containerColor = Color(0xFF040D1D)) {
                         NavigationBarItem(
                             selected = activeScreen is BkScreen.SmartHome,
                             onClick = { vm.actionBus.openScreen(BkScreen.SmartHome()) },

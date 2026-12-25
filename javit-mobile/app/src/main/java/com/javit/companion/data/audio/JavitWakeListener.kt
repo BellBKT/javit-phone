@@ -13,15 +13,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * ตัวจับคำปลุกบนมือถือ (รองรับทั้งไทย-อังกฤษ: "จาวิส", "จาวิท", "Jarvis", "Hi ESP")
- * v0.5.0: ปิดเสียง "ตึ๊งๆ" ของ Google SpeechRecognizer ชั่วคราวตอนรีสตาร์ท + ยืดเวลาฟังต่อรอบ
+ * ตัวจับคำปลุกบนมือถือ (ทำงานได้ทั้ง Phone Main 100% โดยไม่ต้องมี ESP32 และโหมด Companion)
+ * รองรับคำปลุก: "บีเค", "BK", "จาวิส", "จาวิท", "Jarvis", "Javit"
+ * และรองรับพูดคำสั่งต่อในประโยคเดียว เช่น "บีเค เปิดหน้าสวิตช์ไฟ"
  */
 class JavitWakeListener(
     private val context: Context,
-    private val onWakeDetected: (String) -> Unit
+    private val onWakeDetected: (keyword: String, remainderCommand: String) -> Unit
 ) {
     companion object {
         private val WAKE_KEYWORDS = listOf(
+            "บีเค", "บี เค", "เฮ้บีเค", "เฮ้ บีเค", "bk", "hey bk", "ok bk",
             "จาวิส", "จาวิท", "จาร์วิส", "จาวิช", "ชาวิส",
             "jarvis", "javit", "hi esp", "hey jarvis", "ok jarvis"
         )
@@ -56,6 +58,7 @@ class JavitWakeListener(
                     return@post
                 }
                 if (!paused) startListeningInternal()
+                else _statusText.value = "พักชั่วคราว..."
             } else {
                 stopInternal()
                 restoreBeepVolume()
@@ -73,7 +76,7 @@ class JavitWakeListener(
                 restoreBeepVolume()
                 if (enabled) _statusText.value = "พักชั่วคราว..."
             } else if (enabled) {
-                scheduleRestart(700L)
+                scheduleRestart(750L)
             }
         }
     }
@@ -86,8 +89,7 @@ class JavitWakeListener(
         }
     }
 
-    /** ปิดเสียง STREAM_MUSIC + NOTIFICATION + SYSTEM ชั่วคราว 550 ms เฉพาะจังหวะเริ่ม/จบของ SpeechRecognizer (กันเสียง "ตึ๊งๆ" ของ Google) */
-    private fun suppressBeepTemporarily(durationMs: Long = 550L) {
+    private fun suppressBeepTemporarily(durationMs: Long = 500L) {
         try {
             if (!mutedBeep) {
                 audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
@@ -137,34 +139,36 @@ class JavitWakeListener(
             sr.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     listening = true
-                    _statusText.value = "รอฟัง \"จาวิส / Jarvis\" (เงียบ)"
+                    _statusText.value = "รอคำว่า \"บีเค / จาวิส\""
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
                     listening = false
-                    suppressBeepTemporarily(400L)
+                    suppressBeepTemporarily(380L)
                 }
 
                 override fun onError(error: Int) {
                     listening = false
-                    suppressBeepTemporarily(400L)
+                    suppressBeepTemporarily(380L)
                     val waitMs = when (error) {
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2000L
-                        SpeechRecognizer.ERROR_AUDIO -> 2000L
-                        else -> 1200L
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1800L
+                        SpeechRecognizer.ERROR_AUDIO -> 1800L
+                        else -> 1000L
                     }
                     scheduleRestart(waitMs)
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
-                    checkMatches(partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION))
+                    // Only trigger early on pure wake word if no trailing command yet
+                    val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    checkMatches(list, allowImmediate = true)
                 }
 
                 override fun onResults(results: Bundle?) {
                     listening = false
-                    if (!checkMatches(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION))) {
+                    if (!checkMatches(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION), allowImmediate = false)) {
                         scheduleRestart(600L)
                     }
                 }
@@ -178,9 +182,9 @@ class JavitWakeListener(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "th-TH")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 10000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 12000L)
             }
             sr.startListening(intent)
         } catch (_: Throwable) {
@@ -190,18 +194,20 @@ class JavitWakeListener(
         }
     }
 
-    private fun checkMatches(matches: List<String>?): Boolean {
+    private fun checkMatches(matches: List<String>?, allowImmediate: Boolean): Boolean {
         if (matches.isNullOrEmpty() || !enabled || paused) return false
         for (raw in matches) {
             val low = raw.lowercase()
-            val hit = WAKE_KEYWORDS.firstOrNull { low.contains(it) }
-            if (hit != null) {
-                stopInternal()
-                restoreBeepVolume()
-                _statusText.value = "ได้ยิน \"$hit\"!"
-                onWakeDetected(hit)
-                return true
-            }
+            val hit = WAKE_KEYWORDS.firstOrNull { low.contains(it) } ?: continue
+            val idx = low.indexOf(hit)
+            val tail = raw.substring((idx + hit.length).coerceAtMost(raw.length)).trim()
+            // On partial results, wait for final result if the user is still speaking a trailing command
+            if (allowImmediate && tail.length in 1..2) continue
+            stopInternal()
+            restoreBeepVolume()
+            _statusText.value = "ได้ยิน \"$hit\"!"
+            onWakeDetected(hit, tail)
+            return true
         }
         return false
     }

@@ -81,10 +81,10 @@ fun FilamentAvatarView(
                     true
                 }
 
-                // พื้นหลังสีน้ำเงินเข้มสไตล์ห้องแล็บ Stark Industries (ไม่ดำสนิท เพื่อให้หุ่น Iron Man เด่นชัด)
+                // Linear RGB matching the Cyber-Void #02060E/#040D1D HUD so BK blends seamlessly with no box border
                 val engine = mv.engine
                 mv.scene.skybox = Skybox.Builder()
-                    .color(0.05f, 0.14f, 0.28f, 1.0f)
+                    .color(0.0008f, 0.0024f, 0.0075f, 1.0f)
                     .build(engine)
 
                 // Ambient IBL + ไฟสตูดิโอ 2 จุด ให้เกราะแดง-ทองของ Iron Man สว่างเงางามแบบในหนัง

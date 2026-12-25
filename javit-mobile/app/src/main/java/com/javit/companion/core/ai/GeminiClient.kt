@@ -1,10 +1,14 @@
 package com.javit.companion.core.ai
 
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.TimeUnit
 
 class HttpReply(val code: Int, val body: String)
 
@@ -15,23 +19,28 @@ fun interface Transport {
 /** Message is safe to show to the user: it never contains the API key. */
 class GeminiException(message: String, val code: Int = 0) : IOException(message)
 
+/**
+ * OkHttp-backed transport with HTTP/2 connection pooling + Happy Eyeballs (fast IPv4/IPv6 fallback)
+ * to avoid dual-stack stalls and repeated TLS handshakes on Thai fiber Wi-Fi networks.
+ */
 object HttpTransport : Transport {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .build()
+
     override fun post(model: String, apiKey: String, body: String): HttpReply {
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-        val c = url.openConnection() as HttpURLConnection
-        try {
-            c.requestMethod = "POST"
-            c.connectTimeout = 15_000
-            c.readTimeout = 60_000
-            c.doOutput = true
-            c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            c.setRequestProperty("x-goog-api-key", apiKey)
-            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = c.responseCode
-            val stream = if (code in 200..299) c.inputStream else c.errorStream
-            return HttpReply(code, stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "")
-        } finally {
-            c.disconnect()
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            .header("x-goog-api-key", apiKey)
+            .post(body.toRequestBody(jsonMedia))
+            .build()
+        client.newCall(request).execute().use { resp ->
+            return HttpReply(resp.code, resp.body?.string().orEmpty())
         }
     }
 }
@@ -46,19 +55,29 @@ class GeminiClient(
         val candidates = if (pinnedModel != null) listOf(pinnedModel) else models
         var last = GeminiException("ไม่มี model ให้เรียก")
         for (model in candidates) {
-            val reply = try {
-                transport.post(model, apiKey, request.toString())
-            } catch (e: IOException) {
-                throw GeminiException("เชื่อมต่ออินเทอร์เน็ตไม่ได้")
-            } catch (e: IllegalArgumentException) {
-                throw GeminiException("API key มีอักขระที่ใช้ไม่ได้")
-            }
+            val reply = postWithSingleRetry(model, apiKey, request.toString())
             if (reply.code in 200..299) return parse(reply.body) to model
             last = GeminiException(explain(reply), reply.code)
             // another model can only help with quota, unknown model or server trouble
             if (reply.code != 429 && reply.code != 404 && reply.code < 500) break
         }
         throw last
+    }
+
+    private fun postWithSingleRetry(model: String, apiKey: String, body: String): HttpReply {
+        var lastIo: IOException? = null
+        repeat(2) { attempt ->
+            try {
+                return transport.post(model, apiKey, body)
+            } catch (e: IOException) {
+                lastIo = e
+                if (attempt == 0) Thread.sleep(250)
+            } catch (_: IllegalArgumentException) {
+                throw GeminiException("API key มีอักขระที่ใช้ไม่ได้")
+            }
+        }
+        val kind = lastIo?.javaClass?.simpleName ?: "IOException"
+        throw GeminiException("เชื่อมต่ออินเทอร์เน็ตไม่ได้ ($kind)")
     }
 
     private fun parse(body: String): JSONObject {

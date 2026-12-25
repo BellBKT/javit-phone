@@ -56,7 +56,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private val client = JavitTcpClient(viewModelScope)
     private val audioEngine = JavitAudioEngine(viewModelScope)
     private val historyStore = ChatHistoryStore(application)
-    private val wakeListener = JavitWakeListener(application) { onMobileWakeTriggered() }
+    private val wakeListener = JavitWakeListener(application) { _, remainder ->
+        onMobileWakeTriggered(remainder)
+    }
 
     val connectionStatus = client.status
     val deviceState = client.deviceState
@@ -103,7 +105,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         metaStore = AtomicFileStore(File(application.filesDir, "tuya_meta.json"))
     )
     val audio = BkAudioCoordinator(PhoneVoice(application)) { pause ->
-        wakeListener.setPaused(pause || connectionStatus.value != ConnectionStatus.CONNECTED)
+        val canWake = _phoneMode.value || connectionStatus.value == ConnectionStatus.CONNECTED
+        wakeListener.setPaused(pause || !canWake)
     }
     val voice: PhoneVoice get() = audio.voice
 
@@ -315,24 +318,48 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            combine(connectionStatus, mobileTalking, mobileSpeaking, audio.listening, audio.speaking) { st, talk, spk, pListen, pSpeak ->
-                st != ConnectionStatus.CONNECTED || talk || spk || pListen || pSpeak
+            combine(
+                combine(phoneMode, connectionStatus, busy) { pm, st, b -> Triple(pm, st, b) },
+                combine(mobileTalking, mobileSpeaking, audio.listening, audio.speaking) { t, s, pl, ps ->
+                    t || s || pl || ps
+                }
+            ) { (pm, st, isBusy), audioBusy ->
+                val canWake = pm || st == ConnectionStatus.CONNECTED
+                !canWake || isBusy || audioBusy
             }.collect { shouldPause ->
                 wakeListener.setPaused(shouldPause)
             }
         }
     }
 
-    private fun onMobileWakeTriggered() {
+    private fun onMobileWakeTriggered(remainderCommand: String) {
         viewModelScope.launch {
             JavitBackgroundService.wakeScreenAndOpenApp(getApplication())
             try {
                 val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
-                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 140)
-                delay(180)
+                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 130)
+                delay(160)
                 tg.release()
             } catch (_: Throwable) {}
 
+            // Phone Main mode (100% standalone, no ESP32 board needed!)
+            if (_phoneMode.value) {
+                if (!_hasApiKey.value) {
+                    _notice.value = "ใส่ Gemini API key ก่อนใช้คำปลุกบนมือถือ"
+                    return@launch
+                }
+                if (remainderCommand.length >= 3) {
+                    // One-shot wake + command: e.g. "บีเค เปิดหน้าสวิตช์ไฟ"
+                    audio.requestSpeakNextReply()
+                    sendMessage(remainderCommand)
+                } else {
+                    delay(120)
+                    talk()
+                }
+                return@launch
+            }
+
+            // Legacy ESP32 Companion mode
             if (!audioEngine.active.value) {
                 val ip = _host.value
                 if (ip.isBlank()) return@launch
@@ -348,7 +375,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         if (enabled) {
             JavitBackgroundService.start(app)
-            if (!audioEngine.active.value && _host.value.isNotBlank()) {
+            if (!_phoneMode.value && !audioEngine.active.value && _host.value.isNotBlank()) {
                 audioEngine.start(_host.value, _secretKey.value)
             }
         } else {

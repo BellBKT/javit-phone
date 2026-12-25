@@ -38,6 +38,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.javit.companion.smarthome.SmartDevice
 import com.javit.companion.smarthome.TuyaSign
+import com.javit.companion.ui.theme.BkColors
+import com.javit.companion.ui.theme.BkCyberBackground
+import com.javit.companion.ui.theme.BkHudCard
 import com.javit.companion.viewmodel.JavitViewModel
 
 @Composable
@@ -49,6 +52,7 @@ fun SmartHomeCenter(
     val state by vm.smartHome.state.collectAsState()
     val listening by vm.audio.listening.collectAsState()
     val speaking by vm.audio.speaking.collectAsState()
+    val partialText by vm.audio.partialText.collectAsState()
     val busy by vm.busy.collectAsState()
     val notice by vm.notice.collectAsState()
     val hasKey by vm.hasApiKey.collectAsState()
@@ -78,11 +82,8 @@ fun SmartHomeCenter(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0A1424))
-    ) {
+    BkCyberBackground {
+        Column(modifier = Modifier.fillMaxSize()) {
         if (!state.configured) {
             Box(
                 modifier = Modifier
@@ -219,6 +220,7 @@ fun SmartHomeCenter(
             listening = listening,
             speaking = speaking,
             statusText = when {
+                listening && partialText.isNotEmpty() -> "กำลังฟัง: $partialText"
                 listening -> "กำลังฟัง... (เช่น 'ปิดไฟห้องนอน' หรือ 'กลับหน้าแรก')"
                 busy -> "กำลังดำเนินการ..."
                 notice.isNotEmpty() -> notice
@@ -226,6 +228,7 @@ fun SmartHomeCenter(
             },
             onMic = { vm.talk() }
         )
+        }
     }
 }
 
@@ -234,12 +237,9 @@ private fun SingleDeviceCard(device: SmartDevice, vm: JavitViewModel) {
     val isOn = device.isOn(1)
     val bright = device.brightnessPct()
     var sliderVal by remember(device.id, bright) { mutableFloatStateOf((bright ?: 100).toFloat()) }
-    val cardBg = if (isOn) Color(0xFF14314A) else Color(0xFF132238)
-
-    Card(
-        onClick = { if (device.isSwitchable()) vm.toggleSmartDevice(device.id, 1) },
-        colors = CardDefaults.cardColors(containerColor = cardBg),
-        shape = RoundedCornerShape(16.dp),
+    BkHudCard(
+        active = isOn,
+        onClick = if (device.isSwitchable()) ({ vm.toggleSmartDevice(device.id, 1) }) else null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -302,9 +302,9 @@ private fun SingleDeviceCard(device: SmartDevice, vm: JavitViewModel) {
 
 @Composable
 private fun MultiChannelSwitchCard(device: SmartDevice, vm: JavitViewModel) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF132238)),
-        shape = RoundedCornerShape(16.dp),
+    val anyOn = (1..device.channels.coerceAtMost(8)).any { device.isOn(it) }
+    BkHudCard(
+        active = anyOn,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -338,7 +338,17 @@ private fun MultiChannelSwitchCard(device: SmartDevice, vm: JavitViewModel) {
                         FilterChip(
                             selected = on,
                             onClick = { vm.toggleSmartDevice(device.id, ch) },
-                            label = { Text("ช่อง $ch") },
+                            label = {
+                                Text(
+                                    if (on) "ช่อง $ch • เปิด" else "ช่อง $ch",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFF084B6E),
+                                selectedLabelColor = BkColors.Cyan
+                            ),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -354,9 +364,8 @@ private fun AcDeviceCard(device: SmartDevice, vm: JavitViewModel) {
     val remoteTemp = device.effectiveAcTemp()
     var targetTemp by remember(device.id, remoteTemp) { mutableIntStateOf(remoteTemp) }
     val mode = device.effectiveAcMode()
-    Card(
-        colors = CardDefaults.cardColors(containerColor = if (isOn) Color(0xFF14314A) else Color(0xFF132238)),
-        shape = RoundedCornerShape(16.dp),
+    BkHudCard(
+        active = isOn,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -439,7 +448,7 @@ fun CenterVoiceBar(
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) onMic()
     }
-    Surface(color = Color(0xFF0F1D32), tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+    Surface(color = Color(0xFF040D1D), tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -449,7 +458,7 @@ fun CenterVoiceBar(
         ) {
             Text(
                 statusText,
-                color = Color(0xFFCBD5E1),
+                color = if (listening) BkColors.Emerald else BkColors.TextSecondary,
                 fontSize = 13.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -462,6 +471,10 @@ fun CenterVoiceBar(
                     if (granted) onMic() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
                 },
                 enabled = hasKey && !busy,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (listening) BkColors.Emerald else BkColors.Cyan,
+                    contentColor = BkColors.Void
+                ),
                 modifier = Modifier.size(52.dp)
             ) {
                 Icon(

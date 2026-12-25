@@ -12,9 +12,14 @@ class BkAudioCoordinator(
 ) {
     val listening: StateFlow<Boolean> = voice.listening
     val speaking: StateFlow<Boolean> = voice.speaking
+    val partialText: StateFlow<String> = voice.partialText
 
     @Volatile
     private var speakNextReply: Boolean = false
+
+    fun requestSpeakNextReply() {
+        speakNextReply = true
+    }
 
     fun toggleTalk(onRecognized: (String) -> Unit, onError: (String) -> Unit) {
         if (voice.listening.value || voice.speaking.value) {

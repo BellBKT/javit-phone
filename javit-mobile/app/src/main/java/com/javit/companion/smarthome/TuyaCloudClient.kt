@@ -1,11 +1,15 @@
 package com.javit.companion.smarthome
 
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 /** Safe error message for the user/AI: must NEVER contain accessSecret or accessToken. */
 class TuyaException(message: String, val apiCode: Int = 0) : IOException(message)
@@ -15,24 +19,25 @@ fun interface SmartHomeHttp {
 }
 
 object HttpTuyaTransport : SmartHomeHttp {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .build()
+
     override fun request(method: String, url: String, headers: Map<String, String>, body: String): Pair<Int, String> {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.requestMethod = method
-            c.connectTimeout = 10_000
-            c.readTimeout = 15_000
-            headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
-            if (method == "POST") {
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val code = c.responseCode
-            val stream = if (code in 200..299) c.inputStream else c.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            return code to text
-        } finally {
-            c.disconnect()
+        val builder = Request.Builder().url(url)
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        if (method == "POST") {
+            builder.post(body.toRequestBody(jsonMedia))
+        } else {
+            builder.get()
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            return resp.code to resp.body?.string().orEmpty()
         }
     }
 }
@@ -107,12 +112,21 @@ class TuyaCloudClient(
             put("sign_method", "HMAC-SHA256")
             if (!tokenCall) put("access_token", token)
         }
-        val (code, resp) = try {
-            http.request(method, "https://$host$pathWithQuery", headers, body)
-        } catch (_: IOException) {
-            throw TuyaException("เชื่อมต่อ Tuya Cloud ไม่ได้")
-        } catch (_: IllegalArgumentException) {
-            throw TuyaException("ค่า Access ID หรือพารามิเตอร์ Tuya มีอักขระที่ใช้ไม่ได้")
+        val (code, resp) = run {
+            var lastIo: IOException? = null
+            var result: Pair<Int, String>? = null
+            for (attempt in 0 until 2) {
+                try {
+                    result = http.request(method, "https://$host$pathWithQuery", headers, body)
+                    break
+                } catch (e: IOException) {
+                    lastIo = e
+                    if (attempt == 0) Thread.sleep(200)
+                } catch (_: IllegalArgumentException) {
+                    throw TuyaException("ค่า Access ID หรือพารามิเตอร์ Tuya มีอักขระที่ใช้ไม่ได้")
+                }
+            }
+            result ?: throw TuyaException("เชื่อมต่อ Tuya Cloud ไม่ได้ (${lastIo?.javaClass?.simpleName ?: "IOException"})")
         }
         if (code != 200) {
             throw TuyaException("Tuya Cloud ตอบ HTTP $code", code)
