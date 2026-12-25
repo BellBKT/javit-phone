@@ -414,6 +414,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _wakeStatusText.value = "กำลังเชื่อม Gemini 4 Live..."
 
         if (withPhoneMic) {
+            satelliteHub.clearActiveTalker() // Phone-initiated talk plays on phone speaker
             JavitBackgroundService.start(app)
             liveAudio.configure(s.micSensitivity, s.micAgcEnabled)
             liveAudio.setMicMuted(false)
@@ -1225,6 +1226,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             client.sendAsk(clean)
             return
         }
+        satelliteHub.clearActiveTalker()
         if (!_busy.value && tryHandleLocalIntent(clean)) return
 
         if (liveClient.isReady()) {

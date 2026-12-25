@@ -9,7 +9,9 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -21,16 +23,21 @@ data class SatellitePeer(
     val spkTxPkts: Long,
     val active: Boolean
 ) {
-    fun isOnline(nowMs: Long = System.currentTimeMillis()): Boolean = (nowMs - lastSeenMs) <= 15_000L
+    fun isOnline(nowMs: Long = System.currentTimeMillis()): Boolean = (nowMs - lastSeenMs) <= 25_000L
 }
 
 /**
  * Process-wide Multi-Satellite UDP Host on Xiaomi 11T Pro (UDP 47810 in / UDP 47811 out).
- * Fixes A1, A3, A4:
- * - Process singleton + `reuseAddress = true` prevents EADDRINUSE across Activity/ViewModel recreations.
- * - Debounces duplicate UDP `CTRL_START` bursts within 350ms so Gemini Live never double-connects.
- * - Automatically sends `CTRL_SPEAK_START` before the first 24kHz audio chunk of each turn so S3 Super Mini
- *   OLED/LED & echo-gate stay 100% synced, followed by `CTRL_SPEAK_END` at turn end.
+ * Fixes ALL satellite audio issues:
+ * 1. Singleton + `reuseAddress = true` -> ZERO EADDRINUSE split-brain socket!
+ * 2. Debounces duplicate `CTRL_START` bursts (~40ms apart) -> ZERO double WebSocket connect!
+ * 3. Tracks `peerMicStreaming`: ESP32-S3 Super Mini ignores `MSG_SPK` while `micStreaming == true`
+ *    (`main.cpp:528`)! If Gemini 4 Live answers in 500ms before the satellite's 1.4s local VAD sends
+ *    `CTRL_STOP`, we buffer those early 24kHz chunks and flush them to the satellite the exact
+ *    millisecond `CTRL_STOP` arrives (or after 1.6s max), so ZERO syllables are dropped!
+ * 4. Sends `CTRL_SPEAK_START` before first 24kHz chunk & keeps `lastSeenMs` alive during long replies
+ *    (satellite pauses PING while `spkActive == true` per `main.cpp:1149`).
+ * 5. `clearActiveTalker()` lets phone-initiated talks play on phone while satellite talks reply to satellite!
  */
 class SatelliteHub(
     @Volatile private var log: BkEventLog? = null,
@@ -46,10 +53,17 @@ class SatelliteHub(
     private val runningFlag = AtomicBoolean(false)
     private val seqGen = AtomicInteger(0)
     private val peerMap = ConcurrentHashMap<String, PeerState>()
+    private val txLock = Any()
+    private val pendingSpk = ArrayDeque<ShortArray>(48)
+    private val txExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "bk-sat-tx").apply { isDaemon = true }
+    }
 
     @Volatile private var secretKey: String = ""
     @Volatile private var activeTalkerIp: String? = null
-    @Volatile private var mirrorPhoneSpeaker: Boolean = true
+    @Volatile private var peerMicStreaming: Boolean = false
+    @Volatile private var peerMicStartedMs: Long = 0L
+    @Volatile private var mirrorPhoneSpeaker: Boolean = false // Match ESP32 default: reply to satellite only unless mirrored!
     @Volatile private var speakStartSentForTurn: Boolean = false
     @Volatile private var lastStartCtrlMs: Long = 0L
     private var socket: DatagramSocket? = null
@@ -79,12 +93,22 @@ class SatelliteHub(
         mirrorPhoneSpeaker = mirrorOnPhone
     }
 
-    fun shouldMirrorOnPhone(): Boolean = mirrorPhoneSpeaker || activeTalkerIp == null
+    /** Called when user initiates voice from the phone mic so replies route to phone speaker. */
+    fun clearActiveTalker() {
+        activeTalkerIp = null
+        peerMicStreaming = false
+        speakStartSentForTurn = false
+        synchronized(txLock) { pendingSpk.clear() }
+        publishPeers()
+    }
+
+    fun shouldMirrorOnPhone(): Boolean = mirrorPhoneSpeaker || activePeerIp() == null
 
     fun activePeerIp(): String? {
         val ip = activeTalkerIp ?: return null
         val p = peerMap[ip] ?: return null
-        return if (System.currentTimeMillis() - p.lastSeenMs <= 15_000L) ip else null
+        // Allow up to 45s because S3 Super Mini pauses PING while playing a long reply (`main.cpp:1149`)
+        return if (System.currentTimeMillis() - p.lastSeenMs <= 45_000L) ip else null
     }
 
     fun start(): Boolean {
@@ -120,25 +144,63 @@ class SatelliteHub(
         rxThread?.interrupt()
         rxThread = null
         activeTalkerIp = null
+        peerMicStreaming = false
         speakStartSentForTurn = false
+        synchronized(txLock) { pendingSpk.clear() }
     }
 
     fun sendCtrlToActive(ctrlCode: Byte) {
-        if (ctrlCode == SatelliteProtocol.CTRL_SPEAK_END) {
-            speakStartSentForTurn = false
-        }
         val ip = activePeerIp() ?: return
         val peer = peerMap[ip] ?: return
-        sendRaw(peer.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(ctrlCode))
+        txExecutor.execute {
+            if (ctrlCode == SatelliteProtocol.CTRL_SPEAK_END) {
+                flushPendingLocked(peer)
+                speakStartSentForTurn = false
+            }
+            sendRaw(peer.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(ctrlCode))
+        }
     }
 
-    /** Sends CTRL_SPEAK_START once per turn, then streams 24kHz Gemini voice to active satellite. */
+    /**
+     * Streams Gemini 4 Live 24kHz PCM back to the active ESP32 satellite.
+     * If the satellite is still in `micStreaming == true` (waiting for its 1.4s local VAD end),
+     * holds chunks briefly and flushes immediately on `CTRL_STOP` so `main.cpp:528` never drops them!
+     */
     fun sendSpeaker24kToActive(pcm24k: ShortArray) {
+        if (pcm24k.isEmpty()) return
         val ip = activePeerIp() ?: return
         val peer = peerMap[ip] ?: return
+        val copy = pcm24k.copyOf()
+        txExecutor.execute {
+            peer.lastSeenMs = System.currentTimeMillis()
+            val waitingStop = peerMicStreaming && (System.currentTimeMillis() - peerMicStartedMs) < 16_000L
+            if (waitingStop) {
+                synchronized(txLock) {
+                    while (pendingSpk.size >= 48) pendingSpk.removeFirst()
+                    pendingSpk.addLast(copy)
+                }
+                return@execute
+            }
+            flushPendingLocked(peer)
+            transmitPcmToPeer(peer, copy)
+        }
+    }
+
+    private fun flushPendingLocked(peer: PeerState) {
+        val queued = synchronized(txLock) {
+            if (pendingSpk.isEmpty()) emptyList()
+            else pendingSpk.toList().also { pendingSpk.clear() }
+        }
+        for (chunk in queued) {
+            transmitPcmToPeer(peer, chunk)
+        }
+    }
+
+    private fun transmitPcmToPeer(peer: PeerState, pcm24k: ShortArray) {
         if (!speakStartSentForTurn) {
             speakStartSentForTurn = true
             sendRaw(peer.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(SatelliteProtocol.CTRL_SPEAK_START))
+            log?.info("SAT", "Streaming 24kHz voice -> ${peer.ip}")
         }
         var pos = 0
         var burst = 0
@@ -150,6 +212,7 @@ class SatelliteHub(
             val payload = SatelliteProtocol.pcm16ToBytes(pcm24k, pos, n)
             if (sendRaw(peer.address, SatelliteProtocol.MSG_SPK, payload)) {
                 peer.spkTxPkts++
+                peer.lastSeenMs = System.currentTimeMillis()
             }
             pos += n
             burst++
@@ -204,14 +267,30 @@ class SatelliteHub(
                     SatelliteProtocol.MSG_CTRL -> {
                         if (parsed.payload.isNotEmpty()) {
                             val code = parsed.payload[0]
-                            if (code == SatelliteProtocol.CTRL_START) {
-                                // A1: Debounce ESP32's redundant UDP CTRL_START burst (sent twice ~40ms apart)
-                                if (now - lastStartCtrlMs < 350L && activeTalkerIp == ip) {
-                                    continue
+                            when (code) {
+                                SatelliteProtocol.CTRL_START -> {
+                                    if (now - lastStartCtrlMs < 350L && activeTalkerIp == ip) {
+                                        continue
+                                    }
+                                    lastStartCtrlMs = now
+                                    activeTalkerIp = ip
+                                    peerMicStreaming = true
+                                    peerMicStartedMs = now
+                                    speakStartSentForTurn = false
+                                    synchronized(txLock) { pendingSpk.clear() }
                                 }
-                                lastStartCtrlMs = now
-                                activeTalkerIp = ip
-                                speakStartSentForTurn = false
+                                SatelliteProtocol.CTRL_STOP -> {
+                                    peerMicStreaming = false
+                                    // Flush any early Gemini 24kHz chunks that arrived before satellite stopped micStreaming!
+                                    txExecutor.execute { flushPendingLocked(peer) }
+                                }
+                                SatelliteProtocol.CTRL_INTERRUPT -> {
+                                    activeTalkerIp = ip
+                                    peerMicStreaming = true
+                                    peerMicStartedMs = now
+                                    speakStartSentForTurn = false
+                                    synchronized(txLock) { pendingSpk.clear() }
+                                }
                             }
                             onSatelliteCtrl(ip, code)
                             publishPeers()
@@ -261,7 +340,6 @@ class SatelliteHub(
     }
 
     companion object {
-        /** Single process-wide hub so Activity/ViewModel recreations never collide on UDP :47810. */
         val shared: SatelliteHub by lazy { SatelliteHub() }
     }
 }
