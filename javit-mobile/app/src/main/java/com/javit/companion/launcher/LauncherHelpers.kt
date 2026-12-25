@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
@@ -102,6 +103,39 @@ fun readPhoneTelemetry(context: Context): PhoneTelemetry {
         wifiPct = wifiPct,
         wifiConnected = wifiConnected
     )
+}
+
+/** Opens Xiaomi HyperOS/MIUI Other Permissions (Show on Lock Screen & Background Pop-ups) or App Info. */
+fun openLockScreenWakePermissions(context: Context) {
+    try {
+        val miui = Intent("miui.intent.action.APP_PERM_EDITOR").apply {
+            putExtra("extra_pkgname", context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(miui)
+    } catch (_: Exception) {
+        try {
+            val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(details)
+        } catch (_: Exception) {}
+    }
+}
+
+fun openWifiSettings(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {}
+}
+
+fun openBatterySettings(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+        openLockScreenWakePermissions(context)
+    }
 }
 
 private fun rssiToPercent(rssi: Int): Int =

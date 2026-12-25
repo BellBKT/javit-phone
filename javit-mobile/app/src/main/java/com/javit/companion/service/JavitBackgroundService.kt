@@ -17,13 +17,16 @@ import com.javit.companion.MainActivity
 import com.javit.companion.R
 
 /**
- * Foreground Service ประเภท microphone เพื่อคงการเชื่อมต่อ Wi-Fi และไมค์คำปลุกไว้
- * แม้ผู้ใช้จะพับแอปลงหรือล็อคหน้าจอมือถือ (และช่วยปลุกหน้าจอเด้งเปิดหน้าแรกเมื่อได้ยินคำปลุก!)
+ * Foreground Service ประเภท microphone เพื่อคงการเชื่อมต่อ Wi-Fi และไมค์ระยะไกลไว้
+ * แม้ผู้ใช้จะพับแอปลงหรือล็อกหน้าจอมือถือ พร้อมปลุกจอดับบน Android 10–15 / HyperOS
+ * ด้วย Full-Screen Intent Notification + WakeLock
  */
 class JavitBackgroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "javit_wake_channel"
+        private const val WAKE_POPUP_CHANNEL_ID = "bk_voice_wake_popup"
         private const val NOTIF_ID = 47820
+        private const val WAKE_POPUP_NOTIF_ID = 47821
         const val EXTRA_VOICE_WAKE = "bk_voice_wake"
 
         fun start(context: Context) {
@@ -39,27 +42,78 @@ class JavitBackgroundService : Service() {
             } catch (_: Throwable) {}
         }
 
-        /** ปลุกหน้าจอมือถือและเด้งเปิดหน้าแรกของแอป BK ขึ้นมาเหนือหน้าจอล็อค */
+        private fun ensureWakePopupChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                if (nm.getNotificationChannel(WAKE_POPUP_CHANNEL_ID) == null) {
+                    val ch = NotificationChannel(
+                        WAKE_POPUP_CHANNEL_ID,
+                        "BK ปลุกหน้าจอด้วยเสียง",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        description = "ปลุกหน้าจอมือถือขึ้นมาเมื่อเรียก BK ขณะจอดับ"
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        setSound(null, null)
+                        enableVibration(false)
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+            }
+        }
+
+        /** ปลุกหน้าจอมือถือและเด้งเปิดหน้าแรกของแอป BK ขึ้นมาเหนือหน้าจอล็อก (รองรับ Android 14 / HyperOS) */
         @Suppress("DEPRECATION")
         fun wakeScreenAndOpenApp(context: Context) {
-            try {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                val screenLock = pm?.newWakeLock(
-                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                    "bk:wake_screen"
-                )
-                screenLock?.acquire(6000L)
-            } catch (_: Throwable) {}
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val screenWasOff = pm?.isInteractive == false
 
             try {
-                val openIntent = Intent(context, MainActivity::class.java).apply {
-                    putExtra(EXTRA_VOICE_WAKE, true)
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                val screenLock = pm?.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "bk:wake_screen"
+                )
+                screenLock?.acquire(8000L)
+            } catch (_: Throwable) {}
+
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                putExtra(EXTRA_VOICE_WAKE, true)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+
+            if (screenWasOff) {
+                // Official Android 10-15 sanctioned full-screen wake over lock screen
+                try {
+                    ensureWakePopupChannel(context)
+                    val fullScreenPi = PendingIntent.getActivity(
+                        context,
+                        WAKE_POPUP_NOTIF_ID,
+                        openIntent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                     )
-                }
+                    val wakeNotif = NotificationCompat.Builder(context, WAKE_POPUP_CHANNEL_ID)
+                        .setSmallIcon(R.mipmap.ic_launcher)
+                        .setContentTitle("BK กำลังรับคำสั่งเสียง")
+                        .setContentText("แตะเพื่อเปิด BK")
+                        .setPriority(NotificationCompat.PRIORITY_MAX)
+                        .setCategory(NotificationCompat.CATEGORY_CALL)
+                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                        .setFullScreenIntent(fullScreenPi, true)
+                        .setAutoCancel(true)
+                        .setSilent(true)
+                        .setTimeoutAfter(4000L)
+                        .build()
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    nm?.notify(WAKE_POPUP_NOTIF_ID, wakeNotif)
+                } catch (_: Throwable) {}
+            }
+
+            try {
                 context.startActivity(openIntent)
             } catch (_: Throwable) {}
         }
@@ -70,6 +124,7 @@ class JavitBackgroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        ensureWakePopupChannel(this)
         val notif = buildNotification()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -83,8 +138,8 @@ class JavitBackgroundService : Service() {
 
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "javit:bg_wake")
-            cpuWakeLock?.acquire(4 * 60 * 60 * 1000L) // สูงสุด 4 ชม. ต่อครั้งเพื่อประหยัดแบต
+            cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bk:bg_wake")
+            cpuWakeLock?.acquire(4 * 60 * 60 * 1000L)
         } catch (_: Throwable) {}
     }
 
@@ -107,10 +162,10 @@ class JavitBackgroundService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "JAVIT คำปลุกเบื้องหลัง",
+                "BK ไมค์รับเสียงเบื้องหลัง",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "คงการเชื่อมต่อและฟังคำปลุก จาวิส / Jarvis เมื่อพับแอปหรือล็อคจอ"
+                description = "คงการเชื่อมต่อและฟังเสียงระยะไกลแบบเงียบแม้พับแอปหรือล็อกจอ"
                 setSound(null, null)
             }
             nm?.createNotificationChannel(ch)
@@ -127,7 +182,7 @@ class JavitBackgroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("BK กำลังฟังอัตโนมัติ (เงียบ)")
+            .setContentTitle("BK กำลังฟังระยะไกล (เงียบ)")
             .setContentText("พร้อมรับเสียงพูดและปลุกหน้าจอเมื่อคุณพูดกับ BK")
             .setContentIntent(pi)
             .setOngoing(true)

@@ -6,9 +6,11 @@ import org.json.JSONObject
 
 /**
  * Persistent BK Phone Main settings aligned with esp32s31's Settings:
- * - wakeMode: 0 = wake+loud, 1 = wake-only (TV guard), 2 = wake+loud (clock=wake-only)
- * - consolidate: false = remember only when explicitly asked (esp32s31 default)
- * - tuyaRegion: default "sg" (Singapore, Thai Smart Life accounts since 2025-06)
+ * - wakeMode: 0 = direct voice (speak anytime), 1 = wake-word guard ("บีเค/จาวิส", TV safe)
+ * - micSensitivity: 1..10 (default 8 = far-field ~2-3m)
+ * - preferredModel: primary Gemini text/multimodal model
+ * - weatherCity: default city for weather lookups (blank = auto/Bangkok)
+ * - personaStyle: "jarvis" (สุขุม), "friendly" (เป็นกันเอง), "concise" (กระชับสั้น)
  */
 data class BkSettings(
     val phoneMode: Boolean = true,
@@ -16,7 +18,17 @@ data class BkSettings(
     val wakeEnabled: Boolean = false,
     val consolidate: Boolean = false,
     val tuyaRegion: String = "sg",
-    val favoritePackages: List<String> = emptyList()
+    val favoritePackages: List<String> = emptyList(),
+    val preferredModel: String = "gemini-3.8-flash",
+    val micSensitivity: Int = 8,
+    val micAgcEnabled: Boolean = true,
+    val ttsSpeed: Float = 1.05f,
+    val ttsPitch: Float = 1.0f,
+    val autoSpeak: Boolean = true,
+    val weatherCity: String = "",
+    val userName: String = "",
+    val personaStyle: String = "jarvis",
+    val googleSearchEnabled: Boolean = true
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -29,13 +41,22 @@ class BkSettingsStore(private val store: AtomicFileStore) {
     /** Atomic read-modify-write so concurrent callers never clobber each other's fields. */
     fun update(transform: (BkSettings) -> BkSettings): BkSettings = synchronized(lock) {
         val raw = transform(loadUnlocked())
-        val normalized = raw.copy(
-            wakeMode = raw.wakeMode.coerceIn(0, 2),
-            tuyaRegion = raw.tuyaRegion.trim().lowercase().ifBlank { "sg" }
-        )
+        val normalized = normalize(raw)
         saveUnlocked(normalized)
         normalized
     }
+
+    private fun normalize(raw: BkSettings): BkSettings = raw.copy(
+        wakeMode = raw.wakeMode.coerceIn(0, 2),
+        tuyaRegion = raw.tuyaRegion.trim().lowercase().ifBlank { "sg" },
+        preferredModel = raw.preferredModel.trim().ifBlank { "gemini-3.8-flash" },
+        micSensitivity = raw.micSensitivity.coerceIn(1, 10),
+        ttsSpeed = raw.ttsSpeed.coerceIn(0.6f, 1.6f),
+        ttsPitch = raw.ttsPitch.coerceIn(0.6f, 1.4f),
+        weatherCity = raw.weatherCity.trim().take(48),
+        userName = raw.userName.trim().take(48),
+        personaStyle = raw.personaStyle.trim().lowercase().takeIf { it in setOf("jarvis", "friendly", "concise") } ?: "jarvis"
+    )
 
     private fun loadUnlocked(): BkSettings {
         val raw = store.readText { runCatching { JSONObject(it) }.isSuccess } ?: return BkSettings()
@@ -49,13 +70,25 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     if (pkg.isNotEmpty()) favs += pkg
                 }
             }
-            BkSettings(
-                phoneMode = o.optBoolean("phoneMode", true),
-                wakeMode = o.optInt("wakeMode", 1).coerceIn(0, 2),
-                wakeEnabled = o.optBoolean("wakeEnabled", false),
-                consolidate = o.optBoolean("consolidate", false),
-                tuyaRegion = o.optString("tuyaRegion", "sg").lowercase().ifBlank { "sg" },
-                favoritePackages = favs
+            normalize(
+                BkSettings(
+                    phoneMode = o.optBoolean("phoneMode", true),
+                    wakeMode = o.optInt("wakeMode", 1),
+                    wakeEnabled = o.optBoolean("wakeEnabled", false),
+                    consolidate = o.optBoolean("consolidate", false),
+                    tuyaRegion = o.optString("tuyaRegion", "sg"),
+                    favoritePackages = favs,
+                    preferredModel = o.optString("preferredModel", "gemini-3.8-flash"),
+                    micSensitivity = o.optInt("micSensitivity", 8),
+                    micAgcEnabled = o.optBoolean("micAgcEnabled", true),
+                    ttsSpeed = o.optDouble("ttsSpeed", 1.05).toFloat(),
+                    ttsPitch = o.optDouble("ttsPitch", 1.0).toFloat(),
+                    autoSpeak = o.optBoolean("autoSpeak", true),
+                    weatherCity = o.optString("weatherCity", ""),
+                    userName = o.optString("userName", ""),
+                    personaStyle = o.optString("personaStyle", "jarvis"),
+                    googleSearchEnabled = o.optBoolean("googleSearchEnabled", true)
+                )
             )
         } catch (_: Exception) {
             BkSettings()
@@ -63,13 +96,24 @@ class BkSettingsStore(private val store: AtomicFileStore) {
     }
 
     private fun saveUnlocked(settings: BkSettings): Boolean {
+        val s = normalize(settings)
         val o = JSONObject()
-            .put("phoneMode", settings.phoneMode)
-            .put("wakeMode", settings.wakeMode.coerceIn(0, 2))
-            .put("wakeEnabled", settings.wakeEnabled)
-            .put("consolidate", settings.consolidate)
-            .put("tuyaRegion", settings.tuyaRegion.lowercase().ifBlank { "sg" })
-            .put("favoritePackages", JSONArray(settings.favoritePackages))
+            .put("phoneMode", s.phoneMode)
+            .put("wakeMode", s.wakeMode)
+            .put("wakeEnabled", s.wakeEnabled)
+            .put("consolidate", s.consolidate)
+            .put("tuyaRegion", s.tuyaRegion)
+            .put("favoritePackages", JSONArray(s.favoritePackages))
+            .put("preferredModel", s.preferredModel)
+            .put("micSensitivity", s.micSensitivity)
+            .put("micAgcEnabled", s.micAgcEnabled)
+            .put("ttsSpeed", s.ttsSpeed.toDouble())
+            .put("ttsPitch", s.ttsPitch.toDouble())
+            .put("autoSpeak", s.autoSpeak)
+            .put("weatherCity", s.weatherCity)
+            .put("userName", s.userName)
+            .put("personaStyle", s.personaStyle)
+            .put("googleSearchEnabled", s.googleSearchEnabled)
         return store.writeText(o.toString())
     }
 }

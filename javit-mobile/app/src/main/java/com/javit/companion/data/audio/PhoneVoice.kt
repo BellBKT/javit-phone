@@ -114,9 +114,9 @@ class PhoneVoice(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "th-TH")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2600L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2000L)
                 }
                 r.startListening(intent)
             } catch (_: Throwable) {
@@ -132,9 +132,23 @@ class PhoneVoice(private val context: Context) {
         mainHandler.postDelayed(startTask, if (wasSpeaking) 220L else 120L)
     }
 
+    @Volatile private var speechRate: Float = 1.05f
+    @Volatile private var speechPitch: Float = 1.0f
+
+    fun configureTts(rate: Float, pitch: Float) {
+        speechRate = rate.coerceIn(0.6f, 1.6f)
+        speechPitch = pitch.coerceIn(0.6f, 1.4f)
+        if (ttsReady) {
+            tts.setSpeechRate(speechRate)
+            tts.setPitch(speechPitch)
+        }
+    }
+
     fun speak(text: String) {
         if (!ttsReady) return
         tts.language = Locale("th", "TH")
+        tts.setSpeechRate(speechRate)
+        tts.setPitch(speechPitch)
         tts.speak(text.take(TextToSpeech.getMaxSpeechInputLength() - 1), TextToSpeech.QUEUE_FLUSH, null, "bk")
     }
 

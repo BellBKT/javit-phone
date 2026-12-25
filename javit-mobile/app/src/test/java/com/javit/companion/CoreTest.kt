@@ -73,7 +73,7 @@ class CoreTest {
     @Test fun quotaFallsBackButBadKeyDoesNot() {
         val quota = Fake(HttpReply(429, "{}"), HttpReply(200, ANSWER))
         assertEquals("1024", agent(quota).reply("k", ask))
-        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), quota.models)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"), quota.models)
         // Request must not force unsupported thinkingLevel=minimal
         assertTrue(!quota.bodies[0].contains("thinkingLevel"))
 
@@ -82,7 +82,7 @@ class CoreTest {
             HttpReply(200, ANSWER)
         )
         assertEquals("1024", agent(unsupported400).reply("k", ask))
-        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), unsupported400.models)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"), unsupported400.models)
 
         val badKey400 = Fake(HttpReply(400, """{"error":{"message":"API key not valid. Please pass a valid API key."}}"""))
         val badKeyErr = assertThrows(GeminiException::class.java) { agent(badKey400).reply("k", ask) }
@@ -93,6 +93,18 @@ class CoreTest {
         val e = assertThrows(GeminiException::class.java) { agent(bad).reply("k", ask) }
         assertEquals(403, e.code)
         assertEquals(1, bad.models.size)
+    }
+
+    @Test fun nativeAudioReplyEncodesWavAndHandlesSilentGuard() {
+        val okAudio = Fake(HttpReply(200, ANSWER))
+        val wav = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00)
+        assertEquals("1024", agent(okAudio).replyAudio("k", emptyList(), wav, requireWakeWord = true))
+        assertTrue(okAudio.bodies[0].contains("audio/wav"))
+        assertTrue(okAudio.bodies[0].contains("inlineData"))
+
+        val silentReply = """{"candidates":[{"content":{"role":"model","parts":[{"text":"[SILENT]"}]}}]}"""
+        val silent = Fake(HttpReply(200, silentReply))
+        assertEquals("", agent(silent).replyAudio("k", emptyList(), wav, requireWakeWord = true))
     }
 
     @Test fun appMatching() {

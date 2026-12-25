@@ -88,6 +88,10 @@ fun BkHome(
     val rmsLevel by vm.audio.rmsLevel.collectAsState()
     val wakeOn by vm.wakeEnabled.collectAsState()
     val wakeStatus by vm.wakeStatusText.collectAsState()
+    val wakeCapturing by vm.wakeCapturing.collectAsState()
+    val wakeLiveRms by vm.wakeLiveRms.collectAsState()
+    val effectiveListening = listening || wakeCapturing
+    val effectiveRms = maxOf(rmsLevel, wakeLiveRms)
     val smartState by vm.smartHome.state.collectAsState()
     val favoritePkgs by vm.favoritePackages.collectAsState()
     val reloadKey by vm.modelReloadKey.collectAsState()
@@ -138,23 +142,23 @@ fun BkHome(
     }
 
     val anim = when {
-        listening -> AvatarAnimState.LISTENING
+        effectiveListening -> AvatarAnimState.LISTENING
         busy -> AvatarAnimState.THINKING
         speaking -> AvatarAnimState.SPEAKING
         else -> AvatarAnimState.from(device, boardTalking, boardSpeaking)
     }
 
     val accent = when {
-        listening -> BkColors.Emerald
+        effectiveListening -> BkColors.Emerald
         busy -> BkColors.Amber
         speaking -> BkColors.Sky
         else -> BkColors.Cyan
     }
     val stateLabel = when {
-        listening -> "LISTENING"
+        effectiveListening -> "LISTENING"
         busy -> "ANALYZING"
         speaking -> "SPEAKING"
-        wakeOn -> "WAKE ARMED"
+        wakeOn -> "FAR-FIELD ARMED"
         else -> "STANDBY"
     }
 
@@ -306,16 +310,16 @@ fun BkHome(
                 )
                 BkHoloRing(
                     accent = accent,
-                    fast = listening || busy || speaking,
-                    rmsLevel = rmsLevel,
-                    waveActive = listening || speaking || busy,
+                    fast = effectiveListening || busy || speaking,
+                    rmsLevel = effectiveRms,
+                    waveActive = effectiveListening || speaking || busy || (wakeOn && wakeLiveRms > 0.08f),
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
             // ---- 4. Holographic Live Subtitle HUD ----
             BkHudCard(
-                active = listening || busy || speaking,
+                active = effectiveListening || busy || speaking,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Box(
@@ -329,11 +333,12 @@ fun BkHome(
                     } else {
                         val line = when {
                             listening && partialText.isNotEmpty() -> "กำลังฟัง: $partialText"
+                            wakeCapturing -> "กำลังรับเสียงพูดระยะไกล..."
                             listening -> "กำลังฟัง... พูดคำสั่งได้เลย"
-                            busy -> "กำลังประมวลผล..."
+                            busy -> "กำลังค้นหาและประมวลผล..."
                             notice.isNotEmpty() -> notice
                             wakeOn -> messages.lastOrNull()?.text ?: "พร้อมรับคำสั่ง — พูดคุยได้เลย ($wakeStatus)"
-                            else -> messages.lastOrNull()?.text ?: "แตะไมค์หรือพูด \"เปิดหน้าสวิตช์ไฟ Tuya\""
+                            else -> messages.lastOrNull()?.text ?: "แตะไมค์ถามอากาศ ราคาน้ำมัน ราคาทอง หรือสั่งไฟบ้าน"
                         }
                         Text(
                             line,

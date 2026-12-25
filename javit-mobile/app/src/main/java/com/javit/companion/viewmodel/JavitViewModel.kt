@@ -5,13 +5,13 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.BatteryManager
 import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import android.os.BatteryManager
 import com.javit.companion.core.action.BkActionBus
 import com.javit.companion.core.action.LocalCommandRouter
 import com.javit.companion.core.action.LocalIntent
@@ -20,7 +20,10 @@ import com.javit.companion.core.agent.Calc
 import com.javit.companion.core.agent.Turn
 import com.javit.companion.core.ai.GeminiClient
 import com.javit.companion.core.ai.GeminiException
+import com.javit.companion.core.log.BkEventLog
+import com.javit.companion.core.settings.BkSettings
 import com.javit.companion.core.settings.BkSettingsStore
+import com.javit.companion.core.web.BkWebTools
 import com.javit.companion.data.audio.BkAudioCoordinator
 import com.javit.companion.data.audio.JavitAudioEngine
 import com.javit.companion.data.audio.JavitWakeListener
@@ -41,7 +44,6 @@ import com.javit.companion.service.JavitBackgroundService
 import com.javit.companion.smarthome.SmartHomeController
 import com.javit.companion.storage.AtomicFileStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -59,13 +61,22 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private val keyHost = stringPreferencesKey("host")
     private val keySecret = stringPreferencesKey("secret")
 
+    // ---- Core Diagnostics & Persistent Settings ----
+    val eventLog = BkEventLog(File(application.filesDir, "bk_log.jsonl"))
+    private val vault = KeyVault(application)
+    private val settingsStore = BkSettingsStore(AtomicFileStore(File(application.filesDir, "bk_settings.json")))
+    private val _settings = MutableStateFlow(settingsStore.load())
+    val settings = _settings.asStateFlow()
+
     // ---- Legacy Companion (kept intact for optional ESP32 board) ----
     private val client = JavitTcpClient(viewModelScope)
     private val audioEngine = JavitAudioEngine(viewModelScope)
     private val historyStore = ChatHistoryStore(application)
-    private val wakeListener = JavitWakeListener(application) { _, remainder ->
-        onMobileWakeTriggered(remainder)
-    }
+    private val wakeListener = JavitWakeListener(
+        context = application,
+        onSpeechStart = { onFarFieldSpeechStarted() },
+        onAudioCaptured = { wav, durMs, peakRms -> onFarFieldAudioCaptured(wav, durMs, peakRms) }
+    )
 
     val connectionStatus = client.status
     val deviceState = client.deviceState
@@ -75,6 +86,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val micTxPackets = audioEngine.micTxPackets
     val spkRxPackets = audioEngine.spkRxPackets
     val wakeStatusText = wakeListener.statusText
+    val wakeLiveRms = wakeListener.liveRms
+    val wakeCapturing = wakeListener.capturing
 
     private val _wakeEnabled = MutableStateFlow(false)
     val wakeEnabled = _wakeEnabled.asStateFlow()
@@ -100,11 +113,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages = _messages.asStateFlow()
 
-    // ---- Phone Main (esp32s31-aligned 3-layer core + Unified Action Bus) ----
-    private val vault = KeyVault(application)
-    private val settingsStore = BkSettingsStore(AtomicFileStore(File(application.filesDir, "bk_settings.json")))
-    private val initialSettings = settingsStore.load()
-
+    // ---- Phone Main (esp32s31-aligned 3-layer core + Unified Action Bus + Full WebTools) ----
     val actionBus = BkActionBus()
     val smartHome = SmartHomeController(
         vault = vault,
@@ -117,34 +126,34 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     }
     val voice: PhoneVoice get() = audio.voice
 
+    private val geminiClient = GeminiClient()
+    val webTools = BkWebTools(
+        geminiClient = geminiClient,
+        apiKeyProvider = { vault.get("gemini") },
+        defaultCityProvider = { _settings.value.weatherCity },
+        googleSearchEnabledProvider = { _settings.value.googleSearchEnabled },
+        log = eventLog
+    )
+
     private val agent = Agent(
-        client = GeminiClient(),
+        client = geminiClient,
         tools = listOf(
             Calc.tool,
             openAppTool(application),
             actionBus.openScreenTool(),
             actionBus.goHomeTool(),
             smartHome.smartHomeTool()
-        ),
-        systemPrompt = {
-            val now = SimpleDateFormat("EEEE yyyy-MM-dd HH:mm z", Locale.US).format(Date())
-            val tuyaHint = if (smartHome.configured()) {
-                "คุณควบคุมสวิตช์ไฟ/หลอดไฟ/แอร์ Tuya ได้ด้วย tool smart_home และเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\")"
-            } else {
-                "ผู้ใช้ยังไม่ได้ตั้งค่า Tuya keys แต่คุณยังเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\") เพื่อให้ผู้ใช้กดตั้งค่าได้"
-            }
-            "คุณคือ BK ผู้ช่วย AI ประจำเครื่องบนมือถือ (100% Phone-First) สุขุม เป็นมิตร ตอบเป็นภาษาของผู้ใช้ กระชับ เวลาปัจจุบัน: $now. " +
-                "ใช้ tool calculate กับการคำนวณทุกครั้ง, open_app เมื่อให้เปิดแอปในเครื่อง, " +
-                "open_screen เมื่อผู้ใช้สั่งเปิดหน้าจอของ BK เช่น หน้าสวิตช์ไฟ Tuya ('smart_home'), ความจำ ('memory'), งาน ('tasks'), แอปทั้งหมด ('apps'), แชท ('chat'), ตั้งค่า ('system') และ go_home เมื่อให้กลับหน้าแรก. " +
-                "$tuyaHint. ตอนนี้ระบบความจำระยะยาวและตั้งเตือนอัตโนมัติกำลังพัฒนาในรอบถัดไป อย่าอ้างว่าบันทึกความจำหรือตั้งเตือนสำเร็จแล้ว"
-        }
+        ) + webTools.allTools(),
+        systemPrompt = { buildSystemPrompt() },
+        preferredModelProvider = { _settings.value.preferredModel },
+        log = eventLog
     )
 
-    private val _phoneMode = MutableStateFlow(initialSettings.phoneMode)
+    private val _phoneMode = MutableStateFlow(_settings.value.phoneMode)
     val phoneMode = _phoneMode.asStateFlow()
-    private val _consolidateMemory = MutableStateFlow(initialSettings.consolidate)
+    private val _consolidateMemory = MutableStateFlow(_settings.value.consolidate)
     val consolidateMemory = _consolidateMemory.asStateFlow()
-    private val _favoritePackages = MutableStateFlow(initialSettings.favoritePackages)
+    private val _favoritePackages = MutableStateFlow(_settings.value.favoritePackages)
     val favoritePackages = _favoritePackages.asStateFlow()
     private val _hasApiKey = MutableStateFlow(vault.get("gemini") != null)
     val hasApiKey = _hasApiKey.asStateFlow()
@@ -152,48 +161,161 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val busy = _busy.asStateFlow()
     private val _notice = MutableStateFlow("")
     val notice = _notice.asStateFlow()
+    private val _selfTestReport = MutableStateFlow("")
+    val selfTestReport = _selfTestReport.asStateFlow()
+    private val _selfTesting = MutableStateFlow(false)
+    val selfTesting = _selfTesting.asStateFlow()
 
-    fun setPhoneMode(on: Boolean) {
-        _phoneMode.value = on
-        viewModelScope.launch(Dispatchers.IO) {
-            settingsStore.update { it.copy(phoneMode = on) }
+    private fun buildSystemPrompt(): String {
+        val s = _settings.value
+        val now = SimpleDateFormat("EEEE yyyy-MM-dd HH:mm z", Locale.US).format(Date())
+        val styleText = when (s.personaStyle) {
+            "friendly" -> "เป็นกันเอง อบอุ่น ช่างคุย อธิบายละเอียดเข้าใจง่ายและสนุกสนาน"
+            "concise" -> "ตอบสั้นกระชับ ตรงประเด็น ไม่เยิ่นเย้อ"
+            else -> "สุขุม ฉลาด รอบรู้ สไตล์ J.A.R.V.I.S. ตอบคำถามอย่างครบถ้วน มีรายละเอียดที่เป็นประโยชน์และเป็นธรรมชาติ"
         }
+        val userHint = if (s.userName.isNotBlank()) "ชื่อผู้ใช้คือ \"${s.userName}\"." else ""
+        val cityHint = if (s.weatherCity.isNotBlank()) "เมืองเริ่มต้นสำหรับสภาพอากาศคือ ${s.weatherCity}." else ""
+        val tuyaHint = if (smartHome.configured()) {
+            "คุณควบคุมสวิตช์ไฟ/หลอดไฟ/แอร์ Tuya ได้ด้วย tool smart_home (รองรับชื่อช่องที่ผู้ใช้ตั้งเอง) และเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\")"
+        } else {
+            "ผู้ใช้ยังไม่ได้ตั้งค่า Tuya keys แต่คุณเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\") ได้"
+        }
+        return "คุณคือ BK ผู้ช่วย AI ประจำเครื่องบนมือถือ (100% Phone-First) บุคลิก: $styleText ตอบเป็นภาษาของผู้ใช้ เวลาปัจจุบัน: $now. $userHint $cityHint " +
+            "คุณมีเครื่องมือดึงข้อมูลอินเทอร์เน็ตแบบเรียลไทม์ครบชุด ห้ามบอกว่าไม่มีข้อมูลหรือยังไม่ได้เชื่อมต่อก่อนเรียก tool เด็ดขาด:\n" +
+            "- get_weather: สภาพอากาศ พยากรณ์ 5 วัน และค่าฝุ่น PM2.5\n" +
+            "- get_oil_price: ราคาน้ำมันขายปลีกไทยล่าสุด (บางจาก บาท/ลิตร)\n" +
+            "- get_market_quote: ราคาทองคำ (มีราคาประมาณทองแท่ง 96.5% บาทละด้วย), BTC, ETH, หุ้นไทย SET/PTT, หุ้นสหรัฐ, USD/THB, น้ำมันดิบ\n" +
+            "- convert_currency: แปลงค่าเงินสดๆ\n" +
+            "- get_news: ข่าวล่าสุดประเทศไทยและข่าวตามหัวข้อ\n" +
+            "- web_search: ค้นหาข้อมูลปัจจุบันทุกเรื่องบนอินเทอร์เน็ต (ผลบอล หวย ข้อมูลทั่วไป ความรู้ทุกเรื่อง)\n" +
+            "- calculate: คำนวณตัวเลขทุกครั้ง\n" +
+            "- open_app: เปิดแอปในเครื่อง, open_screen: เปิดหน้าของ BK ('smart_home','memory','tasks','apps','chat','system'), go_home: กลับหน้าแรก\n" +
+            "- $tuyaHint"
     }
 
-    fun setConsolidateMemory(on: Boolean) {
-        _consolidateMemory.value = on
-        viewModelScope.launch(Dispatchers.IO) {
-            settingsStore.update { it.copy(consolidate = on) }
-        }
+    fun updateSettings(transform: (BkSettings) -> BkSettings) {
+        val next = settingsStore.update(transform)
+        _settings.value = next
+        _phoneMode.value = next.phoneMode
+        _consolidateMemory.value = next.consolidate
+        _favoritePackages.value = next.favoritePackages
+        wakeListener.configure(next.micSensitivity, next.micAgcEnabled)
+        audio.voice.configureTts(next.ttsSpeed, next.ttsPitch)
+        eventLog.info(
+            "SYSTEM",
+            "settings updated model=${next.preferredModel} micSens=${next.micSensitivity} agc=${next.micAgcEnabled} wakeMode=${next.wakeMode}"
+        )
     }
+
+    fun setPhoneMode(on: Boolean) = updateSettings { it.copy(phoneMode = on) }
+    fun setConsolidateMemory(on: Boolean) = updateSettings { it.copy(consolidate = on) }
 
     fun toggleFavoriteApp(packageName: String) {
         val current = _favoritePackages.value.toMutableList()
         if (packageName in current) current.remove(packageName) else current.add(packageName)
-        _favoritePackages.value = current
-        viewModelScope.launch(Dispatchers.IO) {
-            settingsStore.update { it.copy(favoritePackages = current) }
-        }
+        updateSettings { it.copy(favoritePackages = current) }
     }
 
     fun setApiKey(key: String) {
         try {
             vault.put("gemini", key.trim())
             _notice.value = ""
+            eventLog.info("SYSTEM", "Gemini API key updated")
         } catch (_: Exception) {
             _notice.value = "บันทึก API key ไม่สำเร็จ"
+            eventLog.error("SYSTEM", "Failed to save Gemini API key")
         }
         _hasApiKey.value = vault.get("gemini") != null
+    }
+
+    fun testTts() {
+        val s = _settings.value
+        audio.voice.configureTts(s.ttsSpeed, s.ttsPitch)
+        audio.voice.speak("สวัสดีครับ บีเคพร้อมรับคำสั่งแล้วครับ ทดสอบความเร็วและระดับเสียงพูด")
+    }
+
+    fun clearEventLog() {
+        eventLog.clear()
+        eventLog.info("SYSTEM", "Log cleared by user")
+    }
+
+    fun runSystemSelfTest() {
+        if (_selfTesting.value) return
+        _selfTesting.value = true
+        _selfTestReport.value = "กำลังทดสอบระบบทั้งหมด..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val lines = mutableListOf<String>()
+
+            // 1. Gemini API test
+            val key = vault.get("gemini")
+            if (key.isNullOrBlank()) {
+                lines += "❌ Gemini API: ยังไม่ได้ใส่ API Key"
+            } else {
+                val t0 = System.currentTimeMillis()
+                runCatching {
+                    agent.reply(key, listOf(Turn('u', "ตอบสั้นๆ ว่า OK")))
+                }.onSuccess {
+                    lines += "✅ Gemini (${_settings.value.preferredModel}): ผ่าน (${System.currentTimeMillis() - t0}ms)"
+                }.onFailure { e ->
+                    lines += "❌ Gemini: ${e.message}"
+                }
+            }
+
+            // 2. Weather test
+            run {
+                val t0 = System.currentTimeMillis()
+                val wx = webTools.weatherTool().run(org.json.JSONObject())
+                val dt = System.currentTimeMillis() - t0
+                if (wx.has("error")) lines += "❌ สภาพอากาศ: ${wx.optString("error")}"
+                else {
+                    val loc = wx.optString("location")
+                    val temp = wx.optJSONObject("now")?.optDouble("temp_c", 0.0) ?: 0.0
+                    lines += "✅ สภาพอากาศ ($loc): ${"%.1f".format(Locale.US, temp)}°C (${dt}ms)"
+                }
+            }
+
+            // 3. Oil price test
+            run {
+                val t0 = System.currentTimeMillis()
+                val oil = webTools.oilPriceTool().run(org.json.JSONObject())
+                val dt = System.currentTimeMillis() - t0
+                if (oil.has("error")) lines += "❌ ราคาน้ำมัน: ${oil.optString("error")}"
+                else {
+                    val cnt = oil.optJSONArray("prices")?.length() ?: 0
+                    lines += "✅ ราคาน้ำมันบางจาก: โหลดได้ $cnt ชนิด (${dt}ms)"
+                }
+            }
+
+            // 4. Tuya Smart Home test
+            if (!smartHome.configured()) {
+                lines += "⚪ Tuya Smart Home: ยังไม่ได้ตั้งค่า"
+            } else {
+                val t0 = System.currentTimeMillis()
+                runCatching { smartHome.refreshBlocking() }.onSuccess { list ->
+                    lines += "✅ Tuya Smart Home: พบ ${list.size} อุปกรณ์ (${System.currentTimeMillis() - t0}ms)"
+                }.onFailure { e ->
+                    lines += "❌ Tuya Smart Home: ${e.message}"
+                }
+            }
+
+            val report = lines.joinToString("\n")
+            eventLog.info("SYSTEM", "Self-test done: ${lines.count { it.startsWith("✅") }}/${lines.size} ok")
+            _selfTestReport.value = report
+            _selfTesting.value = false
+        }
     }
 
     // ---- Smart Home (Tuya) UI actions routed through SmartHomeController ----
     fun saveTuyaCredentials(accessId: String, accessSecret: String, region: String) {
         smartHome.saveCredentials(accessId, accessSecret, region)
+        eventLog.info("TUYA", "Credentials saved region=$region")
         refreshSmartHome()
     }
 
     fun clearTuyaCredentials() {
         smartHome.clearCredentials()
+        eventLog.info("TUYA", "Credentials cleared")
     }
 
     fun importTuyaConfig(uri: Uri) {
@@ -217,19 +339,33 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     smartHome.importTuyaJson(bytes.toString(Charsets.UTF_8))
                 }
                 if (smartHome.configured()) smartHome.refresh()
+                eventLog.info("TUYA", "Imported tuya.json")
                 msg
             } catch (e: Exception) {
+                eventLog.error("TUYA", "Import failed: ${e.message}")
                 e.message ?: "ไฟล์ tuya.json อ่านไม่ได้ ข้อมูลเดิมไม่เปลี่ยน"
             }
         }
     }
 
     fun refreshSmartHome() {
-        viewModelScope.launch { smartHome.refresh() }
+        viewModelScope.launch {
+            val t0 = System.currentTimeMillis()
+            val res = smartHome.refresh()
+            val dt = System.currentTimeMillis() - t0
+            res.onSuccess { eventLog.info("TUYA", "refresh ok count=${it.size}", dt) }
+                .onFailure { eventLog.error("TUYA", "refresh fail: ${it.message}", dt) }
+        }
     }
 
     fun toggleSmartDevice(deviceId: String, channel: Int = 1) {
-        viewModelScope.launch { smartHome.toggleDevice(deviceId, channel) }
+        viewModelScope.launch {
+            val t0 = System.currentTimeMillis()
+            val res = smartHome.toggleDevice(deviceId, channel)
+            val dt = System.currentTimeMillis() - t0
+            res.onSuccess { eventLog.info("TUYA", "toggle $deviceId ch=$channel ok", dt) }
+                .onFailure { eventLog.error("TUYA", "toggle $deviceId ch=$channel fail: ${it.message}", dt) }
+        }
     }
 
     fun setSmartBrightness(deviceId: String, pct: Int) {
@@ -243,6 +379,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun setSmartChannelNames(deviceId: String, names: Map<Int, String>) {
         viewModelScope.launch(Dispatchers.IO) {
             smartHome.setChannelNames(deviceId, names)
+            eventLog.info("TUYA", "Renamed channels for $deviceId (${names.size})")
         }
     }
 
@@ -251,10 +388,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = ""
         audio.toggleTalk(
             onRecognized = { text ->
+                eventLog.info("VOICE", "STT ok: ${text.take(80)}")
                 setPhoneMode(true)
                 sendMessage(text)
             },
-            onError = { err -> _notice.value = err }
+            onError = { err ->
+                eventLog.warn("VOICE", "STT err: $err")
+                _notice.value = err
+            }
         )
     }
 
@@ -268,7 +409,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     agent.reply(key, history.map { Turn(it.role, it.text) })
                 }
                 appendMessage(ChatMessage(role = 'a', text = answer))
-                audio.speakIfRequested(answer)
+                if (_settings.value.autoSpeak) audio.speakIfRequested(answer)
+                else audio.clearPendingSpeech()
             } catch (e: GeminiException) {
                 audio.clearPendingSpeech()
                 _notice.value = e.message.orEmpty()
@@ -302,10 +444,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        val initCfg = _settings.value
+        wakeListener.configure(initCfg.micSensitivity, initCfg.micAgcEnabled)
+        audio.voice.configureTts(initCfg.ttsSpeed, initCfg.ttsPitch)
+        eventLog.info("SYSTEM", "BK v0.9.5 started model=${initCfg.preferredModel} micSens=${initCfg.micSensitivity}")
+
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()
             if (cached.isNotEmpty()) _messages.value = cached
-            // Preload Tuya devices in background so Home HUD chips & instant voice switch commands are ready immediately
             if (smartHome.configured()) {
                 runCatching { smartHome.refreshBlocking() }
             }
@@ -350,7 +496,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 getApplication(),
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            if (initialSettings.wakeEnabled && hasMic) {
+            if (initCfg.wakeEnabled && hasMic) {
                 setMobileWakeEnabled(true)
             }
         }
@@ -370,43 +516,59 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun onMobileWakeTriggered(remainderCommand: String) {
-        viewModelScope.launch {
-            JavitBackgroundService.wakeScreenAndOpenApp(getApplication())
+    private fun onFarFieldSpeechStarted() {
+        // Immediately wake locked/off screen as soon as voice begins
+        JavitBackgroundService.wakeScreenAndOpenApp(getApplication())
+    }
 
-            // Phone Main mode (100% standalone, no ESP32 board needed!)
-            if (_phoneMode.value) {
-                if (!_hasApiKey.value) {
-                    _notice.value = "ใส่ Gemini API key ก่อนใช้คำปลุกบนมือถือ"
-                    return@launch
-                }
-                if (remainderCommand.length >= 3) {
-                    // One-shot wake + command: e.g. "บีเค เปิดหน้าสวิตช์ไฟ"
-                    audio.requestSpeakNextReply()
-                    sendMessage(remainderCommand)
-                } else {
-                    delay(80)
-                    talk()
+    private fun onFarFieldAudioCaptured(wavBytes: ByteArray, durationMs: Int, peakRms: Int) {
+        viewModelScope.launch {
+            eventLog.info("VOICE", "Far-field audio captured ${durationMs}ms peakRms=$peakRms (${wavBytes.size / 1024}KB)")
+
+            if (!_phoneMode.value) {
+                if (!audioEngine.active.value && _host.value.isNotBlank()) {
+                    audioEngine.start(_host.value, _secretKey.value)
                 }
                 return@launch
             }
 
-            // Legacy ESP32 Companion mode
-            if (!audioEngine.active.value) {
-                val ip = _host.value
-                if (ip.isBlank()) return@launch
-                audioEngine.start(ip, _secretKey.value)
-                delay(220)
+            val key = vault.get("gemini")
+            if (key.isNullOrBlank()) {
+                _notice.value = "ใส่ Gemini API key ก่อนใช้ฟังระยะไกล"
+                return@launch
             }
-            audioEngine.startTalking(autoStopOnSilence = true)
+            if (_busy.value) return@launch
+
+            _busy.value = true
+            _notice.value = ""
+            try {
+                val requireWakeWord = _settings.value.wakeMode == 1
+                val historySnapshot = _messages.value.map { Turn(it.role, it.text) }
+                val answer = withContext(Dispatchers.IO) {
+                    agent.replyAudio(key, historySnapshot, wavBytes, requireWakeWord = requireWakeWord)
+                }
+                if (answer.isNotBlank()) {
+                    appendMessage(ChatMessage(role = 'u', text = "🎙️ (คำสั่งเสียง)"))
+                    appendMessage(ChatMessage(role = 'a', text = answer))
+                    if (_settings.value.autoSpeak) {
+                        audio.requestSpeakNextReply()
+                        audio.speakIfRequested(answer)
+                    }
+                } else {
+                    eventLog.info("VOICE", "Ignored ambient audio (wakeMode=1)")
+                }
+            } catch (e: GeminiException) {
+                audio.clearPendingSpeech()
+                _notice.value = e.message.orEmpty()
+            } finally {
+                _busy.value = false
+            }
         }
     }
 
     fun setMobileWakeEnabled(enabled: Boolean) {
         _wakeEnabled.value = enabled
-        viewModelScope.launch(Dispatchers.IO) {
-            settingsStore.update { it.copy(wakeEnabled = enabled) }
-        }
+        updateSettings { it.copy(wakeEnabled = enabled) }
         val app = getApplication<Application>()
         if (enabled) {
             JavitBackgroundService.start(app)
@@ -417,6 +579,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             JavitBackgroundService.stop(app)
         }
         wakeListener.setEnabled(enabled)
+        eventLog.info("VOICE", "Hands-free far-field listening=$enabled")
     }
 
     fun scanBoards() {
@@ -503,7 +666,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             client.sendAsk(clean)
             return
         }
-        // Sub-5ms local fast-intent path (no Gemini round-trip for instant screen/switch/app/clock commands!)
+        // Sub-5ms local fast-intent path (instant screen/switch/app/clock commands!)
         if (!_busy.value && tryHandleLocalIntent(clean)) {
             return
         }
@@ -522,21 +685,21 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 appendMessage(ChatMessage(role = 'u', text = text))
                 actionBus.openScreen(intent.screen)
                 appendMessage(ChatMessage(role = 'a', text = intent.replyTh))
-                audio.speakIfRequested(intent.replyTh)
+                if (_settings.value.autoSpeak) audio.speakIfRequested(intent.replyTh)
                 return true
             }
             is LocalIntent.TellTime -> {
                 appendMessage(ChatMessage(role = 'u', text = text))
                 val reply = "ตอนนี้เวลา ${SimpleDateFormat("HH:mm", Locale.US).format(Date())} น. ครับ"
                 appendMessage(ChatMessage(role = 'a', text = reply))
-                audio.speakIfRequested(reply)
+                if (_settings.value.autoSpeak) audio.speakIfRequested(reply)
                 return true
             }
             is LocalIntent.TellDate -> {
                 appendMessage(ChatMessage(role = 'u', text = text))
                 val reply = "วันนี้${SimpleDateFormat("EEEE ที่ d MMMM yyyy", Locale("th", "TH")).format(Date())} ครับ"
                 appendMessage(ChatMessage(role = 'a', text = reply))
-                audio.speakIfRequested(reply)
+                if (_settings.value.autoSpeak) audio.speakIfRequested(reply)
                 return true
             }
             is LocalIntent.TellBattery -> {
@@ -545,7 +708,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 0
                 val reply = "แบตเตอรี่เหลือ $pct เปอร์เซ็นต์ครับ"
                 appendMessage(ChatMessage(role = 'a', text = reply))
-                audio.speakIfRequested(reply)
+                if (_settings.value.autoSpeak) audio.speakIfRequested(reply)
                 return true
             }
             is LocalIntent.OpenAppQuery -> {
@@ -555,7 +718,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     appendMessage(ChatMessage(role = 'u', text = text))
                     val reply = "เปิด ${found[0].label} แล้วครับ"
                     appendMessage(ChatMessage(role = 'a', text = reply))
-                    audio.speakIfRequested(reply)
+                    if (_settings.value.autoSpeak) audio.speakIfRequested(reply)
                     return true
                 }
                 return false
@@ -565,11 +728,15 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 _busy.value = true
                 _notice.value = ""
                 viewModelScope.launch {
+                    val t0 = System.currentTimeMillis()
                     val res = smartHome.setDevicePower(intent.deviceId, intent.on, intent.channel)
+                    val dt = System.currentTimeMillis() - t0
+                    res.onSuccess { eventLog.info("TUYA", "voice ${intent.deviceName} ch=${intent.channel} on=${intent.on}", dt) }
+                        .onFailure { eventLog.error("TUYA", "voice ${intent.deviceName} fail: ${it.message}", dt) }
                     val reply = if (res.isSuccess) intent.replyTh
                     else res.exceptionOrNull()?.message ?: "สั่งอุปกรณ์ไม่สำเร็จครับ"
                     appendMessage(ChatMessage(role = 'a', text = reply))
-                    audio.speakIfRequested(reply)
+                    if (_settings.value.autoSpeak) audio.speakIfRequested(reply)
                     _busy.value = false
                 }
                 return true
@@ -585,9 +752,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                         val ch = if (d.channels > 1) 0 else 1
                         if (smartHome.setDevicePower(d.id, intent.on, ch).isSuccess) okCount++
                     }
+                    eventLog.info("TUYA", "voice switchAll on=${intent.on} count=$okCount")
                     val reply = if (okCount > 0) intent.replyTh else "ยังไม่มีสวิตช์ที่สั่งได้ครับ"
                     appendMessage(ChatMessage(role = 'a', text = reply))
-                    audio.speakIfRequested(reply)
+                    if (_settings.value.autoSpeak) audio.speakIfRequested(reply)
                     _busy.value = false
                 }
                 return true

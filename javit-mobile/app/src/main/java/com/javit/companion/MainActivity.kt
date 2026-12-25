@@ -1,28 +1,18 @@
 package com.javit.companion
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -32,25 +22,20 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.javit.companion.data.model.ChatMessage
 import com.javit.companion.data.model.ConnectionStatus
-import com.javit.companion.data.model.DeviceState
 import com.javit.companion.launcher.AppDrawer
-import com.javit.companion.launcher.isDefaultHomeLauncher
-import com.javit.companion.launcher.openHomeLauncherSettings
+import com.javit.companion.service.JavitBackgroundService
 import com.javit.companion.ui.centers.MemoryCenter
 import com.javit.companion.ui.centers.SmartHomeCenter
+import com.javit.companion.ui.centers.SystemControlCenter
 import com.javit.companion.ui.centers.TasksCenter
 import com.javit.companion.ui.home.BkHome
 import com.javit.companion.ui.nav.BkScreen
@@ -70,7 +55,7 @@ class MainActivity : ComponentActivity() {
 
     /** As the home screen BK must not sit on top of the lock screen or keep the display on unless voice-woken. */
     private fun applyWindowMode(intent: Intent?) {
-        val voiceWake = intent?.getBooleanExtra(com.javit.companion.service.JavitBackgroundService.EXTRA_VOICE_WAKE, false) == true
+        val voiceWake = intent?.getBooleanExtra(JavitBackgroundService.EXTRA_VOICE_WAKE, false) == true
         val companion = !voiceWake && intent?.hasCategory(Intent.CATEGORY_HOME) != true
         if (companion) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -142,7 +127,7 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("บอร์ด: ${connStatus.labelTh}", fontSize = 12.sp, color = BkColors.TextSecondary, modifier = Modifier.padding(end = 14.dp))
+                                Text("v0.9.5", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )
@@ -192,7 +177,7 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
                         BkScreen.Chat -> ChatScreen(vm)
                         is BkScreen.Memory -> MemoryCenter(vm, screen.query)
                         BkScreen.Tasks -> TasksCenter(vm)
-                        BkScreen.System -> SystemScreen(connStatus, devState, vm)
+                        BkScreen.System -> SystemControlCenter(connStatus, devState, vm)
                         BkScreen.Home, is BkScreen.Apps -> Unit
                     }
                 }
@@ -274,7 +259,7 @@ private fun ChatScreen(vm: JavitViewModel) {
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
-                placeholder = { Text("พิมพ์คุยกับ BK เช่น 'เปิดหน้าสวิตช์ไฟ Tuya'") },
+                placeholder = { Text("ถามอากาศ ราคาน้ำมัน ราคาทอง หรือสั่งไฟบ้าน...") },
                 modifier = Modifier.weight(1f),
                 singleLine = true
             )
@@ -305,322 +290,6 @@ private fun ChatBubble(msg: ChatMessage) {
             modifier = Modifier.widthIn(max = 290.dp)
         ) {
             Text(msg.text, modifier = Modifier.padding(12.dp), color = Color.White, fontSize = 15.sp)
-        }
-    }
-}
-
-@Composable
-private fun SystemScreen(status: ConnectionStatus, state: DeviceState, vm: JavitViewModel) {
-    val savedHost by vm.host.collectAsState()
-    val savedKey by vm.secretKey.collectAsState()
-    val boards by vm.discovered.collectAsState()
-    val scanning by vm.scanning.collectAsState()
-    val customModel by vm.usingCustomModel.collectAsState()
-    val smartState by vm.smartHome.state.collectAsState()
-    val notice by vm.notice.collectAsState()
-
-    var tuyaId by remember { mutableStateOf("") }
-    var tuyaSecret by remember { mutableStateOf("") }
-    var tuyaRegion by remember(smartState.region) { mutableStateOf(smartState.region) }
-    var showBoardTools by remember { mutableStateOf(false) }
-
-    var ipText by remember(savedHost) { mutableStateOf(savedHost) }
-    var keyText by remember(savedKey) { mutableStateOf(savedKey) }
-
-    val glbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importCustomGlb(uri)
-    }
-    val historyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importHistory(uri)
-    }
-    val tuyaJsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) vm.importTuyaConfig(uri)
-    }
-
-    val context = LocalContext.current
-    val isLauncher = remember { isDefaultHomeLauncher(context) }
-
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // ---- 0. Default Home Launcher Setting ----
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("หน้าโฮมหลักของเครื่อง (Launcher)", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        if (isLauncher) "BK เป็นหน้าโฮมหลักอยู่ตอนนี้ (กดเปลี่ยนกลับได้ตลอด)"
-                        else "ยังไม่ได้ตั้ง BK เป็นหน้าโฮมหลัก — กดเพื่อตั้งให้ทำงานแทนหน้าโฮมเดิม",
-                        fontSize = 12.sp,
-                        color = Color.Gray
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Button(onClick = { openHomeLauncherSettings(context) }) {
-                    Text(if (isLauncher) "สลับกลับ" else "ตั้งเลย")
-                }
-            }
-        }
-
-        // ---- 1. Tuya Smart Home (Android Keystore) ----
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Tuya Smart Home (Android Keystore)", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Text(
-                    if (smartState.configured) "เชื่อมต่อแล้ว (${smartState.region} · ID ${smartState.accessIdHint})"
-                    else "ยังไม่ได้ตั้งค่า — กรอก Access ID / Secret หรือนำเข้า tuya.json",
-                    fontSize = 12.sp,
-                    color = Color.Gray
-                )
-                if (smartState.notice.isNotEmpty()) {
-                    Text(smartState.notice, fontSize = 12.sp, color = Color(0xFFF59E0B))
-                }
-                OutlinedTextField(
-                    value = tuyaId,
-                    onValueChange = { tuyaId = it },
-                    label = { Text("Tuya Access ID") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = tuyaSecret,
-                    onValueChange = { tuyaSecret = it },
-                    label = { Text("Tuya Access Secret") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("sg", "us", "eu", "in", "cn").forEach { r ->
-                        FilterChip(
-                            selected = tuyaRegion == r,
-                            onClick = { tuyaRegion = r },
-                            label = { Text(r.uppercase(), fontSize = 11.sp) }
-                        )
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            vm.saveTuyaCredentials(tuyaId, tuyaSecret, tuyaRegion)
-                            tuyaId = ""
-                            tuyaSecret = ""
-                        },
-                        enabled = tuyaId.isNotBlank() && tuyaSecret.isNotBlank(),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("บันทึก Tuya") }
-                    if (smartState.configured) {
-                        OutlinedButton(onClick = { vm.clearTuyaCredentials() }) { Text("ลบกุญแจ") }
-                    }
-                }
-                OutlinedButton(
-                    onClick = { tuyaJsonPicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("นำเข้า tuya.json จาก SD บอร์ด (เก็บ Secret ใน Keystore)")
-                }
-            }
-        }
-
-        // ---- 2. BK 3D Model & Chat History ----
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("ตัวละคร BK 3D (.glb) และประวัติแชท", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                Text("โมเดลปัจจุบัน: ${if (customModel) "ไฟล์ .glb ที่ผู้ใช้เลือกเอง" else "BK เริ่มต้น"}", fontSize = 12.sp, color = Color.Gray)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { glbPicker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("เปลี่ยนโมเดล .glb", fontSize = 12.sp) }
-                    if (customModel) {
-                        OutlinedButton(
-                            onClick = { vm.resetDefaultGlb() },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("ใช้โมเดลเริ่มต้น", fontSize = 12.sp) }
-                    }
-                }
-                OutlinedButton(
-                    onClick = { historyPicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("นำเข้าประวัติแชทที่สำรองไว้ (chat_history.json)") }
-                if (notice.isNotEmpty()) Text(notice, fontSize = 12.sp, color = Color(0xFFF59E0B))
-                OutlinedButton(
-                    onClick = { vm.clearLocalHistory() },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("ล้างประวัติแชทในเครื่อง") }
-            }
-        }
-
-        // ---- 3. Legacy ESP32 Board & Companion Controls (Optional Peripheral) ----
-        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().clickable { showBoardTools = !showBoardTools },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("อุปกรณ์เสริม ESP32 (Companion / บอร์ดเดิม)", fontWeight = FontWeight.SemiBold)
-                        Text("สถานะ: ${status.labelTh}", fontSize = 12.sp, color = Color.Gray)
-                    }
-                    Icon(
-                        if (showBoardTools) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null
-                    )
-                }
-
-                if (showBoardTools) {
-                    Button(onClick = { vm.scanBoards() }, enabled = !scanning, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (scanning) "กำลังค้นหาบอร์ด JAVIT ใน Wi-Fi..." else "ค้นหาบอร์ด JAVIT อัตโนมัติ")
-                    }
-                    if (boards.isNotEmpty()) {
-                        boards.forEach { b ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    ipText = b.ip
-                                    vm.connectTo(b.ip, keyText)
-                                }.padding(vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("${b.name} (${b.ip})")
-                                Text("v${b.firmware}", color = Color.Gray, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = ipText, onValueChange = { ipText = it },
-                        label = { Text("IP บอร์ดหลัก (หรือ javit.local)") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = keyText, onValueChange = { keyText = it },
-                        label = { Text("รหัสลับบอร์ด (เว้นว่างได้)") },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = { vm.connectTo(ipText, keyText) }, modifier = Modifier.weight(1f)) { Text("เชื่อมต่อ") }
-                        OutlinedButton(onClick = { vm.disconnect() }, modifier = Modifier.weight(1f)) { Text("ตัดการเชื่อมต่อ") }
-                    }
-                    Text("Wi-Fi บอร์ด: ${state.rssi} dBm · Satellite: ${if (state.satelliteConnected) "เชื่อมอยู่" else "ไม่เชื่อม"}", fontSize = 12.sp, color = Color.Gray)
-                    LegacyBoardControls(status, state, vm)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LegacyBoardControls(status: ConnectionStatus, state: DeviceState, vm: JavitViewModel) {
-    val context = LocalContext.current
-    val enabled = status == ConnectionStatus.CONNECTED
-    val mobileMode by vm.mobileVoiceActive.collectAsState()
-    val talking by vm.mobileTalking.collectAsState()
-    val speaking by vm.mobileSpeaking.collectAsState()
-    val txPkts by vm.micTxPackets.collectAsState()
-    val rxPkts by vm.spkRxPackets.collectAsState()
-    val wakeOn by vm.wakeEnabled.collectAsState()
-    val wakeStatus by vm.wakeStatusText.collectAsState()
-    var sliderVol by remember(state.volume) { mutableFloatStateOf(state.volume.toFloat()) }
-    var hasMicPerm by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-    var pendingPermAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hasMicPerm = granted
-        if (granted) pendingPermAction?.invoke()
-        pendingPermAction = null
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider()
-        Text("ควบคุมบอร์ด ES3C28P เดิม", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-        Text("สถานะบอร์ด: ${state.avatarLabelTh()} • อารมณ์: ${state.emotionLabelTh()}", color = Color.Gray, fontSize = 12.sp)
-        Text("ระดับเสียงบอร์ด: ${sliderVol.toInt()}%", fontSize = 12.sp)
-        Slider(
-            value = sliderVol,
-            onValueChange = { sliderVol = it },
-            onValueChangeFinished = { vm.setVolume(sliderVol.toInt()) },
-            valueRange = 0f..100f,
-            enabled = enabled
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { vm.wake() }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("ปลุก") }
-            OutlinedButton(onClick = { vm.sleep() }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("พักจอ") }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { vm.interrupt() }, enabled = enabled, modifier = Modifier.weight(1f)) { Text("หยุดเสียง") }
-            OutlinedButton(onClick = { vm.toggleMic() }, enabled = enabled, modifier = Modifier.weight(1f)) {
-                Text(if (state.muted) "เปิดไมค์บอร์ด" else "ปิดไมค์บอร์ด")
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = mobileMode,
-                onClick = {
-                    if (mobileMode) vm.setMobileAudioMode(false)
-                    else if (hasMicPerm) vm.setMobileAudioMode(true)
-                    else {
-                        pendingPermAction = { vm.setMobileAudioMode(true) }
-                        permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                },
-                enabled = enabled,
-                label = { Text(if (mobileMode) "เสียงผ่านมือถือ: เปิด" else "เสียงผ่านมือถือ: ปิด", fontSize = 12.sp) }
-            )
-            FilterChip(
-                selected = wakeOn,
-                onClick = {
-                    if (hasMicPerm) vm.setMobileWakeEnabled(!wakeOn)
-                    else {
-                        pendingPermAction = { vm.setMobileWakeEnabled(true) }
-                        permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                },
-                enabled = enabled,
-                label = { Text(if (wakeOn) "คำปลุกบอร์ด: $wakeStatus" else "คำปลุกบอร์ด: ปิด", fontSize = 12.sp) }
-            )
-        }
-        if (mobileMode) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(116.dp)
-                    .clip(CircleShape)
-                    .background(if (talking) Color(0xFF22C55E) else if (speaking) Color(0xFFA855F7) else Color(0xFF0284C7))
-                    .pointerInput(mobileMode) {
-                        detectTapGestures(onPress = {
-                            vm.startMobileTalk()
-                            tryAwaitRelease()
-                            vm.stopMobileTalk()
-                        })
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    when {
-                        talking -> "กำลังฟัง..."
-                        speaking -> "AI กำลังตอบ\n(กดพูดแทรก)"
-                        else -> "กดค้างพูด"
-                    },
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("UDP เสียง: MIC $txPkts / SPK $rxPkts", fontSize = 11.sp, color = Color.Gray)
-                Text("เจ้าของเสียง: ${state.audioOwner}", fontSize = 11.sp, color = Color.Gray)
-            }
         }
     }
 }

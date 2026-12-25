@@ -47,12 +47,21 @@ object HttpTransport : Transport {
 
 class GeminiClient(
     private val transport: Transport = HttpTransport,
-    // Fast ESP32-aligned fallback order: low-latency lite first, full flash fallback
-    val models: List<String> = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite")
+    // Smart primary model first (gemini-3.8-flash), fast lite models as automatic fallback
+    val models: List<String> = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 ) {
     /** Returns the model's `content` object (parts kept as sent, so thoughtSignature survives) and the model used. */
-    fun generate(apiKey: String, request: JSONObject, pinnedModel: String? = null): Pair<JSONObject, String> {
-        val candidates = if (pinnedModel != null) listOf(pinnedModel) else models
+    fun generate(
+        apiKey: String,
+        request: JSONObject,
+        pinnedModel: String? = null,
+        preferredModel: String? = null
+    ): Pair<JSONObject, String> {
+        val candidates = when {
+            pinnedModel != null -> listOf(pinnedModel)
+            !preferredModel.isNullOrBlank() -> (listOf(preferredModel.trim()) + models).distinct()
+            else -> models
+        }
         var last = GeminiException("ไม่มี model ให้เรียก")
         for (model in candidates) {
             val reply = postWithSingleRetry(model, apiKey, request.toString())
