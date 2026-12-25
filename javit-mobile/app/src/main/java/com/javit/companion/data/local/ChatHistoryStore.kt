@@ -2,22 +2,23 @@ package com.javit.companion.data.local
 
 import android.content.Context
 import com.javit.companion.data.model.ChatMessage
+import com.javit.companion.storage.AtomicFileStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 /**
- * เก็บประวัติสนทนาไว้ในเครื่อง (Phase 5) เพื่อให้เปิดแอปดูย้อนหลังได้แม้ยังไม่ต่อบอร์ด
- * และช่วยกรองข้อความซ้ำเมื่อซิงก์ประวัติจาก EpisodicLog ของ ESP32
+ * เก็บประวัติสนทนาไว้ในเครื่อง (รูปแบบ [{r,x,t}] เดิม) ผ่าน AtomicFileStore (.tmp/.bak)
+ * เพื่อป้องกันไฟล์เสียหายตอนแบตหมดหรือระบบปิดแอป
  */
 class ChatHistoryStore(context: Context) {
-    private val file = File(context.filesDir, "chat_history.json")
+    private val store = AtomicFileStore(File(context.filesDir, "chat_history.json"))
     private val maxStored = 250
 
     fun load(): List<ChatMessage> {
-        if (!file.exists()) return emptyList()
+        val raw = store.readText { runCatching { JSONArray(it) }.isSuccess } ?: return emptyList()
         return try {
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            val arr = JSONArray(raw)
             val out = ArrayList<ChatMessage>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
@@ -48,11 +49,11 @@ class ChatHistoryStore(context: Context) {
                     put("t", m.timestampSec)
                 })
             }
-            file.writeText(arr.toString(), Charsets.UTF_8)
+            store.writeText(arr.toString())
         } catch (_: Exception) {}
     }
 
     fun clear() {
-        try { if (file.exists()) file.delete() } catch (_: Exception) {}
+        store.deleteAll()
     }
 }
