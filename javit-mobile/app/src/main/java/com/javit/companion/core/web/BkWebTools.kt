@@ -455,33 +455,6 @@ class BkWebTools(
         if (!out.has("wikipedia") && !out.has("recent_news")) {
             return JSONObject().put("error", "ค้นหาข้อมูล '$query' จากอินเทอร์เน็ตไม่สำเร็จ")
         }
-        if (quotes.length() > 0) {
-            val first = quotes.optJSONObject(0)
-            val rows = mutableListOf<Pair<String, String>>()
-            if (out.has("thai_gold_estimate")) {
-                val g = out.getJSONObject("thai_gold_estimate")
-                rows += "ทองแท่ง 96.5% (ประมาณ)" to "${g.optLong("bar_965_baht_per_baht_weight")} ฿"
-            }
-            for (i in 0 until minOf(quotes.length(), 3)) {
-                val q = quotes.optJSONObject(i) ?: continue
-                if (!q.has("error")) {
-                    val pct = q.optDouble("change_pct", 0.0)
-                    val sign = if (pct >= 0) "+" else ""
-                    rows += q.optString("name").take(18) to String.format(Locale.US, "%.2f (%s%.1f%%)", q.optDouble("price", 0.0), sign, pct)
-                }
-            }
-            if (rows.isNotEmpty()) {
-                onDataCard(
-                    LiveHudCard(
-                        kind = "MARKET",
-                        tag = "TRADINGVIEW LIVE",
-                        title = first?.optString("name", "ราคาตลาด") ?: "ราคาตลาด",
-                        subtitle = "อัปเดตสดจาก TradingView",
-                        rows = rows
-                    )
-                )
-            }
-        }
         return out
     }
 
@@ -599,33 +572,6 @@ class BkWebTools(
                 rawTitle.substring(0, dash).trim() to rawTitle.substring(dash + 3).trim()
             } else rawTitle to ""
             if (title.isNotEmpty()) out += NewsHeadline(title, src, pub)
-        }
-        if (quotes.length() > 0) {
-            val first = quotes.optJSONObject(0)
-            val rows = mutableListOf<Pair<String, String>>()
-            if (out.has("thai_gold_estimate")) {
-                val g = out.getJSONObject("thai_gold_estimate")
-                rows += "ทองแท่ง 96.5% (ประมาณ)" to "${g.optLong("bar_965_baht_per_baht_weight")} ฿"
-            }
-            for (i in 0 until minOf(quotes.length(), 3)) {
-                val q = quotes.optJSONObject(i) ?: continue
-                if (!q.has("error")) {
-                    val pct = q.optDouble("change_pct", 0.0)
-                    val sign = if (pct >= 0) "+" else ""
-                    rows += q.optString("name").take(18) to String.format(Locale.US, "%.2f (%s%.1f%%)", q.optDouble("price", 0.0), sign, pct)
-                }
-            }
-            if (rows.isNotEmpty()) {
-                onDataCard(
-                    LiveHudCard(
-                        kind = "MARKET",
-                        tag = "TRADINGVIEW LIVE",
-                        title = first?.optString("name", "ราคาตลาด") ?: "ราคาตลาด",
-                        subtitle = "อัปเดตสดจาก TradingView",
-                        rows = rows
-                    )
-                )
-            }
         }
         return out
     }
