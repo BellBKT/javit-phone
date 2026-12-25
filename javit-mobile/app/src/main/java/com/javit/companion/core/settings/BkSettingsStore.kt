@@ -39,6 +39,8 @@ data class BkSettings(
     val ttsPitch: Float = 1.0f,
     val autoSpeak: Boolean = true,
     val weatherCity: String = "",
+    val agentName: String = "BK",
+    val agentGender: String = "male", // male ("ครับ"), female ("ค่ะ/คะ"), neutral
     val userName: String = "",
     val personaStyle: String = "jarvis",
     val googleSearchEnabled: Boolean = true
@@ -69,6 +71,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         ttsSpeed = raw.ttsSpeed.coerceIn(0.6f, 1.6f),
         ttsPitch = raw.ttsPitch.coerceIn(0.6f, 1.4f),
         weatherCity = raw.weatherCity.trim().take(48),
+        agentName = raw.agentName.trim().take(32).ifBlank { "BK" },
+        agentGender = raw.agentGender.trim().lowercase().takeIf { it in setOf("male", "female", "neutral") } ?: "male",
         userName = raw.userName.trim().take(48),
         personaStyle = raw.personaStyle.trim().lowercase().takeIf { it in setOf("jarvis", "friendly", "concise") } ?: "jarvis"
     )
@@ -111,6 +115,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     ttsPitch = o.optDouble("ttsPitch", 1.0).toFloat(),
                     autoSpeak = o.optBoolean("autoSpeak", true),
                     weatherCity = o.optString("weatherCity", ""),
+                    agentName = o.optString("agentName", "BK"),
+                    agentGender = o.optString("agentGender", "male"),
                     userName = o.optString("userName", ""),
                     personaStyle = o.optString("personaStyle", "jarvis"),
                     googleSearchEnabled = o.optBoolean("googleSearchEnabled", true)
@@ -148,6 +154,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("ttsPitch", s.ttsPitch.toDouble())
             .put("autoSpeak", s.autoSpeak)
             .put("weatherCity", s.weatherCity)
+            .put("agentName", s.agentName)
+            .put("agentGender", s.agentGender)
             .put("userName", s.userName)
             .put("personaStyle", s.personaStyle)
             .put("googleSearchEnabled", s.googleSearchEnabled)

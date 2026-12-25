@@ -119,7 +119,7 @@ class V11FeaturesTest {
         val dir = Files.createTempDirectory("bk-bak").toFile()
         try {
             val settingsStore = BkSettingsStore(AtomicFileStore(File(dir, "bk_settings.json")))
-            settingsStore.save(BkSettings(hudTheme = "mark85", userName = "พี่เบล"))
+            settingsStore.save(BkSettings(hudTheme = "mark85", agentName = "จาวิส", agentGender = "female", liveVoiceName = "Zephyr", userName = "พี่เบล"))
             val memStore = BkMemoryStore(AtomicFileStore(File(dir, "ltm.jsonl")))
             memStore.add("ชอบแอร์ 24 องศา")
 
@@ -134,7 +134,11 @@ class V11FeaturesTest {
                 val res = dstMgr.restoreFromZip(ByteArrayInputStream(zipBytes))
                 assertTrue("bk_settings.json" in res.restoredFiles)
                 assertTrue("ltm.jsonl" in res.restoredFiles)
-                assertEquals("mark85", BkSettingsStore(AtomicFileStore(File(dstDir, "bk_settings.json"))).load().hudTheme)
+                val restoredCfg = BkSettingsStore(AtomicFileStore(File(dstDir, "bk_settings.json"))).load()
+                assertEquals("mark85", restoredCfg.hudTheme)
+                assertEquals("จาวิส", restoredCfg.agentName)
+                assertEquals("female", restoredCfg.agentGender)
+                assertEquals("Zephyr", restoredCfg.liveVoiceName)
                 assertEquals(1, BkMemoryStore(AtomicFileStore(File(dstDir, "ltm.jsonl"))).items.value.size)
 
                 // Malicious zip-slip entry must be skipped safely!

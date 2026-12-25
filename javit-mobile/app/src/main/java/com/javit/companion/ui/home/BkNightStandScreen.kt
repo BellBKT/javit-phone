@@ -52,6 +52,7 @@ fun BkNightStandScreen(
 ) {
     val context = LocalContext.current
     val pal = LocalBkPalette.current
+    val settings by vm.settings.collectAsState()
     val homeWeather by vm.homeWeatherBadge.collectAsState()
     val smartState by vm.smartHome.state.collectAsState()
     val satPeers by vm.satellitePeers.collectAsState()
@@ -108,7 +109,7 @@ fun BkNightStandScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                "BK // NIGHT STAND",
+                "${settings.agentName.uppercase()} // NIGHT STAND",
                 color = dimSub,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,

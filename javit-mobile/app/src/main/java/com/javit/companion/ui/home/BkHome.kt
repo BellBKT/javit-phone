@@ -252,7 +252,7 @@ fun BkHome(
                     ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
                         Text(
-                            "BK // $stateLabel",
+                            "${settings.agentName.uppercase()} // $stateLabel",
                             color = accent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -548,8 +548,8 @@ fun BkHome(
                             isLiveConnecting -> "กำลังเชื่อมต่อ $liveModel..."
                             busy -> "กำลังดึงข้อมูลและเรียกเครื่องมือ..."
                             notice.isNotEmpty() -> notice
-                            isLiveReady -> messages.lastOrNull()?.text ?: "Gemini Live พร้อมแล้ว พูดคุยกับ BK ได้ทันที!"
-                            else -> messages.lastOrNull()?.text ?: "แตะปุ่มไมค์กลางเพื่อคุยสดด้วย Gemini 4 Live"
+                            isLiveReady -> messages.lastOrNull()?.text ?: "Gemini Live พร้อมแล้ว พูดคุยกับ ${settings.agentName} ได้ทันที!"
+                            else -> messages.lastOrNull()?.text ?: "แตะปุ่มไมค์กลางเพื่อคุยสดกับ ${settings.agentName}"
                         }
                         Text(
                             line,

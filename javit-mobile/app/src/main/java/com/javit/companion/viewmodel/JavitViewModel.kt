@@ -368,6 +368,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
         val userHint = if (s.userName.isNotBlank()) "ชื่อผู้ใช้คือ \"${s.userName}\"." else ""
         val cityHint = if (s.weatherCity.isNotBlank()) "เมืองสำรองสำหรับอากาศคือ ${s.weatherCity}." else ""
+        val aiName = s.agentName.ifBlank { "BK" }
+        val genderRule = when (s.agentGender) {
+            "female" -> "เพศและคำลงท้าย: ผู้หญิง — ใช้คำลงท้าย \"ค่ะ/คะ\" เสมอ และรักษาโทนเสียงผู้หญิงโปรไฟล์ ${s.liveVoiceName} ให้สม่ำเสมอ ห้ามเปลี่ยนเป็นครับ"
+            "neutral" -> "เพศและคำลงท้าย: สุภาพเป็นกลางตามโปรไฟล์เสียง ${s.liveVoiceName} ให้สม่ำเสมอ"
+            else -> "เพศและคำลงท้าย: ผู้ชาย — ใช้คำลงท้าย \"ครับ\" เสมอ และรักษาโทนเสียงผู้ชายโปรไฟล์ ${s.liveVoiceName} ให้สม่ำเสมอ ห้ามเปลี่ยนเป็นค่ะ"
+        }
         val coreMem = memoryStore.buildCorePromptSummary(700)
         val memBlock = if (coreMem.isNotEmpty()) "\nความจำสำคัญเกี่ยวกับผู้ใช้:\n$coreMem\n" else ""
         val tuyaHint = if (smartHome.configured()) {
@@ -380,7 +386,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "ตอบเป็นภาษาไทยชัดเจน อ่านง่าย."
         }
-        return "คุณคือ BK ผู้ช่วย AI ประจำเครื่องบนมือถือ Xiaomi 11T Pro (100% Phone-First) บุคลิก: $styleText เวลาปัจจุบัน: $now. $userHint $cityHint $voiceRule\n" +
+        return "คุณคือ \"$aiName\" ผู้ช่วย AI ประจำเครื่องบนมือถือ Xiaomi 11T Pro (100% Phone-First) บุคลิก: $styleText $genderRule เวลาปัจจุบัน: $now. $userHint $cityHint $voiceRule\n" +
             "กฎสำคัญมาก (ห้ามละเมิด):\n" +
             "1) คำถามความรู้ทั่วไปทุกเรื่อง (วิทยาศาสตร์ ประวัติศาสตร์ อาหาร การงาน โค้ด คำแนะนำ แปลภาษา ฯลฯ) ให้ตอบจากความรู้ AI ของคุณอย่างละเอียดและฉลาดทันที ห้ามปฏิเสธว่าไม่มีระบบนี้เด็ดขาด!\n" +
             "2) คำถามข้อมูลสด/ควบคุมเครื่อง ให้เรียก tool ที่เกี่ยวข้องทันที ห้ามเดาและห้ามบอกว่ายังไม่ได้เชื่อมต่อ:\n" +
@@ -810,6 +816,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Settings & Diagnostics ----
     fun updateSettings(transform: (BkSettings) -> BkSettings) {
+        val prev = _settings.value
         val next = settingsStore.update(transform)
         _settings.value = next
         _phoneMode.value = next.phoneMode
@@ -824,6 +831,16 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         else if (!next.satelliteHubEnabled && satelliteHub.running.value) satelliteHub.stop()
         if (next.webStudioEnabled && !webStudio.running.value) webStudio.start()
         else if (!next.webStudioEnabled && webStudio.running.value) webStudio.stop()
+
+        // If voice / model / AI name / gender changed while Live session is open, reconnect seamlessly so new voice applies immediately!
+        val voiceConfigChanged = prev.liveVoiceName != next.liveVoiceName ||
+            prev.preferredModel != next.preferredModel ||
+            prev.agentName != next.agentName ||
+            prev.agentGender != next.agentGender ||
+            prev.personaStyle != next.personaStyle
+        if (voiceConfigChanged && liveClient.isReady()) {
+            startLiveSession(withPhoneMic = _wakeEnabled.value)
+        }
     }
 
     fun setPhoneMode(on: Boolean) = updateSettings { it.copy(phoneMode = on) }
@@ -866,8 +883,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testTts() {
         val s = _settings.value
+        val polite = if (s.agentGender == "female") "ค่ะ" else "ครับ"
         audio.voice.configureTts(s.ttsSpeed, s.ttsPitch)
-        audio.voice.speak("สวัสดีครับ บีเคเวอร์ชัน 1.1 พร้อมทำงานเต็มระบบแล้วครับ")
+        audio.voice.speak("สวัสดี$polite ${s.agentName} พร้อมทำงานด้วยเสียง ${s.liveVoiceName} แล้ว$polite")
     }
 
     fun clearEventLog() {

@@ -78,6 +78,7 @@ fun SystemControlCenter(
     val selfTesting by vm.selfTesting.collectAsState()
 
     var geminiKeyInput by remember { mutableStateOf("") }
+    var agentNameInput by remember(settings.agentName) { mutableStateOf(settings.agentName) }
     var userNameInput by remember(settings.userName) { mutableStateOf(settings.userName) }
     var weatherCityInput by remember(settings.weatherCity) { mutableStateOf(settings.weatherCity) }
     var tuyaId by remember { mutableStateOf("") }
@@ -196,13 +197,40 @@ fun SystemControlCenter(
                         }
                     }
 
-                    Text("เสียงพูดจริงของ Gemini Live (24kHz):", fontSize = 12.sp, color = BkColors.TextSecondary)
+                    Text("เปลี่ยนเสียงพูด AI (Gemini 4 Live 24kHz — เลือกได้ 6 เสียง):", fontSize = 12.sp, color = BkColors.TextSecondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            Triple("Aoede", "female", "Aoede • หญิง นุ่มนวล ชัดเจน"),
+                            Triple("Kore", "female", "Kore • หญิง สุขุม มืออาชีพ"),
+                            Triple("Zephyr", "female", "Zephyr • หญิง สดใส ร่าเริง"),
+                            Triple("Fenrir", "male", "Fenrir • ชาย สุขุม J.A.R.V.I.S."),
+                            Triple("Puck", "male", "Puck • ชาย ร่าเริง ทันสมัย"),
+                            Triple("Charon", "male", "Charon • ชาย ทุ้มลึก น่าเชื่อถือ")
+                        ).chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                pair.forEach { (voiceId, defaultGender, label) ->
+                                    FilterChip(
+                                        selected = settings.liveVoiceName == voiceId,
+                                        onClick = {
+                                            vm.updateSettings {
+                                                it.copy(liveVoiceName = voiceId, agentGender = defaultGender)
+                                            }
+                                        },
+                                        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text("คำลงท้าย / เพศของ AI:", fontSize = 12.sp, color = BkColors.TextSecondary)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Aoede", "Puck", "Fenrir", "Kore").forEach { v ->
+                        listOf("male" to "ชาย (ครับ)", "female" to "หญิง (ค่ะ/คะ)", "neutral" to "กลาง").forEach { (gid, glbl) ->
                             FilterChip(
-                                selected = settings.liveVoiceName == v,
-                                onClick = { vm.updateSettings { it.copy(liveVoiceName = v) } },
-                                label = { Text(v, fontSize = 11.sp) },
+                                selected = settings.agentGender == gid,
+                                onClick = { vm.updateSettings { it.copy(agentGender = gid) } },
+                                label = { Text(glbl, fontSize = 11.sp) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -235,6 +263,14 @@ fun SystemControlCenter(
                         )
                     }
 
+                    OutlinedTextField(
+                        value = agentNameInput,
+                        onValueChange = { agentNameInput = it },
+                        label = { Text("ตั้งชื่อ AI เอง (เช่น BK, จาวิส, ฟรายเดย์)") },
+                        placeholder = { Text("BK") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = userNameInput,
@@ -247,8 +283,8 @@ fun SystemControlCenter(
                         OutlinedTextField(
                             value = weatherCityInput,
                             onValueChange = { weatherCityInput = it },
-                            label = { Text("เมืองอากาศหลัก") },
-                            placeholder = { Text("กรุงเทพ / ชลบุรี") },
+                            label = { Text("เมืองอากาศสำรอง") },
+                            placeholder = { Text("สิชล / นครศรีธรรมราช") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -256,11 +292,15 @@ fun SystemControlCenter(
                     OutlinedButton(
                         onClick = {
                             vm.updateSettings {
-                                it.copy(userName = userNameInput.trim(), weatherCity = weatherCityInput.trim())
+                                it.copy(
+                                    agentName = agentNameInput.trim().ifBlank { "BK" },
+                                    userName = userNameInput.trim(),
+                                    weatherCity = weatherCityInput.trim()
+                                )
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("บันทึกชื่อและเมืองเริ่มต้น") }
+                    ) { Text("บันทึกชื่อ AI ชื่อผู้ใช้ และเมืองสำรอง") }
 
                     Button(
                         onClick = { vm.runSystemSelfTest() },
