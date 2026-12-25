@@ -22,6 +22,8 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,8 +43,74 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Iron Man J.A.R.V.I.S. / Stark-Lab Holographic HUD palette harmonized with BK's real navy/white/cyan armor.
+ * D7: Multi-theme Iron Man J.A.R.V.I.S. Holographic HUD palettes (`cyan`, `mark85`, `emerald`, `violet`).
  */
+data class BkHudPalette(
+    val id: String,
+    val labelTh: String,
+    val primary: Color,
+    val secondary: Color,
+    val topBg: Color,
+    val panel: Color,
+    val panelActive: Color,
+    val border: Color,
+    val borderGlow: Color
+)
+
+fun bkThemePalette(themeId: String): BkHudPalette = when (themeId.lowercase()) {
+    "mark85" -> BkHudPalette(
+        id = "mark85",
+        labelTh = "Mark-85 ทอง-แดง",
+        primary = Color(0xFFFFB703),
+        secondary = Color(0xFFFF4D6D),
+        topBg = Color(0xFF1A0908),
+        panel = Color(0xCC210E0B),
+        panelActive = Color(0xE63B1810),
+        border = Color(0xFF5C2A1A),
+        borderGlow = Color(0xBBFFB703)
+    )
+    "emerald" -> BkHudPalette(
+        id = "emerald",
+        labelTh = "Stealth เขียว",
+        primary = Color(0xFF00FFA3),
+        secondary = Color(0xFF22D3EE),
+        topBg = Color(0xFF031A14),
+        panel = Color(0xCC06221B),
+        panelActive = Color(0xE60B3B2E),
+        border = Color(0xFF155743),
+        borderGlow = Color(0xAA00FFA3)
+    )
+    "violet" -> BkHudPalette(
+        id = "violet",
+        labelTh = "Arc ม่วง",
+        primary = Color(0xFFC084FC),
+        secondary = Color(0xFF38BDF8),
+        topBg = Color(0xFF110724),
+        panel = Color(0xCC180C2E),
+        panelActive = Color(0xE62B1452),
+        border = Color(0xFF452473),
+        borderGlow = Color(0xAAC084FC)
+    )
+    else -> BkHudPalette(
+        id = "cyan",
+        labelTh = "J.A.R.V.I.S. ฟ้า",
+        primary = Color(0xFF00E5FF),
+        secondary = Color(0xFF38BDF8),
+        topBg = Color(0xFF041024),
+        panel = Color(0xCC07172E),
+        panelActive = Color(0xE60B2B4B),
+        border = Color(0xFF163B5E),
+        borderGlow = Color(0xAA00E5FF)
+    )
+}
+
+val LocalBkPalette = compositionLocalOf { bkThemePalette("cyan") }
+
+@Composable
+fun ProvideBkHudTheme(themeId: String, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalBkPalette provides bkThemePalette(themeId), content = content)
+}
+
 object BkColors {
     val Void = Color(0xFF01050D)
     val DeepNavy = Color(0xFF051226)
@@ -59,38 +127,42 @@ object BkColors {
     val TextSecondary = Color(0xFF7FA6C9)
 }
 
-fun bkDarkColorScheme(): ColorScheme = darkColorScheme(
-    primary = BkColors.Cyan,
-    onPrimary = BkColors.Void,
-    primaryContainer = Color(0xFF0A2E4D),
-    onPrimaryContainer = BkColors.TextPrimary,
-    secondary = BkColors.Sky,
-    onSecondary = BkColors.Void,
-    secondaryContainer = Color(0xFF0E2540),
-    onSecondaryContainer = BkColors.TextPrimary,
-    background = BkColors.Void,
-    onBackground = BkColors.TextPrimary,
-    surface = BkColors.DeepNavy,
-    onSurface = BkColors.TextPrimary,
-    surfaceVariant = Color(0xFF0A1D36),
-    onSurfaceVariant = BkColors.TextSecondary,
-    outline = BkColors.Border
-)
+fun bkDarkColorScheme(themeId: String = "cyan"): ColorScheme {
+    val p = bkThemePalette(themeId)
+    return darkColorScheme(
+        primary = p.primary,
+        onPrimary = BkColors.Void,
+        primaryContainer = p.panelActive,
+        onPrimaryContainer = BkColors.TextPrimary,
+        secondary = p.secondary,
+        onSecondary = BkColors.Void,
+        secondaryContainer = p.panel,
+        onSecondaryContainer = BkColors.TextPrimary,
+        background = BkColors.Void,
+        onBackground = BkColors.TextPrimary,
+        surface = BkColors.DeepNavy,
+        onSurface = BkColors.TextPrimary,
+        surfaceVariant = p.panel,
+        onSurfaceVariant = BkColors.TextSecondary,
+        outline = p.border
+    )
+}
 
 @Composable
 fun BkCyberBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val pal = LocalBkPalette.current
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF041024),
+                        pal.topBg,
                         BkColors.Void,
-                        Color(0xFF030B19)
+                        pal.topBg.copy(alpha = 0.72f)
                     )
                 )
             )
@@ -98,7 +170,7 @@ fun BkCyberBackground(
         Canvas(Modifier.fillMaxSize()) {
             // Blueprint holographic grid
             val step = 42.dp.toPx()
-            val gridColor = Color(0x1100E5FF)
+            val gridColor = pal.primary.copy(alpha = 0.07f)
             var x = 0f
             while (x < size.width) {
                 drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
@@ -111,7 +183,7 @@ fun BkCyberBackground(
             }
 
             // Iron Man helmet-style vertical side telemetry tick rulers
-            val rulerColor = Color(0x4000E5FF)
+            val rulerColor = pal.primary.copy(alpha = 0.26f)
             val tickGap = 16.dp.toPx()
             val startY = size.height * 0.16f
             val endY = size.height * 0.72f
@@ -128,7 +200,7 @@ fun BkCyberBackground(
             // Soft holographic glow behind center BK core
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x2800E5FF), Color.Transparent),
+                    colors = listOf(pal.primary.copy(alpha = 0.16f), Color.Transparent),
                     center = Offset(size.width * 0.5f, size.height * 0.43f),
                     radius = size.width * 0.75f
                 ),
@@ -376,10 +448,11 @@ fun BkHudCard(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val bg = if (active) BkColors.PanelActive else BkColors.Panel
+    val pal = LocalBkPalette.current
+    val bg = if (active) pal.panelActive else pal.panel
     val border = BorderStroke(
         width = if (active) 1.5.dp else 1.dp,
-        color = if (active) BkColors.BorderGlow else BkColors.Border
+        color = if (active) pal.borderGlow else pal.border
     )
     val shape = starkChamferShape(11f)
     if (onClick != null) {

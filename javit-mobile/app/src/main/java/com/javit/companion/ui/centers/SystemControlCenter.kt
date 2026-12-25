@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.javit.companion.core.hardware.BkIrBlaster
 import com.javit.companion.data.model.ConnectionStatus
 import com.javit.companion.data.model.DeviceState
 import com.javit.companion.launcher.isDefaultHomeLauncher
@@ -41,9 +42,11 @@ import com.javit.companion.launcher.openBatterySettings
 import com.javit.companion.launcher.openHomeLauncherSettings
 import com.javit.companion.launcher.openLockScreenWakePermissions
 import com.javit.companion.launcher.openWifiSettings
+import com.javit.companion.ui.nav.BkScreen
 import com.javit.companion.ui.theme.BkColors
 import com.javit.companion.ui.theme.BkCyberBackground
 import com.javit.companion.ui.theme.BkHudCard
+import com.javit.companion.ui.theme.bkThemePalette
 import com.javit.companion.viewmodel.JavitViewModel
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -95,6 +98,26 @@ fun SystemControlCenter(
     }
     val tuyaJsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importTuyaConfig(uri)
+    }
+    val backupExportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) vm.exportBackupZip(uri)
+    }
+    val backupRestorePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.restoreBackupZip(uri)
+    }
+
+    var pendingCamAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val camPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingCamAction?.invoke()
+        pendingCamAction = null
+    }
+    fun requireCamera(action: () -> Unit) {
+        val ok = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (ok) action() else {
+            pendingCamAction = action
+            camPermission.launch(Manifest.permission.CAMERA)
+        }
     }
 
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -272,6 +295,36 @@ fun SystemControlCenter(
             BkHudCard(active = wakeOn, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeader(Icons.Default.GraphicEq, "ไมโครโฟนระยะไกล ปลุกด้วยเสียง และเสียงพูด", BkColors.Emerald)
+
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("ปลุกประหยัดโควตา (C3 Local Standby Gate)", color = BkColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("ฟังเสียงในเครื่องแบบเงียบ (ไม่มีเสียงตึ๊กๆ) พอพูดค่อยเปิด Gemini 4 Live พร้อมดึงคำแรกไม่ตกหล่น", fontSize = 11.sp, color = BkColors.TextSecondary)
+                        }
+                        Switch(
+                            checked = settings.standbyWakeEnabled,
+                            onCheckedChange = { on -> requireMic { vm.setStandbyWakeEnabled(on) } }
+                        )
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("โบกมือผ่านหัวเครื่องเพื่อปลุก/เงียบเสียง (C6 Proximity)", color = BkColors.TextPrimary, fontSize = 13.sp)
+                            Text("โบกมือผ่านเซ็นเซอร์ด้านบนจอเพื่อเปิด/หยุดคุย หรือสั่งเงียบเสียงพูดทันที", fontSize = 11.sp, color = BkColors.TextSecondary)
+                        }
+                        Switch(
+                            checked = settings.proximityWaveEnabled,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(proximityWaveEnabled = on) } }
+                        )
+                    }
 
                     Row(
                         Modifier.fillMaxWidth(),
@@ -688,6 +741,274 @@ fun SystemControlCenter(
             }
 
             // =========================================================================
+            // 5.6 HUD THEMES, AMOLED NIGHT STAND, SFX, CAMERA VISION & SENTRY (C1, C6, D7)
+            // =========================================================================
+            val visionOn by vm.cameraVisionActive.collectAsState()
+            val sentryOn by vm.cameraSentryActive.collectAsState()
+            val sentryCount by vm.sentryEventCount.collectAsState()
+            BkHudCard(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(Icons.Default.Palette, "ธีม HUD Iron Man · นาฬิกากลางคืน · กล้อง AI (D7, C1, C6)", BkColors.Amber)
+
+                    Text("เลือกธีมสี HUD:", fontSize = 12.sp, color = BkColors.TextSecondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("cyan", "mark85", "emerald", "violet").forEach { tid ->
+                            val pal = bkThemePalette(tid)
+                            FilterChip(
+                                selected = settings.hudTheme == tid,
+                                onClick = { vm.updateSettings { it.copy(hudTheme = tid) } },
+                                label = { Text(pal.labelTh.substringBefore(" "), fontSize = 11.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("เสียงเอฟเฟกต์ Sci-Fi (SFX)", color = BkColors.TextPrimary, fontSize = 13.sp)
+                        Switch(
+                            checked = settings.sfxEnabled,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(sfxEnabled = on) } }
+                        )
+                    }
+
+                    Button(
+                        onClick = { vm.actionBus.openScreen(BkScreen.NightStand) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.NightlightRound, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("เปิดโหมดนาฬิกาตั้งโต๊ะกลางคืน (AMOLED Night Stand)")
+                    }
+
+                    HorizontalDivider(color = BkColors.Border)
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("กล้อง AI สด (Live Camera Vision → Gemini 4 Live)", color = BkColors.TextPrimary, fontSize = 13.sp)
+                            Text("ส่งภาพสด 1fps ให้ BK มองเห็นของ/อ่านฉลากขณะคุย", fontSize = 11.sp, color = BkColors.TextSecondary)
+                        }
+                        Switch(
+                            checked = visionOn,
+                            onCheckedChange = { requireCamera { requireMic { vm.toggleCameraVision() } } }
+                        )
+                    }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("โหมดกล้องเฝ้าบ้าน (Sentry Motion Detection)", color = BkColors.TextPrimary, fontSize = 13.sp)
+                            Text(
+                                if (sentryOn) "กำลังเฝ้าตรวจความเคลื่อนไหว • จับได้แล้ว $sentryCount ครั้ง"
+                                else "ปิดอยู่ (บันทึกภาพลง files/sentry/ เมื่อมีคนเดินผ่าน)",
+                                fontSize = 11.sp,
+                                color = if (sentryOn) BkColors.Crimson else BkColors.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = sentryOn,
+                            onCheckedChange = { on -> requireCamera { vm.setSentryEnabled(on) } }
+                        )
+                    }
+                }
+            }
+
+            // =========================================================================
+            // 5.7 BUILT-IN XIAOMI 11T PRO IR BLASTER (C2)
+            // =========================================================================
+            val hasIr = remember { vm.irBlaster.hasIrEmitter() }
+            var rawNecInput by remember { mutableStateOf("") }
+            BkHudCard(active = hasIr, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(Icons.Default.SettingsRemote, "รีโมตอินฟราเรดในตัวเครื่อง (IR Blaster C2)", BkColors.Cyan)
+                    Text(
+                        if (hasIr) "พบหลอดส่ง IR Blaster บนหัวเครื่องพร้อมใช้งาน — หันหัวเครื่องไปที่ทีวี/พัดลม/แอร์"
+                        else "ไม่พบฮาร์ดแวร์ IR Blaster บนอุปกรณ์นี้",
+                        fontSize = 11.sp,
+                        color = if (hasIr) BkColors.Emerald else BkColors.Amber
+                    )
+                    listOf(
+                        listOf("tv_samsung_power", "tv_lg_power", "tv_sony_power"),
+                        listOf("tv_tcl_power", "fan_hatari_power", "fan_hatari_speed")
+                    ).forEach { rowIds ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            rowIds.forEach { pid ->
+                                val preset = BkIrBlaster.PRESETS.firstOrNull { it.id == pid }
+                                if (preset != null) {
+                                    OutlinedButton(
+                                        onClick = { vm.sendIrPreset(preset.id) },
+                                        enabled = hasIr,
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(preset.labelTh.replace(" เปิด/ปิด", ""), fontSize = 10.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = rawNecInput,
+                            onValueChange = { rawNecInput = it },
+                            label = { Text("ส่งรหัส NEC Hex เอง (เช่น 0x20DF10EF)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = { vm.sendIrRawNec(rawNecInput) },
+                            enabled = hasIr && rawNecInput.isNotBlank()
+                        ) { Text("ยิง IR") }
+                    }
+                }
+            }
+
+            // =========================================================================
+            // 5.8 SMART HOME ROUTINES & DAILY SCHEDULES (D3)
+            // =========================================================================
+            val routines by vm.routineStore.routines.collectAsState()
+            var newRtName by remember { mutableStateOf("") }
+            var newRtTarget by remember { mutableStateOf("") }
+            var newRtTime by remember { mutableStateOf("") }
+            BkHudCard(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(Icons.Default.AutoAwesome, "Routines & ตั้งเวลาไฟบ้านประจำวัน (D3)", BkColors.Emerald)
+                    routines.forEach { rt ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(rt.name, color = BkColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                val sched = rt.scheduleLabel()
+                                Text(
+                                    if (sched.isNotEmpty()) "⏰ ทุกวัน $sched (${if (rt.scheduleEnabled) "เปิดตั้งเวลา" else "ปิดตั้งเวลา"}) · ${rt.actions.size} ขั้นตอน"
+                                    else "คำสั่งมือ/เสียง · ${rt.actions.size} ขั้นตอน",
+                                    fontSize = 11.sp,
+                                    color = BkColors.TextSecondary
+                                )
+                            }
+                            if (rt.scheduleHour in 0..23) {
+                                Switch(
+                                    checked = rt.scheduleEnabled,
+                                    onCheckedChange = { on -> vm.toggleRoutineSchedule(rt.id, on) }
+                                )
+                            }
+                            TextButton(onClick = { vm.runRoutine(rt.id) }) { Text("รัน") }
+                            IconButton(onClick = { vm.deleteRoutine(rt.id) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = "ลบ", tint = BkColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = BkColors.Border)
+                    OutlinedTextField(
+                        value = newRtName,
+                        onValueChange = { newRtName = it },
+                        label = { Text("ชื่อ Routine ใหม่ (เช่น เปิดไฟหน้าบ้าน)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newRtTarget,
+                            onValueChange = { newRtTarget = it },
+                            label = { Text("ชื่อไฟ (เว้นว่าง=ปิดไฟทั้งหมด)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = newRtTime,
+                            onValueChange = { newRtTime = it },
+                            label = { Text("เวลา HH:mm") },
+                            placeholder = { Text("18:30") },
+                            singleLine = true,
+                            modifier = Modifier.width(108.dp)
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val parts = newRtTime.trim().split(":")
+                                val h = parts.getOrNull(0)?.toIntOrNull() ?: -1
+                                val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                                val act = if (newRtTarget.isBlank()) "tuya_all_on" else "on"
+                                vm.addQuickRoutine(newRtName, act, newRtTarget.trim(), h, m)
+                                newRtName = ""; newRtTarget = ""; newRtTime = ""
+                            },
+                            enabled = newRtName.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("เพิ่ม (เปิดไฟ)", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                val parts = newRtTime.trim().split(":")
+                                val h = parts.getOrNull(0)?.toIntOrNull() ?: -1
+                                val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                                val act = if (newRtTarget.isBlank()) "tuya_all_off" else "off"
+                                vm.addQuickRoutine(newRtName, act, newRtTarget.trim(), h, m)
+                                newRtName = ""; newRtTarget = ""; newRtTime = ""
+                            },
+                            enabled = newRtName.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("เพิ่ม (ปิดไฟ)", fontSize = 11.sp) }
+                    }
+                }
+            }
+
+            // =========================================================================
+            // 5.9 BK WEB STUDIO (:8080) & FULL BACKUP/RESTORE ZIP (D6, E3)
+            // =========================================================================
+            val studioRunning by vm.webStudioRunning.collectAsState()
+            val studioUrl by vm.webStudioUrl.collectAsState()
+            BkHudCard(active = studioRunning, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(Icons.Default.Computer, "BK Web Studio (คุมจากคอม) & Backup ZIP (D6, E3)", BkColors.Sky)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("เปิดเว็บจัดการ BK บน Wi-Fi บ้าน", color = BkColors.TextPrimary, fontSize = 13.sp)
+                            Text(
+                                if (studioRunning && studioUrl.isNotEmpty()) "เปิดในคอมได้ที่: $studioUrl"
+                                else "ปิดอยู่",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (studioRunning) BkColors.Emerald else BkColors.TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = settings.webStudioEnabled,
+                            onCheckedChange = { on -> vm.updateSettings { it.copy(webStudioEnabled = on) } }
+                        )
+                    }
+                    if (studioRunning && studioUrl.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("BK Web Studio URL", studioUrl))
+                                copiedBanner = "คัดลอกลิงก์ $studioUrl แล้ว"
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("คัดลอกลิงก์ $studioUrl", fontSize = 12.sp)
+                        }
+                    }
+
+                    HorizontalDivider(color = BkColors.Border)
+
+                    Text("สำรอง/กู้คืนความจำ งาน Routines ชื่อไฟ Tuya และแชท (ไม่รวม API Key):", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { backupExportPicker.launch("bk-backup-v1.1.0.zip") },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("สำรอง (.zip)", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = { backupRestorePicker.launch(arrayOf("application/zip", "*/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("กู้คืน (.zip)", fontSize = 12.sp) }
+                    }
+                }
+            }
+
+            // =========================================================================
             // 6. LEGACY ESP32 COMPANION (OPTIONAL PERIPHERAL)
             // =========================================================================
             BkHudCard(modifier = Modifier.fillMaxWidth()) {
@@ -699,7 +1020,7 @@ fun SystemControlCenter(
                     ) {
                         Column {
                             Text("อุปกรณ์เสริม ESP32 (Companion / บอร์ดเดิม)", fontWeight = FontWeight.SemiBold, color = BkColors.TextPrimary)
-                            Text("สถานะ: ${status.labelTh} · บอร์ดรอง Satellite Hub (เร็วๆ นี้ใน R5)", fontSize = 11.sp, color = BkColors.TextSecondary)
+                            Text("สถานะ: ${status.labelTh} · บอร์ดเดิม (Legacy Companion)", fontSize = 11.sp, color = BkColors.TextSecondary)
                         }
                         Icon(
                             if (showBoardTools) Icons.Default.ExpandLess else Icons.Default.ExpandMore,

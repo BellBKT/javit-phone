@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.javit.companion.core.ai.LiveConnectionState
+import com.javit.companion.core.hardware.BkIrBlaster
 import com.javit.companion.smarthome.SmartDevice
 import com.javit.companion.smarthome.TuyaSign
 import com.javit.companion.ui.theme.BkColors
@@ -52,6 +53,7 @@ fun SmartHomeCenter(
     onOpenSystem: () -> Unit
 ) {
     val state by vm.smartHome.state.collectAsState()
+    val routines by vm.routineStore.routines.collectAsState()
     val liveState by vm.liveState.collectAsState()
     val speaking by vm.liveSpeaking.collectAsState()
     val partialText by vm.liveTranscriptIn.collectAsState()
@@ -87,6 +89,36 @@ fun SmartHomeCenter(
 
     BkCyberBackground {
         Column(modifier = Modifier.fillMaxSize()) {
+        // D3 Routines + C2 Built-in IR Blaster quick tactical strip
+        if (routines.isNotEmpty() || vm.irBlaster.hasIrEmitter()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(routines, key = { it.id }) { rt ->
+                    AssistChip(
+                        onClick = { vm.runRoutine(rt.id) },
+                        label = { Text("⚡ ${rt.name}", fontSize = 11.sp) }
+                    )
+                }
+                if (vm.irBlaster.hasIrEmitter()) {
+                    items(
+                        listOf("tv_samsung_power", "tv_lg_power", "tv_sony_power", "fan_hatari_power"),
+                        key = { it }
+                    ) { pid ->
+                        val p = BkIrBlaster.PRESETS.firstOrNull { it.id == pid }
+                        if (p != null) {
+                            AssistChip(
+                                onClick = { vm.sendIrPreset(p.id) },
+                                label = { Text("📡 ${p.labelTh}", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (!state.configured) {
             Box(
                 modifier = Modifier

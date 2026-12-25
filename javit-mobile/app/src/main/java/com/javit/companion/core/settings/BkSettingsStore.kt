@@ -5,12 +5,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Persistent BK Phone Main settings aligned with esp32s31's Settings:
- * - wakeMode: 0 = direct voice (speak anytime), 1 = wake-word guard ("บีเค/จาวิส", TV safe)
- * - micSensitivity: 1..10 (default 8 = far-field ~2-3m)
- * - preferredModel: primary Gemini text/multimodal model
- * - weatherCity: default city for weather lookups (blank = auto/Bangkok)
- * - personaStyle: "jarvis" (สุขุม), "friendly" (เป็นกันเอง), "concise" (กระชับสั้น)
+ * Persistent BK Phone Main settings:
+ * - preferredModel: primary Gemini Live model ("gemini-4-live")
+ * - hudTheme: "cyan" | "mark85" | "emerald" | "violet" (D7)
+ * - sfxEnabled: subtle Iron Man Sci-Fi audio cues (D7)
+ * - proximityWaveEnabled: hand-wave over top sensor to wake/mute (C6)
+ * - standbyWakeEnabled: C3 zero-beep local VAD standby gate (saves Gemini Live quota)
+ * - webStudioEnabled: D6 local PC browser studio on port 8080
+ * - sentryEnabled: C6-b camera motion sentry mode
  */
 data class BkSettings(
     val phoneMode: Boolean = true,
@@ -25,6 +27,12 @@ data class BkSettings(
     val satelliteHubEnabled: Boolean = true,
     val satelliteKey: String = "",
     val satelliteMirrorPhone: Boolean = true,
+    val hudTheme: String = "cyan",
+    val sfxEnabled: Boolean = true,
+    val proximityWaveEnabled: Boolean = true,
+    val standbyWakeEnabled: Boolean = false,
+    val webStudioEnabled: Boolean = true,
+    val sentryEnabled: Boolean = false,
     val micSensitivity: Int = 8,
     val micAgcEnabled: Boolean = true,
     val ttsSpeed: Float = 1.05f,
@@ -43,7 +51,6 @@ class BkSettingsStore(private val store: AtomicFileStore) {
 
     fun save(settings: BkSettings): Boolean = synchronized(lock) { saveUnlocked(settings) }
 
-    /** Atomic read-modify-write so concurrent callers never clobber each other's fields. */
     fun update(transform: (BkSettings) -> BkSettings): BkSettings = synchronized(lock) {
         val raw = transform(loadUnlocked())
         val normalized = normalize(raw)
@@ -57,6 +64,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         preferredModel = raw.preferredModel.trim().ifBlank { "gemini-4-live" },
         liveVoiceName = raw.liveVoiceName.trim().ifBlank { "Aoede" },
         satelliteKey = raw.satelliteKey.trim().take(48),
+        hudTheme = raw.hudTheme.trim().lowercase().takeIf { it in setOf("cyan", "mark85", "emerald", "violet") } ?: "cyan",
         micSensitivity = raw.micSensitivity.coerceIn(1, 10),
         ttsSpeed = raw.ttsSpeed.coerceIn(0.6f, 1.6f),
         ttsPitch = raw.ttsPitch.coerceIn(0.6f, 1.4f),
@@ -91,6 +99,12 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     satelliteHubEnabled = o.optBoolean("satelliteHubEnabled", true),
                     satelliteKey = o.optString("satelliteKey", ""),
                     satelliteMirrorPhone = o.optBoolean("satelliteMirrorPhone", true),
+                    hudTheme = o.optString("hudTheme", "cyan"),
+                    sfxEnabled = o.optBoolean("sfxEnabled", true),
+                    proximityWaveEnabled = o.optBoolean("proximityWaveEnabled", true),
+                    standbyWakeEnabled = o.optBoolean("standbyWakeEnabled", false),
+                    webStudioEnabled = o.optBoolean("webStudioEnabled", true),
+                    sentryEnabled = o.optBoolean("sentryEnabled", false),
                     micSensitivity = o.optInt("micSensitivity", 8),
                     micAgcEnabled = o.optBoolean("micAgcEnabled", true),
                     ttsSpeed = o.optDouble("ttsSpeed", 1.05).toFloat(),
@@ -122,6 +136,12 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("satelliteHubEnabled", s.satelliteHubEnabled)
             .put("satelliteKey", s.satelliteKey)
             .put("satelliteMirrorPhone", s.satelliteMirrorPhone)
+            .put("hudTheme", s.hudTheme)
+            .put("sfxEnabled", s.sfxEnabled)
+            .put("proximityWaveEnabled", s.proximityWaveEnabled)
+            .put("standbyWakeEnabled", s.standbyWakeEnabled)
+            .put("webStudioEnabled", s.webStudioEnabled)
+            .put("sentryEnabled", s.sentryEnabled)
             .put("micSensitivity", s.micSensitivity)
             .put("micAgcEnabled", s.micAgcEnabled)
             .put("ttsSpeed", s.ttsSpeed.toDouble())

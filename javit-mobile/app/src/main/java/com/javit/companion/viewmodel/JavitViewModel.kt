@@ -25,17 +25,26 @@ import com.javit.companion.core.ai.GeminiException
 import com.javit.companion.core.ai.GeminiLiveClient
 import com.javit.companion.core.ai.LiveConnectionState
 import com.javit.companion.core.ai.LiveToolCall
+import com.javit.companion.core.backup.BkBackupManager
+import com.javit.companion.core.camera.BkCameraEngine
+import com.javit.companion.core.hardware.BkIrBlaster
+import com.javit.companion.core.hardware.BkProximitySensor
 import com.javit.companion.core.location.BkLocationProvider
 import com.javit.companion.core.log.BkEventLog
 import com.javit.companion.core.memory.BkMemoryStore
+import com.javit.companion.core.routines.BkRoutine
+import com.javit.companion.core.routines.BkRoutineStore
 import com.javit.companion.core.satellite.SatelliteHub
 import com.javit.companion.core.satellite.SatelliteProtocol
 import com.javit.companion.core.settings.BkSettings
 import com.javit.companion.core.settings.BkSettingsStore
+import com.javit.companion.core.studio.BkWebStudioServer
 import com.javit.companion.core.tasks.BkTasksStore
 import com.javit.companion.core.web.BkWebTools
 import com.javit.companion.core.web.LiveHudCard
 import com.javit.companion.data.audio.BkAudioCoordinator
+import com.javit.companion.data.audio.BkSfxEngine
+import com.javit.companion.data.audio.BkSfxKind
 import com.javit.companion.data.audio.JavitAudioEngine
 import com.javit.companion.data.audio.LiveAudioPipeline
 import com.javit.companion.data.audio.PhoneVoice
@@ -52,9 +61,11 @@ import com.javit.companion.launcher.openApp
 import com.javit.companion.launcher.openAppTool
 import com.javit.companion.security.KeyVault
 import com.javit.companion.service.BkReminderReceiver
+import com.javit.companion.service.BkRoutineReceiver
 import com.javit.companion.service.JavitBackgroundService
 import com.javit.companion.smarthome.SmartHomeController
 import com.javit.companion.storage.AtomicFileStore
+import com.javit.companion.ui.nav.BkScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,7 +91,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private val _settings = MutableStateFlow(settingsStore.load())
     val settings = _settings.asStateFlow()
 
+    val sfx = BkSfxEngine().apply { enabled = _settings.value.sfxEnabled }
     val locationProvider = BkLocationProvider(application)
+    val irBlaster = BkIrBlaster(application, eventLog)
+    val backupManager = BkBackupManager(application.filesDir)
     val memoryStore = BkMemoryStore(AtomicFileStore(File(application.filesDir, "ltm.jsonl")))
     val tasksStore = BkTasksStore(
         store = AtomicFileStore(File(application.filesDir, "tasks.json")),
@@ -109,6 +123,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         metaStore = AtomicFileStore(File(application.filesDir, "tuya_meta.json"))
     )
 
+    // ---- D3: Routines & Daily Schedules ----
+    val routineStore = BkRoutineStore(
+        store = AtomicFileStore(File(application.filesDir, "routines.json")),
+        onScheduleRoutine = { r -> BkRoutineReceiver.schedule(application, r) },
+        onCancelRoutine = { id -> BkRoutineReceiver.cancel(application, id) },
+        onExecuteRoutine = { r -> executeRoutineBlocking(r) }
+    )
+
     // ---- Floating Holographic Data Cards & Home GPS Weather Badge ----
     private val _liveCard = MutableStateFlow<LiveHudCard?>(null)
     val liveCard = _liveCard.asStateFlow()
@@ -129,14 +151,82 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         log = eventLog
     )
 
+    // ---- C1 + C6-b: Live Camera Vision & Sentry Motion ----
+    val cameraEngine = BkCameraEngine(
+        context = application,
+        sentryDir = File(application.filesDir, "sentry"),
+        log = eventLog,
+        onVisionJpeg = { jpeg ->
+            if (liveClient.isReady()) {
+                liveClient.sendVideoFrameJpeg(jpeg)
+            }
+        },
+        onSentryMotion = { file ->
+            sfx.play(BkSfxKind.SATELLITE)
+            _liveCard.value = LiveHudCard(
+                kind = "SENTRY",
+                tag = "SENTRY MOTION ALERT",
+                title = "ตรวจพบความเคลื่อนไหวหน้ากล้อง!",
+                subtitle = "บันทึกภาพแล้ว: ${file.name}"
+            )
+            if (_settings.value.autoSpeak) {
+                audio.voice.speak("ตรวจพบความเคลื่อนไหวหน้ากล้อง บันทึกภาพไว้แล้วครับ")
+            }
+        }
+    )
+    val cameraVisionActive = cameraEngine.visionActive
+    val cameraSentryActive = cameraEngine.sentryActive
+    val cameraFrontFacing = cameraEngine.useFrontCamera
+    val cameraPreviewJpeg = cameraEngine.lastPreviewJpeg
+    val sentryEventCount = cameraEngine.sentryEventCount
+
+    private fun cameraVisionTool(): Tool = Tool(
+        name = "camera_vision",
+        description = "Control Xiaomi 11T Pro's Live Camera Vision (let BK see through the camera in real time) or Sentry motion detection.",
+        parameters = org.json.JSONObject(
+            """{
+              "type":"object",
+              "properties":{
+                "action":{"type":"string","enum":["vision_on","vision_off","flip","sentry_on","sentry_off"],"description":"Turn live camera vision on/off, flip front/back camera, or arm/disarm Sentry motion alert"}
+              },
+              "required":["action"]
+            }"""
+        )
+    ) { args ->
+        when (args.optString("action").lowercase()) {
+            "vision_on" -> if (cameraEngine.setVisionActive(true)) JSONObject().put("ok", true).put("vision", "on")
+            else JSONObject().put("error", "ยังไม่ได้อนุญาตสิทธิ์กล้อง กรุณาแตะปุ่มกล้องบนหน้าโฮม")
+            "vision_off" -> {
+                cameraEngine.setVisionActive(false)
+                JSONObject().put("ok", true).put("vision", "off")
+            }
+            "flip" -> {
+                cameraEngine.toggleFacing()
+                JSONObject().put("ok", true).put("facing", if (cameraEngine.useFrontCamera.value) "front" else "back")
+            }
+            "sentry_on" -> if (cameraEngine.setSentryActive(true)) {
+                updateSettings { it.copy(sentryEnabled = true) }
+                JSONObject().put("ok", true).put("sentry", "armed")
+            } else JSONObject().put("error", "ยังไม่ได้อนุญาตสิทธิ์กล้อง")
+            "sentry_off" -> {
+                cameraEngine.setSentryActive(false)
+                updateSettings { it.copy(sentryEnabled = false) }
+                JSONObject().put("ok", true).put("sentry", "off")
+            }
+            else -> JSONObject().put("error", "action ไม่ถูกต้อง")
+        }
+    }
+
     private val allTools: List<Tool> by lazy {
         listOf(
             Calc.tool,
             openAppTool(application),
             actionBus.openScreenTool(),
             actionBus.goHomeTool(),
-            smartHome.smartHomeTool()
-        ) + webTools.allTools() + memoryStore.tools() + tasksStore.tools()
+            smartHome.smartHomeTool(),
+            irBlaster.irRemoteTool(),
+            cameraVisionTool()
+        ) + webTools.allTools() + memoryStore.tools() + tasksStore.tools() + routineStore.tools()
     }
     private val toolsByName: Map<String, Tool> by lazy { allTools.associateBy { it.name } }
 
@@ -158,29 +248,58 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             if (pm != null && !pm.isInteractive) {
                 JavitBackgroundService.wakeScreenAndOpenApp(application)
             }
-        }
-    )
-
-    // ---- Multi-Satellite UDP Hub (UDP 47810/47811 for ESP32-S3 Super Mini + ES3C28P) ----
-    val satelliteHub = SatelliteHub(
-        log = eventLog,
-        onSatelliteCtrl = { ip, code -> handleSatelliteCtrl(ip, code) },
-        onSatelliteMic16k = { _, pcm ->
-            if (liveClient.isReady()) {
-                liveClient.sendAudio16k(pcm, pcm.size)
-            } else if (_hasApiKey.value && liveState.value == LiveConnectionState.DISCONNECTED) {
-                startLiveSession(withPhoneMic = false)
+        },
+        onSpeechEnded = {
+            if (liveClient.isReady()) liveClient.markSpeechEnded()
+        },
+        onStandbyVoiceTrigger = {
+            // C3: Local zero-beep VAD detected sustained human speech -> open Gemini 4 Live on demand!
+            if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
+                eventLog.info("VOICE", "Standby VAD triggered -> waking Gemini 4 Live")
+                sfx.play(BkSfxKind.WAKE)
+                startLiveSession(withPhoneMic = true, flushPreRoll = true)
             }
         }
     )
+
+    // ---- A3: Process-Singleton Multi-Satellite UDP Hub (ZERO EADDRINUSE!) ----
+    val satelliteHub: SatelliteHub = SatelliteHub.shared
     val satellitePeers = satelliteHub.peers
     val satelliteRunning = satelliteHub.running
 
-    // ---- Fallback Phone Voice (Tap STT / TTS for text chat) ----
+    // ---- C6-a: Proximity Hand-Wave Gesture Sensor ----
+    private val proximitySensor = BkProximitySensor(application) {
+        onProximityHandWave()
+    }
+
+    // ---- D6: BK Web Studio Local HTTP Server (:8080) ----
+    val webStudio = BkWebStudioServer(
+        port = BkWebStudioServer.DEFAULT_PORT,
+        log = eventLog,
+        memoryStore = memoryStore,
+        tasksStore = tasksStore,
+        routineStore = routineStore,
+        smartHome = smartHome,
+        satelliteHub = satelliteHub,
+        backupManager = backupManager,
+        statusProvider = {
+            JSONObject()
+                .put("version", "1.1.0")
+                .put("liveModel", liveActiveModel.value)
+                .put("liveState", liveState.value.name)
+                .put("weather", _homeWeatherBadge.value)
+                .put("vision", cameraVisionActive.value)
+                .put("sentry", cameraSentryActive.value)
+                .put("standbyGate", liveAudio.standbyArmed.value)
+        }
+    )
+    val webStudioRunning = webStudio.running
+    val webStudioUrl = webStudio.url
+
+    // ---- Fallback Phone Voice (Tap STT / TTS for text chat & alerts) ----
     val audio = BkAudioCoordinator(PhoneVoice(application)) { }
     val voice: PhoneVoice get() = audio.voice
 
-    // Fast REST fallback Agent (gemini-3.5-flash-lite primary, 15s timeout -> never stalls 70s!)
     private val restAgent = Agent(
         client = geminiRestClient,
         tools = allTools,
@@ -195,6 +314,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val wakeStatusText = _wakeStatusText.asStateFlow()
     val wakeLiveRms = liveAudio.micRms
     val wakeCapturing = liveAudio.capturing
+    val standbyGateArmed = liveAudio.standbyArmed
     val liveSpeakerRms = liveAudio.speakerRms
     val liveSpeaking = liveAudio.speaking
 
@@ -260,25 +380,22 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "ตอบเป็นภาษาไทยชัดเจน อ่านง่าย."
         }
-        return "คุณคือ BK ผู้ช่วย AI ประจำเครื่องบนมือถือ (100% Phone-First) บุคลิก: $styleText เวลาปัจจุบัน: $now. $userHint $cityHint $voiceRule\n" +
+        return "คุณคือ BK ผู้ช่วย AI ประจำเครื่องบนมือถือ Xiaomi 11T Pro (100% Phone-First) บุคลิก: $styleText เวลาปัจจุบัน: $now. $userHint $cityHint $voiceRule\n" +
             "กฎสำคัญมาก (ห้ามละเมิด):\n" +
             "1) คำถามความรู้ทั่วไปทุกเรื่อง (วิทยาศาสตร์ ประวัติศาสตร์ อาหาร การงาน โค้ด คำแนะนำ แปลภาษา ฯลฯ) ให้ตอบจากความรู้ AI ของคุณอย่างละเอียดและฉลาดทันที ห้ามปฏิเสธว่าไม่มีระบบนี้เด็ดขาด!\n" +
-            "2) คำถามข้อมูลสด/เรียลไทม์ ให้เรียก tool ที่เกี่ยวข้องทันที ห้ามเดาและห้ามบอกว่ายังไม่ได้เชื่อมต่อ:\n" +
+            "2) คำถามข้อมูลสด/ควบคุมเครื่อง ให้เรียก tool ที่เกี่ยวข้องทันที ห้ามเดาและห้ามบอกว่ายังไม่ได้เชื่อมต่อ:\n" +
             "- get_weather: สภาพอากาศสด พยากรณ์ 5 วัน และ PM2.5 (ใช้พิกัด GPS จริงของมือถืออัตโนมัติ)\n" +
-            "- get_oil_price: ราคาน้ำมันขายปลีกบางจากไทยล่าสุด\n" +
-            "- get_market_quote: ราคาทองคำ (พร้อมประมาณทองแท่ง 96.5% บาทละ), BTC, ETH, หุ้นไทย SET/PTT, หุ้นสหรัฐ, USD/THB\n" +
-            "- convert_currency: แปลงค่าเงินสด\n" +
-            "- get_news: ข่าวล่าสุดประเทศไทยและข่าวตามหัวข้อ\n" +
-            "- web_search: ค้นหาข้อมูลสดทุกเรื่องบนอินเทอร์เน็ต (ผลบอล หวย ข้อมูลล่าสุดทุกชนิด)\n" +
-            "- calculate: คำนวณตัวเลขทุกครั้ง\n" +
-            "- save_memory / recall_memory: บันทึกและค้นความจำระยะยาวของผู้ใช้\n" +
-            "- add_task / set_reminder / list_tasks: จดงานและตั้งเตือนเวลาจริง\n" +
-            "- open_app / open_screen / go_home: เปิดแอปหรือเปิดหน้าจอ BK ('smart_home','memory','tasks','apps','chat','system')\n" +
+            "- get_oil_price / get_market_quote / convert_currency / get_news / web_search / calculate\n" +
+            "- ir_remote: สั่งรีโมตอินฟราเรด IR Blaster ในตัวเครื่อง (ทีวี Samsung/LG/Sony/TCL, พัดลม Hatari, แอร์รุ่นเก่า)\n" +
+            "- camera_vision: เปิด/ปิดกล้องสดให้คุณมองเห็นภาพ (vision_on/vision_off/flip) หรือเปิดโหมดเฝ้าบ้าน (sentry_on/sentry_off)\n" +
+            "- run_routine / manage_routine: สั่งรันหรือสร้าง Routine บ้านอัจฉริยะ (เช่น 'เข้านอน', 'กลับบ้าน', 'ออกจากบ้าน') และตั้งเวลาประจำวัน\n" +
+            "- save_memory / recall_memory / add_task / set_reminder / list_tasks\n" +
+            "- open_app / open_screen ('smart_home','memory','tasks','apps','chat','system','night_stand','home') / go_home\n" +
             "- $tuyaHint$memBlock"
     }
 
     // ---- Gemini 4 Live WebSocket Session Lifecycle ----
-    fun startLiveSession(withPhoneMic: Boolean = true) {
+    fun startLiveSession(withPhoneMic: Boolean = true, flushPreRoll: Boolean = false) {
         val key = vault.get("gemini")
         if (key.isNullOrBlank()) {
             _notice.value = "กรุณาใส่ Gemini API Key ในหน้าตั้งค่าก่อนเริ่มคุยสด"
@@ -289,16 +406,17 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = ""
         _wakeEnabled.value = withPhoneMic
         _wakeStatusText.value = "กำลังเชื่อม Gemini 4 Live..."
-        updateSettings { it.copy(wakeEnabled = withPhoneMic) }
 
         if (withPhoneMic) {
             JavitBackgroundService.start(app)
             liveAudio.configure(s.micSensitivity, s.micAgcEnabled)
             liveAudio.setMicMuted(false)
+            liveAudio.setStandbyGate(false)
             liveAudio.start()
         } else {
             liveAudio.setMicMuted(true)
-            liveAudio.start() // Keep 24kHz speaker track ready for phone/satellite mirror
+            liveAudio.setStandbyGate(false)
+            liveAudio.start()
         }
 
         liveClient.connect(
@@ -311,10 +429,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 override fun onReady(modelId: String) {
                     _wakeStatusText.value = "เชื่อมต่อ $modelId พร้อมคุยสด"
                     _notice.value = ""
+                    if (!flushPreRoll) sfx.play(BkSfxKind.WAKE)
+                    if (flushPreRoll) {
+                        val pre = liveAudio.drainPreRoll()
+                        for (chunk in pre) liveClient.sendAudio16k(chunk, chunk.size)
+                    }
                 }
 
                 override fun onAudio24k(pcm: ShortArray) {
-                    // Route 24kHz Gemini Live voice directly to active ESP32 Satellite and/or Xiaomi 11T Pro speakers!
                     if (satelliteHub.activePeerIp() != null) {
                         satelliteHub.sendSpeaker24kToActive(pcm)
                     }
@@ -364,7 +486,24 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                             call to res
                         }
                         liveClient.sendToolResponses(replies)
+                        sfx.play(BkSfxKind.TOOL_OK)
                         _busy.value = false
+                    }
+                }
+
+                override fun onIdleStandby() {
+                    // A2 + C3: Google closed idle session -> enter zero-quota Standby cleanly!
+                    sfx.play(BkSfxKind.SLEEP)
+                    if (_settings.value.standbyWakeEnabled && withPhoneMic) {
+                        liveAudio.setMicMuted(false)
+                        liveAudio.setStandbyGate(true)
+                        _wakeEnabled.value = true
+                        _wakeStatusText.value = "โหมดพักประหยัดโควตา (พูดปลุกได้ทันที)"
+                    } else {
+                        liveAudio.stop()
+                        _wakeEnabled.value = false
+                        _wakeStatusText.value = "พัก Standby (ประหยัดโควตา)"
+                        JavitBackgroundService.stop(app)
                     }
                 }
 
@@ -391,19 +530,26 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopLiveSession() {
         liveClient.disconnect()
-        liveAudio.stop()
-        _wakeEnabled.value = false
-        _wakeStatusText.value = "ปิดอยู่"
+        if (_settings.value.standbyWakeEnabled) {
+            liveAudio.setMicMuted(false)
+            liveAudio.setStandbyGate(true)
+            liveAudio.start()
+            _wakeEnabled.value = true
+            _wakeStatusText.value = "โหมดพักประหยัดโควตา (พูดปลุกได้ทันที)"
+        } else {
+            liveAudio.stop()
+            _wakeEnabled.value = false
+            _wakeStatusText.value = "ปิดอยู่"
+            JavitBackgroundService.stop(getApplication())
+        }
+        sfx.play(BkSfxKind.SLEEP)
         _liveTranscriptIn.value = ""
         _liveTranscriptOut.value = ""
-        updateSettings { it.copy(wakeEnabled = false) }
-        JavitBackgroundService.stop(getApplication())
     }
 
     fun toggleLiveVoice() {
-        if (liveState.value == LiveConnectionState.READY || liveState.value == LiveConnectionState.CONNECTING) {
+        if (liveClient.isConnectingOrReady()) {
             if (liveSpeaking.value) {
-                // Single tap while speaking -> instant barge-in interrupt!
                 liveAudio.flushSpeaker()
                 return
             }
@@ -413,9 +559,50 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** C3: Toggle zero-beep quota-saving local VAD Standby Gate. */
+    fun setStandbyWakeEnabled(enabled: Boolean) {
+        updateSettings { it.copy(standbyWakeEnabled = enabled) }
+        val app = getApplication<Application>()
+        if (enabled) {
+            if (!liveClient.isConnectingOrReady()) {
+                JavitBackgroundService.start(app)
+                liveAudio.configure(_settings.value.micSensitivity, _settings.value.micAgcEnabled)
+                liveAudio.setMicMuted(false)
+                liveAudio.setStandbyGate(true)
+                liveAudio.start()
+                _wakeEnabled.value = true
+                _wakeStatusText.value = "โหมดพักประหยัดโควตา (พูดปลุกได้ทันที)"
+            }
+        } else {
+            liveAudio.setStandbyGate(false)
+            if (!liveClient.isConnectingOrReady()) {
+                liveAudio.stop()
+                _wakeEnabled.value = false
+                _wakeStatusText.value = "ปิดอยู่"
+                JavitBackgroundService.stop(app)
+            }
+        }
+    }
+
     fun setMobileWakeEnabled(enabled: Boolean) {
         if (enabled) startLiveSession(withPhoneMic = true)
-        else stopLiveSession()
+        else {
+            updateSettings { it.copy(standbyWakeEnabled = false) }
+            stopLiveSession()
+        }
+    }
+
+    private fun onProximityHandWave() {
+        if (!_settings.value.proximityWaveEnabled) return
+        eventLog.info("GESTURE", "Proximity hand wave detected")
+        if (liveSpeaking.value) {
+            liveAudio.flushSpeaker()
+            sfx.play(BkSfxKind.SLEEP)
+        } else if (liveClient.isConnectingOrReady()) {
+            stopLiveSession()
+        } else if (_hasApiKey.value) {
+            startLiveSession(withPhoneMic = true)
+        }
     }
 
     fun dismissLiveCard() {
@@ -426,11 +613,187 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         updateSettings { it.copy(avatarFaceMode = !it.avatarFaceMode) }
     }
 
+    // ---- C1 / C6-b Camera Vision & Sentry Controls ----
+    fun toggleCameraVision() {
+        val next = !cameraEngine.visionActive.value
+        if (!cameraEngine.setVisionActive(next)) {
+            _notice.value = "กรุณาอนุญาตสิทธิ์กล้องก่อนเปิด Live Camera Vision"
+            return
+        }
+        if (next && !liveClient.isConnectingOrReady() && _hasApiKey.value) {
+            startLiveSession(withPhoneMic = true)
+        }
+    }
+
+    fun toggleCameraFacing() = cameraEngine.toggleFacing()
+
+    fun setSentryEnabled(enabled: Boolean) {
+        if (!cameraEngine.setSentryActive(enabled)) {
+            _notice.value = "กรุณาอนุญาตสิทธิ์กล้องก่อนเปิดโหมดเฝ้าบ้าน Sentry"
+            return
+        }
+        updateSettings { it.copy(sentryEnabled = enabled) }
+    }
+
+    // ---- C2 IR Blaster Controls ----
+    fun sendIrPreset(presetId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = irBlaster.transmitPreset(presetId)
+            if (r.isSuccess) {
+                sfx.play(BkSfxKind.IR_SEND)
+                _notice.value = "ส่งสัญญาณ IR: ${r.getOrThrow().labelTh}"
+            } else {
+                _notice.value = r.exceptionOrNull()?.message ?: "ส่ง IR ไม่สำเร็จ"
+            }
+        }
+    }
+
+    fun sendIrRawNec(hex: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = irBlaster.transmitRawNec(hex)
+            if (r.isSuccess) {
+                sfx.play(BkSfxKind.IR_SEND)
+                _notice.value = "ส่งสัญญาณ IR: ${r.getOrThrow()}"
+            } else {
+                _notice.value = r.exceptionOrNull()?.message ?: "ส่ง IR ไม่สำเร็จ"
+            }
+        }
+    }
+
+    // ---- D3 Routine Execution & Management ----
+    fun runRoutine(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val msg = routineStore.runById(id)
+            sfx.play(BkSfxKind.TOOL_OK)
+            _notice.value = msg
+        }
+    }
+
+    fun toggleRoutineSchedule(id: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { routineStore.setScheduleEnabled(id, enabled) }
+    }
+
+    fun addQuickRoutine(name: String, actionType: String, target: String, hour: Int, minute: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val act = when (actionType) {
+                "tuya_all_off" -> com.javit.companion.core.routines.RoutineAction("tuya_all_off")
+                "tuya_all_on" -> com.javit.companion.core.routines.RoutineAction("tuya_all_on")
+                "night_stand" -> com.javit.companion.core.routines.RoutineAction("night_stand", value = "on")
+                else -> com.javit.companion.core.routines.RoutineAction("tuya_switch", target = target, value = actionType)
+            }
+            routineStore.upsert(
+                BkRoutine(
+                    id = "rt_${System.currentTimeMillis()}",
+                    name = name,
+                    voiceTrigger = name,
+                    scheduleHour = hour,
+                    scheduleMinute = minute,
+                    scheduleEnabled = hour in 0..23,
+                    actions = listOf(act)
+                )
+            )
+        }
+    }
+
+    fun deleteRoutine(id: String) {
+        viewModelScope.launch(Dispatchers.IO) { routineStore.delete(id) }
+    }
+
+    private fun executeRoutineBlocking(routine: BkRoutine): String {
+        val done = mutableListOf<String>()
+        eventLog.info("ROUTINE", "Running '${routine.name}' (${routine.actions.size} steps)")
+        for (act in routine.actions) {
+            when (act.type) {
+                "tuya_all_off", "tuya_all_on" -> {
+                    val turnOn = act.type == "tuya_all_on"
+                    if (smartHome.configured()) {
+                        val list = smartHome.state.value.devices.ifEmpty {
+                            runCatching { smartHome.refreshBlocking() }.getOrDefault(emptyList())
+                        }
+                        var ok = 0
+                        for (d in list.filter { it.isSwitchable() && !it.isAc() }) {
+                            val ch = if (d.channels > 1) 0 else 1
+                            val r = smartHome.runToolBlocking(
+                                JSONObject().put("action", "set").put("name", d.id).put("channel", ch)
+                                    .put("value", if (turnOn) "on" else "off")
+                            )
+                            if (!r.has("error")) ok++
+                        }
+                        done += if (turnOn) "เปิดไฟ $ok จุด" else "ปิดไฟ $ok จุด"
+                    }
+                }
+                "tuya_switch" -> {
+                    if (smartHome.configured() && act.target.isNotEmpty()) {
+                        val r = smartHome.runToolBlocking(
+                            JSONObject().put("action", "set").put("name", act.target)
+                                .put("value", act.value.ifBlank { "on" })
+                        )
+                        done += if (r.has("error")) r.optString("error") else "${act.target}=${act.value}"
+                    }
+                }
+                "ir_preset" -> {
+                    val r = irBlaster.transmitPreset(act.target)
+                    done += if (r.isSuccess) r.getOrThrow().labelTh else (r.exceptionOrNull()?.message ?: "IR error")
+                }
+                "night_stand" -> {
+                    if (act.value == "off") actionBus.goHome()
+                    else actionBus.openScreen(BkScreen.NightStand)
+                    done += if (act.value == "off") "ออกจากโหมดกลางคืน" else "เข้าโหมดนาฬิกากลางคืน"
+                }
+                "speak" -> {
+                    if (act.value.isNotEmpty() && _settings.value.autoSpeak) {
+                        audio.voice.speak(act.value)
+                    }
+                }
+            }
+        }
+        return "รัน '${routine.name}' แล้ว: ${done.joinToString(" · ").ifEmpty { "สำเร็จ" }}"
+    }
+
+    // ---- E3: 1-Click Full Backup & Restore ZIP ----
+    fun exportBackupZip(uri: Uri) {
+        viewModelScope.launch {
+            _notice.value = try {
+                val bytes = withContext(Dispatchers.IO) { backupManager.createBackupZipBytes("1.1.0") }
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw IllegalStateException("เปิดปลายทางบันทึกไฟล์ไม่ได้")
+                }
+                eventLog.info("BACKUP", "Exported backup ZIP (${bytes.size} bytes)")
+                "สำรองข้อมูลสำเร็จ (${bytes.size / 1024} KB · ไม่รวม API Key)"
+            } catch (e: Exception) {
+                "สำรองข้อมูลไม่สำเร็จ: ${e.message}"
+            }
+        }
+    }
+
+    fun restoreBackupZip(uri: Uri) {
+        viewModelScope.launch {
+            _notice.value = try {
+                val res = withContext(Dispatchers.IO) {
+                    val inp = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("เปิดไฟล์ Backup ไม่ได้")
+                    inp.use { backupManager.restoreFromZip(it) }
+                }
+                // Reload restored settings and chat history live
+                _settings.value = settingsStore.load()
+                val hist = withContext(Dispatchers.IO) { historyStore.load() }
+                _messages.value = hist
+                eventLog.info("BACKUP", "Restored ${res.restoredFiles.size} files")
+                "กู้คืนแล้ว ${res.restoredFiles.size} ไฟล์ (${res.restoredFiles.joinToString(", ")}) · แนะนำเปิดแอปใหม่ 1 ครั้ง"
+            } catch (e: Exception) {
+                "กู้คืนข้อมูลไม่สำเร็จ: ${e.message}"
+            }
+        }
+    }
+
     private fun handleSatelliteCtrl(ip: String, code: Byte) {
         when (code) {
             SatelliteProtocol.CTRL_START -> {
                 eventLog.info("SAT", "Satellite $ip START talking")
-                if (!liveClient.isReady() && _hasApiKey.value) {
+                // A1: Only open Gemini Live if not ALREADY connecting or ready (prevents double-connect race!)
+                if (!liveClient.isConnectingOrReady() && _hasApiKey.value) {
+                    sfx.play(BkSfxKind.SATELLITE)
                     startLiveSession(withPhoneMic = false)
                 }
                 liveAudio.flushSpeaker()
@@ -452,11 +815,15 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _phoneMode.value = next.phoneMode
         _consolidateMemory.value = next.consolidate
         _favoritePackages.value = next.favoritePackages
+        sfx.enabled = next.sfxEnabled
+        proximitySensor.setEnabled(next.proximityWaveEnabled)
         liveAudio.configure(next.micSensitivity, next.micAgcEnabled)
         audio.voice.configureTts(next.ttsSpeed, next.ttsPitch)
         satelliteHub.configure(next.satelliteKey, next.satelliteMirrorPhone)
         if (next.satelliteHubEnabled && !satelliteHub.running.value) satelliteHub.start()
         else if (!next.satelliteHubEnabled && satelliteHub.running.value) satelliteHub.stop()
+        if (next.webStudioEnabled && !webStudio.running.value) webStudio.start()
+        else if (!next.webStudioEnabled && webStudio.running.value) webStudio.stop()
     }
 
     fun setPhoneMode(on: Boolean) = updateSettings { it.copy(phoneMode = on) }
@@ -500,7 +867,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun testTts() {
         val s = _settings.value
         audio.voice.configureTts(s.ttsSpeed, s.ttsPitch)
-        audio.voice.speak("สวัสดีครับ บีเคเวอร์ชัน 1.0 พร้อมทำงานด้วย Gemini 4 Live แล้วครับ")
+        audio.voice.speak("สวัสดีครับ บีเคเวอร์ชัน 1.1 พร้อมทำงานเต็มระบบแล้วครับ")
     }
 
     fun clearEventLog() {
@@ -527,11 +894,17 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     lines += "❌ Gemini REST: ${e.message}"
                 }
             }
-            lines += "● Gemini Live สถานะ: ${liveState.value} (${liveActiveModel.value})"
+            lines += "● Gemini Live: ${liveState.value} (${liveActiveModel.value})"
 
             val gps = locationProvider.resolveCurrentFix()
             lines += if (gps != null) "✅ GPS: ${gps.labelTh} (${String.format(Locale.US, "%.3f,%.3f", gps.lat, gps.lon)})"
-            else "⚪ GPS: ยังไม่ได้อนุญาตตำแหน่ง (ใช้เมืองเริ่มต้น)"
+            else "⚪ GPS: ยังไม่ได้อนุญาตตำแหน่ง"
+
+            lines += if (irBlaster.hasIrEmitter()) "✅ IR Blaster: พร้อมใช้งานบนเครื่อง"
+            else "⚪ IR Blaster: ไม่พบฮาร์ดแวร์ IR"
+
+            lines += if (webStudio.running.value) "✅ Web Studio: ${webStudio.url.value}"
+            else "⚪ Web Studio: ปิดอยู่"
 
             run {
                 val t0 = System.currentTimeMillis()
@@ -638,7 +1011,6 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) { tasksStore.delete(id) }
     }
 
-    /** Primary Mic Button: uses Gemini 4 Live real-time voice! */
     fun talk() = toggleLiveVoice()
 
     private fun askGeminiRest(history: List<ChatMessage>) {
@@ -687,17 +1059,51 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         val initCfg = _settings.value
+        sfx.enabled = initCfg.sfxEnabled
+        proximitySensor.setEnabled(initCfg.proximityWaveEnabled)
         liveAudio.configure(initCfg.micSensitivity, initCfg.micAgcEnabled)
         audio.voice.configureTts(initCfg.ttsSpeed, initCfg.ttsPitch)
+
+        // Attach callbacks to process-wide singleton SatelliteHub (A3: zero EADDRINUSE!)
+        satelliteHub.attachCallbacks(
+            eventLog = eventLog,
+            onCtrl = { ip, code -> handleSatelliteCtrl(ip, code) },
+            onMic16k = { _, pcm ->
+                if (liveClient.isReady()) {
+                    liveClient.sendAudio16k(pcm, pcm.size)
+                } else if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
+                    startLiveSession(withPhoneMic = false)
+                }
+            }
+        )
         satelliteHub.configure(initCfg.satelliteKey, initCfg.satelliteMirrorPhone)
         if (initCfg.satelliteHubEnabled) satelliteHub.start()
-        eventLog.info("SYSTEM", "BK v1.0.1 started liveModel=${initCfg.preferredModel} voice=${initCfg.liveVoiceName}")
+        if (initCfg.webStudioEnabled) webStudio.start()
+        routineStore.rescheduleAllEnabled()
+
+        eventLog.info("SYSTEM", "BK v1.1.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme}")
 
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()
             if (cached.isNotEmpty()) _messages.value = cached
             if (smartHome.configured()) runCatching { smartHome.refreshBlocking() }
             refreshHomeWeather()
+        }
+
+        // Listen for daily AlarmManager Routine triggers (D3)
+        viewModelScope.launch {
+            BkRoutineReceiver.triggers.collect { routineId ->
+                runRoutine(routineId)
+            }
+        }
+
+        // Arm C3 zero-beep local Standby Gate if user enabled it and mic permission is granted
+        if (initCfg.standbyWakeEnabled && ContextCompat.checkSelfPermission(
+                application,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            setStandbyWakeEnabled(true)
         }
 
         viewModelScope.launch {
@@ -718,8 +1124,6 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch(Dispatchers.IO) { historyStore.save(list) }
             }
         }
-
-        // Never auto-open Gemini Live on app launch (prevents unexpected background quota use; user taps Mic when ready)
     }
 
     fun scanBoards() {
@@ -803,23 +1207,32 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             client.sendAsk(clean)
             return
         }
-        // 1. Sub-5ms local command router (instant screens / named Tuya switches / clock / app launch)
         if (!_busy.value && tryHandleLocalIntent(clean)) return
 
-        // 2. If Gemini 4 Live WebSocket is ready, send text straight into the Live session (< 0.6s voice + text!)
         if (liveClient.isReady()) {
             appendMessage(ChatMessage(role = 'u', text = clean))
             liveClient.sendClientText(clean, turnComplete = true)
             return
         }
 
-        // 3. Otherwise use fast REST fallback (gemini-3.5-flash-lite, 15s timeout -> never hangs!)
         if (_busy.value || !_hasApiKey.value) return
         appendMessage(ChatMessage(role = 'u', text = clean))
         askGeminiRest(_messages.value)
     }
 
     private fun tryHandleLocalIntent(text: String): Boolean {
+        // Check saved routine trigger phrases first!
+        val matchedRoutine = routineStore.findByNameOrTrigger(text)
+        if (matchedRoutine != null && text.length <= 28) {
+            appendMessage(ChatMessage(role = 'u', text = text))
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = routineStore.runById(matchedRoutine.id)
+                appendMessage(ChatMessage(role = 'a', text = res))
+                if (_settings.value.autoSpeak) audio.speakIfRequested(res)
+            }
+            return true
+        }
+
         val intent = LocalCommandRouter.route(text, smartHome.state.value.devices) ?: return false
         when (intent) {
             is LocalIntent.OpenScreen -> {
@@ -905,7 +1318,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         liveClient.disconnect()
         liveAudio.stop()
-        satelliteHub.stop()
+        cameraEngine.stopAll()
+        proximitySensor.setEnabled(false)
+        webStudio.stop()
         audio.release()
         JavitBackgroundService.stop(getApplication())
         audioEngine.stop()

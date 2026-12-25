@@ -13,6 +13,7 @@ sealed interface BkScreen {
     data class Apps(val query: String? = null) : BkScreen
     data object Chat : BkScreen
     data object System : BkScreen
+    data object NightStand : BkScreen
 }
 
 fun BkScreen.id(): String = when (this) {
@@ -23,6 +24,7 @@ fun BkScreen.id(): String = when (this) {
     is BkScreen.Apps -> "apps"
     BkScreen.Chat -> "chat"
     BkScreen.System -> "system"
+    BkScreen.NightStand -> "night_stand"
 }
 
 fun BkScreen.titleTh(): String = when (this) {
@@ -33,10 +35,11 @@ fun BkScreen.titleTh(): String = when (this) {
     is BkScreen.Apps -> "แอปทั้งหมด"
     BkScreen.Chat -> "แชท"
     BkScreen.System -> "ตั้งค่าระบบ"
+    BkScreen.NightStand -> "โหมดนาฬิกากลางคืน"
 }
 
 object BkScreenParser {
-    val supportedNames = listOf("home", "smart_home", "memory", "tasks", "apps", "chat", "system")
+    val supportedNames = listOf("home", "smart_home", "memory", "tasks", "apps", "chat", "system", "night_stand")
 
     private val asciiWordRegex = Regex("[a-z0-9]+")
 
@@ -78,6 +81,10 @@ object BkScreenParser {
 
             hasExactWord(words, "system", "setting", "settings", "config", "board", "satellite") ||
                 hasThaiPhrase(thaiScrubbed, "ตั้งค่า", "ระบบ", "บอร์ด") -> BkScreen.System
+
+            hasExactWord(words, "night", "nightstand", "clock", "sleep") ||
+                hasCompactExact(compact, "nightstand") ||
+                hasThaiPhrase(thaiScrubbed, "กลางคืน", "นาฬิกาตั้งโต๊ะ", "โหมดนอน") -> BkScreen.NightStand
 
             hasExactWord(words, "home", "main", "bk") ||
                 hasThaiPhrase(thaiScrubbed, "หน้าแรก", "หน้าหลัก", "โฮม") -> BkScreen.Home

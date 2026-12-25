@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.ArrayDeque
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -26,14 +27,18 @@ import kotlin.math.sqrt
 /**
  * Full-duplex low-latency audio pipeline for Gemini 4 Live on Xiaomi 11T Pro:
  * - Capture: 16 kHz mono PCM16 (40ms = 640 samples) with hardware AEC + NS + AGC + software boost
- * - Playback: 24 kHz mono PCM16 AudioTrack streaming Gemini's native human voice immediately
- * - Exposes live `micRms` & `speakerRms` (drives BK's AR eyes & lip-sync mouth at 60-120Hz!)
- * - Supports instant barge-in `flushSpeaker()` and optional routing to ESP32 Satellite speaker
+ * - C3 Zero-Beep Quota-Saving Standby Gate: when `standbyGate = true`, mic stays open locally with
+ *   ZERO beep and buffers the last 1.2s of audio in a pre-roll ring; only when sustained human speech
+ *   (>= 120ms) is detected does it wake Gemini 4 Live and flush the pre-roll so zero syllables are lost!
+ * - A5 End-of-Speech Detector: notifies `onSpeechEnded` when user finishes a phrase so latency is accurate.
+ * - Playback: 24 kHz mono PCM16 AudioTrack streaming Gemini's native voice with instant `flushSpeaker()` barge-in.
  */
 class LiveAudioPipeline(
     private val context: Context,
     private val onMicChunk16k: (pcm16: ShortArray, count: Int) -> Unit,
-    private val onSpeechOnset: () -> Unit = {}
+    private val onSpeechOnset: () -> Unit = {},
+    private val onSpeechEnded: () -> Unit = {},
+    private val onStandbyVoiceTrigger: () -> Unit = {}
 ) {
     private val _capturing = MutableStateFlow(false)
     val capturing: StateFlow<Boolean> = _capturing.asStateFlow()
@@ -47,11 +52,17 @@ class LiveAudioPipeline(
     private val _speakerRms = MutableStateFlow(0f)
     val speakerRms: StateFlow<Float> = _speakerRms.asStateFlow()
 
+    private val _standbyArmed = MutableStateFlow(false)
+    val standbyArmed: StateFlow<Boolean> = _standbyArmed.asStateFlow()
+
     private val running = AtomicBoolean(false)
     private val gen = AtomicInteger(0)
     private val speakerQueue = LinkedBlockingQueue<ShortArray>(96)
+    private val preRollLock = Any()
+    private val preRoll = ArrayDeque<ShortArray>(PRE_ROLL_FRAMES)
 
     @Volatile private var micMuted = false
+    @Volatile private var standbyGate = false
     @Volatile private var sensitivity = 8 // 1..10
     @Volatile private var agcBoost = true
     @Volatile private var lastSpeakerWriteMs = 0L
@@ -71,12 +82,32 @@ class LiveAudioPipeline(
         if (muted) _micRms.value = 0f
     }
 
+    /** C3: When true, mic listens locally (ZERO beep, ZERO WebSocket quota) and triggers wake on sustained speech. */
+    fun setStandbyGate(enabled: Boolean) {
+        standbyGate = enabled
+        _standbyArmed.value = enabled && running.get()
+        if (!enabled) {
+            synchronized(preRollLock) { preRoll.clear() }
+        }
+    }
+
+    /** Drains buffered pre-roll speech frames (up to ~1.2s) right after Gemini Live reaches READY. */
+    fun drainPreRoll(): List<ShortArray> = synchronized(preRollLock) {
+        val list = preRoll.toList()
+        preRoll.clear()
+        list
+    }
+
     fun start(): Boolean {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) return false
-        if (running.getAndSet(true)) return true
+        if (running.getAndSet(true)) {
+            _standbyArmed.value = standbyGate
+            return true
+        }
         val myGen = gen.incrementAndGet()
+        _standbyArmed.value = standbyGate
 
         playThread = Thread({ runPlaybackLoop(myGen) }, "bk-live-spk-24k").apply {
             isDaemon = true
@@ -91,8 +122,11 @@ class LiveAudioPipeline(
 
     fun stop() {
         running.set(false)
+        standbyGate = false
+        _standbyArmed.value = false
         gen.incrementAndGet()
         speakerQueue.clear()
+        synchronized(preRollLock) { preRoll.clear() }
         try { activeRecord?.stop() } catch (_: Throwable) {}
         try { activeRecord?.release() } catch (_: Throwable) {}
         activeRecord = null
@@ -135,7 +169,6 @@ class LiveAudioPipeline(
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(MIC_FRAME_SAMPLES * 4)
 
-        // VOICE_COMMUNICATION enables hardware Acoustic Echo Cancellation (AEC) on Snapdragon 888!
         val sources = intArrayOf(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC
@@ -178,6 +211,10 @@ class LiveAudioPipeline(
 
         val buf = ShortArray(MIC_FRAME_SAMPLES)
         var lastOnsetMs = 0L
+        var lastTriggerMs = 0L
+        var speechFrames = 0
+        var inSpeech = false
+        var lastVoiceMs = 0L
 
         try {
             recorder.startRecording()
@@ -188,10 +225,11 @@ class LiveAudioPipeline(
                 if (read <= 0) continue
                 if (micMuted) {
                     _micRms.value = 0f
+                    speechFrames = 0
+                    inSpeech = false
                     continue
                 }
 
-                // Gentle software gain boost for far-field pickup (sensitivity 8..10 -> 1.6x..2.4x)
                 val swGain = if (agcBoost) {
                     (0.8 + sensitivity * 0.18).coerceIn(1.0, 2.6)
                 } else 1.0
@@ -216,18 +254,49 @@ class LiveAudioPipeline(
                 _micRms.value = (rms / 2400.0).toFloat().coerceIn(0f, 1f)
 
                 val now = System.currentTimeMillis()
-                val triggerRms = (1200.0 - sensitivity * 95.0).coerceIn(160.0, 1000.0)
-                if (rms >= triggerRms && now - lastOnsetMs > 2500L) {
-                    lastOnsetMs = now
-                    onSpeechOnset()
+                val triggerRms = (1200.0 - sensitivity * 95.0).coerceIn(180.0, 1000.0)
+                val isVoice = rms >= triggerRms
+
+                if (isVoice) {
+                    speechFrames++
+                    lastVoiceMs = now
+                    if (!inSpeech && speechFrames >= 2) {
+                        inSpeech = true
+                        if (now - lastOnsetMs > 2500L) {
+                            lastOnsetMs = now
+                            onSpeechOnset()
+                        }
+                    }
+                } else {
+                    speechFrames = 0
+                    if (inSpeech && now - lastVoiceMs >= 550L) {
+                        inSpeech = false
+                        onSpeechEnded()
+                    }
                 }
 
-                // Stream continuously to Gemini 4 Live (AEC handles speaker cancellation cleanly)
-                onMicChunk16k(out, read)
+                if (standbyGate) {
+                    // C3: Keep rolling 1.2s pre-roll so the user's opening words are never cut off
+                    val copy = if (out === buf) buf.copyOf(read) else out
+                    synchronized(preRollLock) {
+                        while (preRoll.size >= PRE_ROLL_FRAMES) preRoll.removeFirst()
+                        preRoll.addLast(copy)
+                    }
+                    // Require >= 4 consecutive voiced frames (~160ms) to ignore coughs/knocks/clicks
+                    if (speechFrames >= 4 && now - lastTriggerMs > 3000L && !_speaking.value) {
+                        lastTriggerMs = now
+                        standbyGate = false
+                        _standbyArmed.value = false
+                        onStandbyVoiceTrigger()
+                    }
+                } else {
+                    onMicChunk16k(out, read)
+                }
             }
         } catch (_: Throwable) {
         } finally {
             _capturing.value = false
+            _standbyArmed.value = false
             _micRms.value = 0f
             try { aec?.release() } catch (_: Throwable) {}
             try { ns?.release() } catch (_: Throwable) {}
@@ -282,7 +351,6 @@ class LiveAudioPipeline(
                 lastSpeakerWriteMs = System.currentTimeMillis()
                 _speaking.value = true
 
-                // Compute live RMS for real-time BK AR mouth lip-sync!
                 var peak = 0
                 for (s in chunk) {
                     val a = abs(s.toInt())
@@ -305,5 +373,6 @@ class LiveAudioPipeline(
         const val MIC_RATE = 16_000
         const val SPK_RATE = 24_000
         const val MIC_FRAME_SAMPLES = 640 // 40ms
+        const val PRE_ROLL_FRAMES = 30    // 1.2 seconds rolling pre-roll
     }
 }

@@ -38,9 +38,11 @@ import com.javit.companion.ui.centers.SmartHomeCenter
 import com.javit.companion.ui.centers.SystemControlCenter
 import com.javit.companion.ui.centers.TasksCenter
 import com.javit.companion.ui.home.BkHome
+import com.javit.companion.ui.home.BkNightStandScreen
 import com.javit.companion.ui.nav.BkScreen
 import com.javit.companion.ui.nav.titleTh
 import com.javit.companion.ui.theme.BkColors
+import com.javit.companion.ui.theme.ProvideBkHudTheme
 import com.javit.companion.ui.theme.bkDarkColorScheme
 import com.javit.companion.viewmodel.JavitViewModel
 
@@ -69,9 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applyWindowMode(intent)
         setContent {
-            MaterialTheme(colorScheme = bkDarkColorScheme()) {
-                JavitCompanionApp(homeSignal)
-            }
+            JavitCompanionApp(homeSignal)
         }
     }
 }
@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
     val activeScreen by vm.actionBus.screen.collectAsState()
+    val settings by vm.settings.collectAsState()
     val favoritePkgs by vm.favoritePackages.collectAsState()
     val connStatus by vm.connectionStatus.collectAsState()
     val devState by vm.deviceState.collectAsState()
@@ -87,6 +88,9 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
     LaunchedEffect(homeSignal) {
         if (homeSignal > 0) vm.actionBus.goHome()
     }
+
+    ProvideBkHudTheme(settings.hudTheme) {
+    MaterialTheme(colorScheme = bkDarkColorScheme(settings.hudTheme)) {
 
     if (activeScreen is BkScreen.Apps) {
         AppDrawer(
@@ -108,7 +112,10 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
             onSettings = { vm.actionBus.openScreen(BkScreen.System) }
         )
 
-        if (activeScreen != BkScreen.Home && activeScreen !is BkScreen.Apps) {
+        if (activeScreen == BkScreen.NightStand) {
+            BackHandler { vm.actionBus.goHome() }
+            BkNightStandScreen(vm = vm, onExit = { vm.actionBus.goHome() })
+        } else if (activeScreen != BkScreen.Home && activeScreen !is BkScreen.Apps) {
             BackHandler { vm.actionBus.goHome() }
             Scaffold(
                 containerColor = BkColors.Void,
@@ -127,7 +134,7 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v1.0.1", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v1.1.0", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )
@@ -178,11 +185,13 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
                         is BkScreen.Memory -> MemoryCenter(vm, screen.query)
                         BkScreen.Tasks -> TasksCenter(vm)
                         BkScreen.System -> SystemControlCenter(connStatus, devState, vm)
-                        BkScreen.Home, is BkScreen.Apps -> Unit
+                        BkScreen.Home, BkScreen.NightStand, is BkScreen.Apps -> Unit
                     }
                 }
             }
         }
+    }
+    }
     }
 }
 

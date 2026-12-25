@@ -15,6 +15,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.TRANSMIT_IR" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.consumerir" android:required="false" />
 
     <queries>
         <intent>
@@ -61,6 +66,10 @@
 
         <receiver
             android:name=".service.BkReminderReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.BkRoutineReceiver"
             android:exported="false" />
     </application>
 </manifest>

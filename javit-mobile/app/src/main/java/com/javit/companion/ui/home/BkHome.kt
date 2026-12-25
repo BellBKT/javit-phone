@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,11 +52,13 @@ import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.ui.avatar3d.AvatarAnimState
 import com.javit.companion.ui.avatar3d.BkCloseUpVisorFace
 import com.javit.companion.ui.avatar3d.FilamentAvatarView
+import com.javit.companion.ui.nav.BkScreen
 import com.javit.companion.ui.theme.BkColors
 import com.javit.companion.ui.theme.BkCyberBackground
 import com.javit.companion.ui.theme.BkHoloRing
 import com.javit.companion.ui.theme.BkHudCard
 import com.javit.companion.ui.theme.BkTelemetryGauge
+import com.javit.companion.ui.theme.LocalBkPalette
 import com.javit.companion.viewmodel.JavitViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -80,6 +83,7 @@ fun BkHome(
     onSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val pal = LocalBkPalette.current
     val settings by vm.settings.collectAsState()
     val messages by vm.messages.collectAsState()
     val busy by vm.busy.collectAsState()
@@ -90,6 +94,10 @@ fun BkHome(
     val liveLatencyMs by vm.liveLatencyMs.collectAsState()
     val liveSpeaking by vm.liveSpeaking.collectAsState()
     val liveCapturing by vm.wakeCapturing.collectAsState()
+    val standbyArmed by vm.standbyGateArmed.collectAsState()
+    val visionActive by vm.cameraVisionActive.collectAsState()
+    val sentryActive by vm.cameraSentryActive.collectAsState()
+    val cameraPreview by vm.cameraPreviewJpeg.collectAsState()
     val micRms by vm.wakeLiveRms.collectAsState()
     val speakerRms by vm.liveSpeakerRms.collectAsState()
     val transcriptIn by vm.liveTranscriptIn.collectAsState()
@@ -150,6 +158,20 @@ fun BkHome(
         }
     }
 
+    var pendingCameraAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val camPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) pendingCameraAction?.invoke()
+        pendingCameraAction = null
+    }
+    fun requireCamera(action: () -> Unit) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) action() else {
+            pendingCameraAction = action
+            camPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     val locPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         if (granted.values.any { it }) {
             vm.refreshHomeWeather(forceGps = true)
@@ -178,16 +200,18 @@ fun BkHome(
     }
 
     val accent = when {
-        liveSpeaking -> BkColors.Sky
+        liveSpeaking -> pal.secondary
         busy || isLiveConnecting -> BkColors.Amber
         isLiveReady -> BkColors.Emerald
-        else -> BkColors.Cyan
+        standbyArmed -> pal.primary
+        else -> pal.primary
     }
     val stateLabel = when {
         liveSpeaking -> "SPEAKING 24KHZ"
         busy -> "ANALYZING TOOLS"
         isLiveConnecting -> "CONNECTING LIVE"
         isLiveReady -> "LIVE // ${liveModel.removePrefix("gemini-").uppercase()}"
+        standbyArmed -> "STANDBY GATE (ZERO QUOTA)"
         else -> "STANDBY"
     }
 
@@ -329,6 +353,44 @@ fun BkHome(
                 }
                 item {
                     HudPill(
+                        text = if (visionActive) "กล้อง AI: เปิดอยู่" else "กล้อง AI สด",
+                        icon = Icons.Default.Videocam,
+                        accent = if (visionActive) BkColors.Crimson else pal.primary,
+                        active = visionActive,
+                        onClick = { requireCamera { requireMic { vm.toggleCameraVision() } } }
+                    )
+                }
+                item {
+                    HudPill(
+                        text = "นาฬิกากลางคืน",
+                        icon = Icons.Default.NightlightRound,
+                        accent = pal.secondary,
+                        active = false,
+                        onClick = { vm.actionBus.openScreen(BkScreen.NightStand) }
+                    )
+                }
+                item {
+                    HudPill(
+                        text = if (standbyArmed) "ปลุกประหยัดโควตา: เปิด" else "ปลุกประหยัดโควตา",
+                        icon = Icons.Default.Hearing,
+                        accent = if (standbyArmed) BkColors.Emerald else BkColors.TextSecondary,
+                        active = standbyArmed,
+                        onClick = { requireMic { vm.setStandbyWakeEnabled(!settings.standbyWakeEnabled) } }
+                    )
+                }
+                if (sentryActive) {
+                    item {
+                        HudPill(
+                            text = "Sentry เฝ้าบ้าน",
+                            icon = Icons.Default.Security,
+                            accent = BkColors.Crimson,
+                            active = true,
+                            onClick = onSettings
+                        )
+                    }
+                }
+                item {
+                    HudPill(
                         text = if (settings.avatarFaceMode) "โหมด: หน้า BK ใกล้" else "โหมด: หุ่น 3D",
                         icon = Icons.Default.Visibility,
                         accent = BkColors.Amber,
@@ -401,6 +463,56 @@ fun BkHome(
                         active = visible && !settings.avatarFaceMode,
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+
+                // C1: Compact Stark Live Camera Vision PiP thumbnail when Vision is active
+                if (visionActive) {
+                    val previewBmp = remember(cameraPreview) {
+                        cameraPreview?.let { bytes ->
+                            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                        }
+                    }
+                    BkHudCard(
+                        active = true,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .width(106.dp)
+                            .height(126.dp)
+                    ) {
+                        Box(Modifier.fillMaxSize()) {
+                            if (previewBmp != null) {
+                                Image(
+                                    bitmap = previewBmp,
+                                    contentDescription = "Live Vision",
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("CAM...", color = pal.primary, fontSize = 10.sp)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(Color(0xAA000000))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("VISION", color = BkColors.Crimson, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                Icon(
+                                    Icons.Default.Cameraswitch,
+                                    contentDescription = "สลับกล้อง",
+                                    tint = Color.White,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { vm.toggleCameraFacing() }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Floating Holographic Data Card (Weather / Oil / Gold / News) popped up by WebTools!

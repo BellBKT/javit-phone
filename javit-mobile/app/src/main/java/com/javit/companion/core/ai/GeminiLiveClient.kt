@@ -66,6 +66,7 @@ class GeminiLiveClient(
         fun onToolCalls(calls: List<LiveToolCall>)
         fun onError(message: String)
         fun onDisconnected(reason: String)
+        fun onIdleStandby() {}
     }
 
     private val wsClient = OkHttpClient.Builder()
@@ -107,12 +108,21 @@ class GeminiLiveClient(
     private var resumeHandle: String = ""
     private var connectStartMs = 0L
     private var readyAtMs = 0L
-    private var audioStartMs = 0L
+    private var speechEndMs = 0L
     private var gotFirstAudioInTurn = false
     private var consecutiveFailures = 0
     @Volatile private var userWantsOpen = false
 
     fun isReady(): Boolean = _state.value == LiveConnectionState.READY
+    fun isConnectingOrReady(): Boolean = _state.value == LiveConnectionState.CONNECTING || _state.value == LiveConnectionState.READY
+
+    /** Called by LiveAudioPipeline / SatelliteHub when user stops speaking so latency gauge measures true reply time. */
+    fun markSpeechEnded() {
+        synchronized(lock) {
+            speechEndMs = System.currentTimeMillis()
+            gotFirstAudioInTurn = false
+        }
+    }
 
     fun connect(
         apiKey: String,
@@ -158,18 +168,25 @@ class GeminiLiveClient(
     fun sendAudio16k(pcm16: ShortArray, count: Int = pcm16.size): Boolean {
         val ws = synchronized(lock) {
             if (_state.value != LiveConnectionState.READY) return false
-            if (audioStartMs == 0L) {
-                audioStartMs = System.currentTimeMillis()
-                gotFirstAudioInTurn = false
-            }
             webSocket
         } ?: return false
         return ws.send(buildAudioChunkMessage(pcm16, count, 16_000))
     }
 
+    fun sendVideoFrameJpeg(jpegBytes: ByteArray): Boolean {
+        if (jpegBytes.isEmpty()) return false
+        val ws = synchronized(lock) {
+            if (_state.value != LiveConnectionState.READY) return false
+            webSocket
+        } ?: return false
+        return ws.send(buildVideoFrameMessage(jpegBytes))
+    }
+
     fun sendAudioStreamEnd(): Boolean {
         val ws = synchronized(lock) {
             if (_state.value != LiveConnectionState.READY) return false
+            speechEndMs = System.currentTimeMillis()
+            gotFirstAudioInTurn = false
             webSocket
         } ?: return false
         return ws.send("""{"realtimeInput":{"audioStreamEnd":true}}""")
@@ -178,7 +195,7 @@ class GeminiLiveClient(
     fun sendClientText(text: String, turnComplete: Boolean = true): Boolean {
         val ws = synchronized(lock) {
             if (_state.value != LiveConnectionState.READY) return false
-            audioStartMs = System.currentTimeMillis()
+            speechEndMs = System.currentTimeMillis()
             gotFirstAudioInTurn = false
             webSocket
         } ?: return false
@@ -291,16 +308,20 @@ class GeminiLiveClient(
                 is LiveServerEvent.Audio24k -> {
                     // Receiving real audio proves the session is truly healthy -> reset failure counter!
                     consecutiveFailures = 0
-                    if (!gotFirstAudioInTurn && audioStartMs > 0L) {
+                    if (!gotFirstAudioInTurn) {
                         gotFirstAudioInTurn = true
-                        val firstAudioMs = System.currentTimeMillis() - audioStartMs
-                        _lastLatencyMs.value = firstAudioMs
-                        log?.info("LIVE", "First audio 24kHz model=$modelId", firstAudioMs)
+                        if (speechEndMs > 0L) {
+                            val firstAudioMs = (System.currentTimeMillis() - speechEndMs).coerceIn(1L, 15_000L)
+                            _lastLatencyMs.value = firstAudioMs
+                            log?.info("LIVE", "First audio 24kHz model=$modelId", firstAudioMs)
+                        }
                     }
                     cb.onAudio24k(ev.pcm16)
                 }
                 is LiveServerEvent.InputTranscript -> {
                     consecutiveFailures = 0
+                    speechEndMs = System.currentTimeMillis()
+                    gotFirstAudioInTurn = false
                     cb.onInputTranscript(ev.text)
                 }
                 is LiveServerEvent.OutputTranscript -> {
@@ -308,12 +329,12 @@ class GeminiLiveClient(
                     cb.onOutputTranscript(ev.text)
                 }
                 is LiveServerEvent.Interrupted -> {
-                    audioStartMs = 0L
+                    speechEndMs = 0L
                     gotFirstAudioInTurn = false
                     cb.onInterrupted()
                 }
                 is LiveServerEvent.TurnComplete -> {
-                    audioStartMs = 0L
+                    speechEndMs = 0L
                     gotFirstAudioInTurn = false
                     cb.onTurnComplete()
                 }
@@ -365,6 +386,15 @@ class GeminiLiveClient(
                 userWantsOpen = false
                 _state.value = LiveConnectionState.ERROR
                 listener?.onError("เกินโควตา Gemini Live ชั่วคราว กรุณารอสักครู่แล้วค่อยแตะไมค์ใหม่")
+                return
+            }
+            // A2: Server closed due to client inactivity -> sleep cleanly in Standby (save quota & battery!)
+            if (action == DisconnectAction.STANDBY_IDLE) {
+                userWantsOpen = false
+                resumeHandle = ""
+                _state.value = LiveConnectionState.DISCONNECTED
+                log?.info("LIVE", "Entered Standby after inactivity (quota saved)")
+                listener?.onIdleStandby()
                 return
             }
 
@@ -441,6 +471,7 @@ class GeminiLiveClient(
     enum class DisconnectAction {
         STOP_AUTH,
         STOP_QUOTA,
+        STANDBY_IDLE,
         CLEAR_RESUME,
         RETRY_OR_FALLBACK
     }
@@ -473,6 +504,9 @@ class GeminiLiveClient(
             }
             if (code == 1011 || code == 429 || low.contains("quota") || low.contains("billing") || low.contains("rate limit")) {
                 return DisconnectAction.STOP_QUOTA
+            }
+            if (low.contains("inactivity") || low.contains("idle")) {
+                return DisconnectAction.STANDBY_IDLE
             }
             if (code == 1008 && (low.contains("session") || low.contains("expired") || low.contains("not found"))) {
                 return DisconnectAction.CLEAR_RESUME
@@ -617,6 +651,12 @@ class GeminiLiveClient(
             }
             val b64 = Base64.getEncoder().encodeToString(bytes)
             return """{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=$sampleRate","data":"$b64"}}}"""
+        }
+
+        /** Live Camera Vision JPEG frame -> Gemini 4 Live (`realtimeInput.video`). */
+        fun buildVideoFrameMessage(jpegBytes: ByteArray): String {
+            val b64 = Base64.getEncoder().encodeToString(jpegBytes)
+            return """{"realtimeInput":{"video":{"mimeType":"image/jpeg","data":"$b64"}}}"""
         }
 
         /** Uses `realtimeInput.text` (compatible with both gemini-4-live and gemini-3.1-flash-live-preview). */

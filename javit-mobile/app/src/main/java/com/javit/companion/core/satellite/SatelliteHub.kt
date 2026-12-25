@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -24,15 +25,17 @@ data class SatellitePeer(
 }
 
 /**
- * Multi-Satellite UDP Host on Xiaomi 11T Pro (UDP 47810 in / UDP 47811 out).
- * Supports multiple simultaneous ESP32 satellites (e.g. ESP32-S3 Super Mini + ES3C28P):
- * - Streams 16 kHz mic PCM directly into BK's Gemini 4 Live session
- * - Streams 24 kHz Gemini voice PCM straight back to the active satellite speaker!
+ * Process-wide Multi-Satellite UDP Host on Xiaomi 11T Pro (UDP 47810 in / UDP 47811 out).
+ * Fixes A1, A3, A4:
+ * - Process singleton + `reuseAddress = true` prevents EADDRINUSE across Activity/ViewModel recreations.
+ * - Debounces duplicate UDP `CTRL_START` bursts within 350ms so Gemini Live never double-connects.
+ * - Automatically sends `CTRL_SPEAK_START` before the first 24kHz audio chunk of each turn so S3 Super Mini
+ *   OLED/LED & echo-gate stay 100% synced, followed by `CTRL_SPEAK_END` at turn end.
  */
 class SatelliteHub(
-    private val log: BkEventLog? = null,
-    private val onSatelliteCtrl: (ip: String, ctrlCode: Byte) -> Unit = { _, _ -> },
-    private val onSatelliteMic16k: (ip: String, pcm16: ShortArray) -> Unit = { _, _ -> }
+    @Volatile private var log: BkEventLog? = null,
+    @Volatile private var onSatelliteCtrl: (ip: String, ctrlCode: Byte) -> Unit = { _, _ -> },
+    @Volatile private var onSatelliteMic16k: (ip: String, pcm16: ShortArray) -> Unit = { _, _ -> }
 ) {
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
@@ -47,6 +50,8 @@ class SatelliteHub(
     @Volatile private var secretKey: String = ""
     @Volatile private var activeTalkerIp: String? = null
     @Volatile private var mirrorPhoneSpeaker: Boolean = true
+    @Volatile private var speakStartSentForTurn: Boolean = false
+    @Volatile private var lastStartCtrlMs: Long = 0L
     private var socket: DatagramSocket? = null
     private var rxThread: Thread? = null
 
@@ -58,6 +63,16 @@ class SatelliteHub(
         var micRxPkts: Long = 0L,
         var spkTxPkts: Long = 0L
     )
+
+    fun attachCallbacks(
+        eventLog: BkEventLog?,
+        onCtrl: (ip: String, ctrlCode: Byte) -> Unit,
+        onMic16k: (ip: String, pcm16: ShortArray) -> Unit
+    ) {
+        log = eventLog
+        onSatelliteCtrl = onCtrl
+        onSatelliteMic16k = onMic16k
+    }
 
     fun configure(key: String, mirrorOnPhone: Boolean) {
         secretKey = key.trim()
@@ -75,9 +90,11 @@ class SatelliteHub(
     fun start(): Boolean {
         if (runningFlag.getAndSet(true)) return true
         return try {
-            val ds = DatagramSocket(SatelliteProtocol.MAIN_PORT).apply {
-                soTimeout = 500
+            val ds = DatagramSocket(null).apply {
+                reuseAddress = true
                 broadcast = true
+                soTimeout = 500
+                bind(InetSocketAddress(SatelliteProtocol.MAIN_PORT))
             }
             socket = ds
             _running.value = true
@@ -103,18 +120,26 @@ class SatelliteHub(
         rxThread?.interrupt()
         rxThread = null
         activeTalkerIp = null
+        speakStartSentForTurn = false
     }
 
     fun sendCtrlToActive(ctrlCode: Byte) {
+        if (ctrlCode == SatelliteProtocol.CTRL_SPEAK_END) {
+            speakStartSentForTurn = false
+        }
         val ip = activePeerIp() ?: return
         val peer = peerMap[ip] ?: return
         sendRaw(peer.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(ctrlCode))
     }
 
-    /** Streams Gemini 4 Live 24kHz PCM straight back to the active ESP32 satellite (960B = 20ms frames). */
+    /** Sends CTRL_SPEAK_START once per turn, then streams 24kHz Gemini voice to active satellite. */
     fun sendSpeaker24kToActive(pcm24k: ShortArray) {
         val ip = activePeerIp() ?: return
         val peer = peerMap[ip] ?: return
+        if (!speakStartSentForTurn) {
+            speakStartSentForTurn = true
+            sendRaw(peer.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(SatelliteProtocol.CTRL_SPEAK_START))
+        }
         var pos = 0
         var burst = 0
         while (pos < pcm24k.size) {
@@ -179,7 +204,15 @@ class SatelliteHub(
                     SatelliteProtocol.MSG_CTRL -> {
                         if (parsed.payload.isNotEmpty()) {
                             val code = parsed.payload[0]
-                            if (code == SatelliteProtocol.CTRL_START) activeTalkerIp = ip
+                            if (code == SatelliteProtocol.CTRL_START) {
+                                // A1: Debounce ESP32's redundant UDP CTRL_START burst (sent twice ~40ms apart)
+                                if (now - lastStartCtrlMs < 350L && activeTalkerIp == ip) {
+                                    continue
+                                }
+                                lastStartCtrlMs = now
+                                activeTalkerIp = ip
+                                speakStartSentForTurn = false
+                            }
                             onSatelliteCtrl(ip, code)
                             publishPeers()
                         }
@@ -225,5 +258,10 @@ class SatelliteHub(
                     active = it.ip == active
                 )
             }
+    }
+
+    companion object {
+        /** Single process-wide hub so Activity/ViewModel recreations never collide on UDP :47810. */
+        val shared: SatelliteHub by lazy { SatelliteHub() }
     }
 }
