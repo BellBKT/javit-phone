@@ -33,6 +33,8 @@ class PhoneVoice(private val context: Context) {
     val speaking = _speaking.asStateFlow()
     private val _partialText = MutableStateFlow("")
     val partialText = _partialText.asStateFlow()
+    private val _rmsLevel = MutableStateFlow(0f)
+    val rmsLevel = _rmsLevel.asStateFlow()
 
     private val tts = TextToSpeech(context) { status -> ttsReady = status == TextToSpeech.SUCCESS }.apply {
         setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -98,7 +100,10 @@ class PhoneVoice(private val context: Context) {
 
                     override fun onReadyForSpeech(params: Bundle?) {}
                     override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        // Normalize typical Android mic RMS (-2..10 dB) into 0..1 for HUD visualizer
+                        _rmsLevel.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
                     override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -156,6 +161,7 @@ class PhoneVoice(private val context: Context) {
         recognizer = null
         _listening.value = false
         _partialText.value = ""
+        _rmsLevel.value = 0f
         lastPartial = ""
     }
 

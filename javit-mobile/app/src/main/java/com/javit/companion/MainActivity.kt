@@ -47,6 +47,8 @@ import com.javit.companion.data.model.ChatMessage
 import com.javit.companion.data.model.ConnectionStatus
 import com.javit.companion.data.model.DeviceState
 import com.javit.companion.launcher.AppDrawer
+import com.javit.companion.launcher.isDefaultHomeLauncher
+import com.javit.companion.launcher.openHomeLauncherSettings
 import com.javit.companion.ui.centers.MemoryCenter
 import com.javit.companion.ui.centers.SmartHomeCenter
 import com.javit.companion.ui.centers.TasksCenter
@@ -92,6 +94,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
     val activeScreen by vm.actionBus.screen.collectAsState()
+    val favoritePkgs by vm.favoritePackages.collectAsState()
     val connStatus by vm.connectionStatus.collectAsState()
     val devState by vm.deviceState.collectAsState()
 
@@ -102,7 +105,9 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
     if (activeScreen is BkScreen.Apps) {
         AppDrawer(
             onClose = { vm.actionBus.goHome() },
-            initialQuery = (activeScreen as BkScreen.Apps).query.orEmpty()
+            initialQuery = (activeScreen as BkScreen.Apps).query.orEmpty(),
+            favoritePackages = favoritePkgs.toSet(),
+            onToggleFavorite = { vm.toggleFavoriteApp(it) }
         )
     }
 
@@ -331,10 +336,36 @@ private fun SystemScreen(status: ConnectionStatus, state: DeviceState, vm: Javit
         if (uri != null) vm.importTuyaConfig(uri)
     }
 
+    val context = LocalContext.current
+    val isLauncher = remember { isDefaultHomeLauncher(context) }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // ---- 0. Default Home Launcher Setting ----
+        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("หน้าโฮมหลักของเครื่อง (Launcher)", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        if (isLauncher) "BK เป็นหน้าโฮมหลักอยู่ตอนนี้ (กดเปลี่ยนกลับได้ตลอด)"
+                        else "ยังไม่ได้ตั้ง BK เป็นหน้าโฮมหลัก — กดเพื่อตั้งให้ทำงานแทนหน้าโฮมเดิม",
+                        fontSize = 12.sp,
+                        color = Color.Gray
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = { openHomeLauncherSettings(context) }) {
+                    Text(if (isLauncher) "สลับกลับ" else "ตั้งเลย")
+                }
+            }
+        }
+
         // ---- 1. Tuya Smart Home (Android Keystore) ----
         Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

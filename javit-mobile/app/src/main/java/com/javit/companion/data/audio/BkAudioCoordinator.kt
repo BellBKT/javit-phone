@@ -13,6 +13,7 @@ class BkAudioCoordinator(
     val listening: StateFlow<Boolean> = voice.listening
     val speaking: StateFlow<Boolean> = voice.speaking
     val partialText: StateFlow<String> = voice.partialText
+    val rmsLevel: StateFlow<Float> = voice.rmsLevel
 
     @Volatile
     private var speakNextReply: Boolean = false

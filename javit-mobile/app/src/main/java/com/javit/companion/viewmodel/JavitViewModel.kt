@@ -13,7 +13,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.os.BatteryManager
 import com.javit.companion.core.action.BkActionBus
+import com.javit.companion.core.action.LocalCommandRouter
+import com.javit.companion.core.action.LocalIntent
 import com.javit.companion.core.agent.Agent
 import com.javit.companion.core.agent.Calc
 import com.javit.companion.core.agent.Turn
@@ -31,6 +34,9 @@ import com.javit.companion.data.model.ConnectionStatus
 import com.javit.companion.data.model.DiscoveredBoard
 import com.javit.companion.data.net.JavitDiscovery
 import com.javit.companion.data.net.JavitTcpClient
+import com.javit.companion.launcher.installedApps
+import com.javit.companion.launcher.matchApps
+import com.javit.companion.launcher.openApp
 import com.javit.companion.launcher.openAppTool
 import com.javit.companion.security.KeyVault
 import com.javit.companion.service.JavitBackgroundService
@@ -140,6 +146,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val phoneMode = _phoneMode.asStateFlow()
     private val _consolidateMemory = MutableStateFlow(initialSettings.consolidate)
     val consolidateMemory = _consolidateMemory.asStateFlow()
+    private val _favoritePackages = MutableStateFlow(initialSettings.favoritePackages)
+    val favoritePackages = _favoritePackages.asStateFlow()
     private val _hasApiKey = MutableStateFlow(vault.get("gemini") != null)
     val hasApiKey = _hasApiKey.asStateFlow()
     private val _busy = MutableStateFlow(false)
@@ -158,6 +166,15 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _consolidateMemory.value = on
         viewModelScope.launch(Dispatchers.IO) {
             settingsStore.update { it.copy(consolidate = on) }
+        }
+    }
+
+    fun toggleFavoriteApp(packageName: String) {
+        val current = _favoritePackages.value.toMutableList()
+        if (packageName in current) current.remove(packageName) else current.add(packageName)
+        _favoritePackages.value = current
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.update { it.copy(favoritePackages = current) }
         }
     }
 
@@ -284,6 +301,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()
             if (cached.isNotEmpty()) _messages.value = cached
+            // Preload Tuya devices in background so Home HUD chips & instant voice switch commands are ready immediately
+            if (smartHome.configured()) {
+                runCatching { smartHome.refreshBlocking() }
+            }
         }
         viewModelScope.launch {
             val prefs = getApplication<Application>().dataStore.data.first()
@@ -479,12 +500,101 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             audio.clearPendingSpeech()
             return
         }
-        if (_phoneMode.value && (_busy.value || !_hasApiKey.value)) {
+        if (!_phoneMode.value) {
+            appendMessage(ChatMessage(role = 'u', text = clean))
+            client.sendAsk(clean)
+            return
+        }
+        // Sub-5ms local fast-intent path (no Gemini round-trip for instant screen/switch/app/clock commands!)
+        if (!_busy.value && tryHandleLocalIntent(clean)) {
+            return
+        }
+        if (_busy.value || !_hasApiKey.value) {
             audio.clearPendingSpeech()
             return
         }
         appendMessage(ChatMessage(role = 'u', text = clean))
-        if (_phoneMode.value) askGemini(_messages.value) else client.sendAsk(clean)
+        askGemini(_messages.value)
+    }
+
+    private fun tryHandleLocalIntent(text: String): Boolean {
+        val intent = LocalCommandRouter.route(text, smartHome.state.value.devices) ?: return false
+        when (intent) {
+            is LocalIntent.OpenScreen -> {
+                appendMessage(ChatMessage(role = 'u', text = text))
+                actionBus.openScreen(intent.screen)
+                appendMessage(ChatMessage(role = 'a', text = intent.replyTh))
+                audio.speakIfRequested(intent.replyTh)
+                return true
+            }
+            is LocalIntent.TellTime -> {
+                appendMessage(ChatMessage(role = 'u', text = text))
+                val reply = "ตอนนี้เวลา ${SimpleDateFormat("HH:mm", Locale.US).format(Date())} น. ครับ"
+                appendMessage(ChatMessage(role = 'a', text = reply))
+                audio.speakIfRequested(reply)
+                return true
+            }
+            is LocalIntent.TellDate -> {
+                appendMessage(ChatMessage(role = 'u', text = text))
+                val reply = "วันนี้${SimpleDateFormat("EEEE ที่ d MMMM yyyy", Locale("th", "TH")).format(Date())} ครับ"
+                appendMessage(ChatMessage(role = 'a', text = reply))
+                audio.speakIfRequested(reply)
+                return true
+            }
+            is LocalIntent.TellBattery -> {
+                appendMessage(ChatMessage(role = 'u', text = text))
+                val bm = getApplication<Application>().getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                val pct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 0
+                val reply = "แบตเตอรี่เหลือ $pct เปอร์เซ็นต์ครับ"
+                appendMessage(ChatMessage(role = 'a', text = reply))
+                audio.speakIfRequested(reply)
+                return true
+            }
+            is LocalIntent.OpenAppQuery -> {
+                val app = getApplication<Application>()
+                val found = matchApps(installedApps(app), intent.appName) { it.label }
+                if (found.size == 1 && openApp(app, found[0])) {
+                    appendMessage(ChatMessage(role = 'u', text = text))
+                    val reply = "เปิด ${found[0].label} แล้วครับ"
+                    appendMessage(ChatMessage(role = 'a', text = reply))
+                    audio.speakIfRequested(reply)
+                    return true
+                }
+                return false
+            }
+            is LocalIntent.ToggleSwitch -> {
+                appendMessage(ChatMessage(role = 'u', text = text))
+                _busy.value = true
+                _notice.value = ""
+                viewModelScope.launch {
+                    val res = smartHome.setDevicePower(intent.deviceId, intent.on, intent.channel)
+                    val reply = if (res.isSuccess) intent.replyTh
+                    else res.exceptionOrNull()?.message ?: "สั่งอุปกรณ์ไม่สำเร็จครับ"
+                    appendMessage(ChatMessage(role = 'a', text = reply))
+                    audio.speakIfRequested(reply)
+                    _busy.value = false
+                }
+                return true
+            }
+            is LocalIntent.SwitchAll -> {
+                appendMessage(ChatMessage(role = 'u', text = text))
+                _busy.value = true
+                _notice.value = ""
+                viewModelScope.launch {
+                    val targets = smartHome.state.value.devices.filter { it.isSwitchable() && !it.isAc() }
+                    var okCount = 0
+                    for (d in targets) {
+                        val ch = if (d.channels > 1) 0 else 1
+                        if (smartHome.setDevicePower(d.id, intent.on, ch).isSuccess) okCount++
+                    }
+                    val reply = if (okCount > 0) intent.replyTh else "ยังไม่มีสวิตช์ที่สั่งได้ครับ"
+                    appendMessage(ChatMessage(role = 'a', text = reply))
+                    audio.speakIfRequested(reply)
+                    _busy.value = false
+                }
+                return true
+            }
+        }
     }
 
     fun wake() = client.sendCmd("wake")

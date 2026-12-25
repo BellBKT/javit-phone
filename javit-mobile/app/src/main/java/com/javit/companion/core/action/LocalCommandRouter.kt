@@ -1,0 +1,166 @@
+package com.javit.companion.core.action
+
+import com.javit.companion.smarthome.SmartDevice
+import com.javit.companion.smarthome.TuyaSign
+import com.javit.companion.ui.nav.BkScreen
+import com.javit.companion.ui.nav.BkScreenParser
+
+/**
+ * Sub-5ms on-device fast-intent router so obvious voice/text commands execute instantly
+ * without waiting for a Gemini cloud round-trip. Complex or ambiguous requests return null
+ * and fall through seamlessly to Gemini Agent.
+ */
+sealed interface LocalIntent {
+    data class OpenScreen(val screen: BkScreen, val replyTh: String) : LocalIntent
+    data class ToggleSwitch(
+        val deviceId: String,
+        val deviceName: String,
+        val on: Boolean,
+        val channel: Int,
+        val replyTh: String
+    ) : LocalIntent
+    data class SwitchAll(val on: Boolean, val replyTh: String) : LocalIntent
+    data class OpenAppQuery(val appName: String) : LocalIntent
+    data object TellTime : LocalIntent
+    data object TellDate : LocalIntent
+    data object TellBattery : LocalIntent
+}
+
+object LocalCommandRouter {
+    private val roomKeywords = listOf(
+        "ห้องนอน", "ห้องนั่งเล่น", "ห้องทำงาน", "ห้องครัว", "ห้องน้ำ",
+        "หน้าบ้าน", "หลังบ้าน", "โรงจอดรถ", "ระเบียง", "บันได"
+    )
+    private val channelRegex = Regex("(?:ช่อง(?:ที่)?|สวิตช์(?:ที่)?|สวิช(?:ที่)?|channel)\\s*([1-8])", RegexOption.IGNORE_CASE)
+
+    fun route(rawText: String, devices: List<SmartDevice> = emptyList()): LocalIntent? {
+        val text = rawText.trim()
+        if (text.isEmpty()) return null
+        val low = text.lowercase()
+
+        // Multi-step compound commands ("เปิดหน้าสวิตช์ไฟแล้วปิดไฟห้องนอน") should go to Gemini
+        if (low.contains("แล้ว") || low.contains("และ") || low.contains("กับ")) return null
+
+        // 1. Instant offline status queries (time / date / battery)
+        if (low.contains("กี่โมง") || low == "เวลา" || low.contains("เวลาเท่าไหร่") || low.contains("what time")) {
+            return LocalIntent.TellTime
+        }
+        if (low.contains("วันที่เท่าไหร่") || low.contains("วันนี้วันอะไร") || low.contains("what date")) {
+            return LocalIntent.TellDate
+        }
+        if (low.contains("แบต") && (low.contains("กี่") || low.contains("เหลือ") || low.contains("เท่าไหร่"))) {
+            return LocalIntent.TellBattery
+        }
+
+        // 2. Instant go home
+        if (low == "กลับหน้าแรก" || low == "หน้าแรก" || low == "หน้าหลัก" || low == "กลับหน้าหลัก" || low == "go home") {
+            return LocalIntent.OpenScreen(BkScreen.Home, "กลับหน้าแรกแล้วครับ")
+        }
+
+        // 3. Instant open built-in BK screen (e.g. "เปิดหน้าสวิตช์ไฟ Tuya", "ดูไฟห้องนอน", "เปิดหน้าความจำ")
+        val wantsScreen = low.startsWith("เปิดหน้า") || low.startsWith("ไปหน้า") || low.startsWith("ดูหน้า") ||
+            low.startsWith("หน้า") || low.startsWith("แสดงหน้า") || low.startsWith("โชว์หน้า") ||
+            low.contains("หน้าสวิตช์") || low.contains("หน้าสวิช") || low.contains("หน้าไฟ") ||
+            low == "สวิตช์ไฟ" || low == "สวิตช์ไฟ tuya" || low == "ไฟบ้าน" ||
+            low == "แอปทั้งหมด" || low == "เปิดแอปทั้งหมด" || low == "ตั้งค่า" || low == "เปิดตั้งค่า"
+        if (wantsScreen) {
+            val room = roomKeywords.firstOrNull { text.contains(it) }
+            val screen = BkScreenParser.parse(text, room)
+            if (screen != null) {
+                val reply = when (screen) {
+                    is BkScreen.SmartHome -> if (room != null) "เปิดหน้าสวิตช์ไฟ$room แล้วครับ" else "เปิดหน้าสวิตช์ไฟ Tuya แล้วครับ"
+                    is BkScreen.Memory -> "เปิดหน้าความจำแล้วครับ"
+                    BkScreen.Tasks -> "เปิดหน้างานและการเตือนแล้วครับ"
+                    is BkScreen.Apps -> "เปิดหน้ารวมแอปแล้วครับ"
+                    BkScreen.Chat -> "เปิดหน้าแชทแล้วครับ"
+                    BkScreen.System -> "เปิดหน้าตั้งค่าระบบแล้วครับ"
+                    BkScreen.Home -> "กลับหน้าแรกแล้วครับ"
+                }
+                return LocalIntent.OpenScreen(screen, reply)
+            }
+        }
+
+        // 4. Instant direct Tuya switch / channel control (when devices are already loaded)
+        if (devices.isNotEmpty()) {
+            val isOnCmd = low.startsWith("เปิด") || low.startsWith("turn on")
+            val isOffCmd = low.startsWith("ปิด") || low.startsWith("turn off")
+            if (isOnCmd || isOffCmd) {
+                val targetOn = isOnCmd
+                val verbTh = if (targetOn) "เปิด" else "ปิด"
+
+                // All lights / all switches
+                if ((low.contains("ไฟ") || low.contains("สวิตช์") || low.contains("สวิช") || low.contains("ทุกช่อง")) &&
+                    (low.contains("ทั้งหมด") || low.contains("ทุกดวง") || low.contains("ทุกช่อง"))
+                ) {
+                    return LocalIntent.SwitchAll(targetOn, "${verbTh}ไฟทั้งหมดแล้วครับ")
+                }
+
+                // Channel-specific command: e.g. "เปิดช่อง 1", "ปิดช่องที่ 2"
+                val chMatch = channelRegex.find(text)
+                if (chMatch != null) {
+                    val ch = chMatch.groupValues[1].toIntOrNull() ?: 1
+                    val multiDevs = devices.filter { it.channels >= ch }
+                    val targetDev = when {
+                        multiDevs.size == 1 -> multiDevs[0]
+                        multiDevs.size > 1 -> multiDevs.firstOrNull {
+                            text.contains(it.name, ignoreCase = true) || text.contains(it.room, ignoreCase = true)
+                        }
+                        else -> null
+                    }
+                    if (targetDev != null) {
+                        return LocalIntent.ToggleSwitch(
+                            deviceId = targetDev.id,
+                            deviceName = targetDev.name,
+                            on = targetOn,
+                            channel = ch,
+                            replyTh = "${verbTh}${targetDev.name} ช่อง $ch แล้วครับ"
+                        )
+                    }
+                }
+
+                // Named switch match (avoid grabbing AC/dimmer complex instructions with temp/color)
+                val stripped = text.removePrefix("เปิด").removePrefix("ปิด")
+                    .removePrefix("turn on").removePrefix("turn off").trim()
+                val key = TuyaSign.normWord(stripped)
+                if (key.length >= 2) {
+                    val matched = devices.filter { dev ->
+                        dev.isSwitchable() && !dev.isAc() && (
+                            TuyaSign.normWord(dev.name) == key ||
+                                (TuyaSign.normWord(dev.name).isNotEmpty() &&
+                                    (TuyaSign.normWord(dev.name).contains(key) || key.contains(TuyaSign.normWord(dev.name))))
+                            )
+                    }
+                    if (matched.size == 1) {
+                        val d = matched[0]
+                        return LocalIntent.ToggleSwitch(
+                            deviceId = d.id,
+                            deviceName = d.name,
+                            on = targetOn,
+                            channel = 1,
+                            replyTh = "${verbTh}${d.name} แล้วครับ"
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Instant direct app launch: "เปิดแอป LINE", "เปิด YouTube"
+        val appPrefix = listOf("เปิดแอป ", "เปิดแอป", "เปิดแอพ ", "เปิดแอพ", "open app ", "open ")
+            .firstOrNull { low.startsWith(it) }
+        if (appPrefix != null) {
+            val candidate = text.substring(appPrefix.length).trim()
+            if (candidate.length in 2..30 &&
+                !candidate.startsWith("หน้า") &&
+                !candidate.contains("ไฟ") &&
+                !candidate.contains("สวิตช์") &&
+                !candidate.contains("สวิช") &&
+                !candidate.contains("แอร์") &&
+                !candidate.contains("ช่อง")
+            ) {
+                return LocalIntent.OpenAppQuery(candidate)
+            }
+        }
+
+        return null
+    }
+}
