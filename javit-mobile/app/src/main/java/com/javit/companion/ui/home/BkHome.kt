@@ -42,14 +42,21 @@ private fun start(context: Context, intent: Intent) {
 }
 
 @Composable
-fun BkHome(vm: JavitViewModel, visible: Boolean, onApps: () -> Unit, onChat: () -> Unit, onSettings: () -> Unit) {
+fun BkHome(
+    vm: JavitViewModel,
+    visible: Boolean,
+    onSmartHome: () -> Unit,
+    onApps: () -> Unit,
+    onChat: () -> Unit,
+    onSettings: () -> Unit
+) {
     val context = LocalContext.current
     val messages by vm.messages.collectAsState()
     val busy by vm.busy.collectAsState()
     val notice by vm.notice.collectAsState()
     val hasKey by vm.hasApiKey.collectAsState()
-    val listening by vm.voice.listening.collectAsState()
-    val speaking by vm.voice.speaking.collectAsState()
+    val listening by vm.audio.listening.collectAsState()
+    val speaking by vm.audio.speaking.collectAsState()
     val reloadKey by vm.modelReloadKey.collectAsState()
     val device by vm.deviceState.collectAsState()
     val boardTalking by vm.mobileTalking.collectAsState()
@@ -96,7 +103,7 @@ fun BkHome(vm: JavitViewModel, visible: Boolean, onApps: () -> Unit, onChat: () 
                 listening -> "กำลังฟัง..."
                 busy -> "กำลังคิด..."
                 notice.isNotEmpty() -> notice
-                else -> messages.lastOrNull()?.text ?: "แตะไมค์แล้วพูดได้เลย"
+                else -> messages.lastOrNull()?.text ?: "แตะไมค์แล้วพูดได้เลย เช่น 'เปิดหน้าสวิตช์ไฟ Tuya'"
             }
             Text(
                 line, color = Color.White, fontSize = 15.sp, textAlign = TextAlign.Center,
@@ -111,6 +118,7 @@ fun BkHome(vm: JavitViewModel, visible: Boolean, onApps: () -> Unit, onChat: () 
             Shortcut(Icons.Default.PhotoCamera, "กล้อง") {
                 start(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
             }
+            Shortcut(Icons.Default.Lightbulb, "สวิตช์ไฟ Tuya", onSmartHome)
             Shortcut(Icons.Default.Apps, "แอปทั้งหมด", onApps)
         }
         Row(
