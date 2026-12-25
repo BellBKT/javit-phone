@@ -250,7 +250,8 @@ class V1CoreSystemsTest {
         assertTrue(requestedUrl.contains("latitude=13.3611"))
         assertTrue(requestedUrl.contains("longitude=100.9847"))
         assertEquals(1, cards.size)
-        assertTrue(cards.first().tag.contains("WEATHER"))
-        assertTrue(cards.first().title.contains("เมืองชลบุรี"))
+        assertEquals("WEATHER", cards.first().kind)
+        assertTrue(cards.first().tag.contains("เมืองชลบุรี"))
+        assertTrue(cards.first().title.contains("31.4°C"))
     }
 }
