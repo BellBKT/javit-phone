@@ -64,7 +64,8 @@ object LocalCommandRouter {
             low.startsWith("หน้า") || low.startsWith("แสดงหน้า") || low.startsWith("โชว์หน้า") ||
             low.contains("หน้าสวิตช์") || low.contains("หน้าสวิช") || low.contains("หน้าไฟ") ||
             low == "สวิตช์ไฟ" || low == "สวิตช์ไฟ tuya" || low == "ไฟบ้าน" ||
-            low == "แอปทั้งหมด" || low == "เปิดแอปทั้งหมด" || low == "ตั้งค่า" || low == "เปิดตั้งค่า"
+            low == "แอปทั้งหมด" || low == "เปิดแอปทั้งหมด" || low == "ตั้งค่า" || low == "เปิดตั้งค่า" ||
+            low.contains("โหมดกลางคืน") || low.contains("นาฬิกากลางคืน") || low.contains("นาฬิกาตั้งโต๊ะ")
         if (wantsScreen) {
             val room = roomKeywords.firstOrNull { text.contains(it) }
             val screen = BkScreenParser.parse(text, room)
@@ -76,6 +77,7 @@ object LocalCommandRouter {
                     is BkScreen.Apps -> "เปิดหน้ารวมแอปแล้วครับ"
                     BkScreen.Chat -> "เปิดหน้าแชทแล้วครับ"
                     BkScreen.System -> "เปิดหน้าตั้งค่าระบบแล้วครับ"
+                    BkScreen.NightStand -> "เข้าโหมดนาฬิกากลางคืนแล้วครับ"
                     BkScreen.Home -> "กลับหน้าแรกแล้วครับ"
                 }
                 return LocalIntent.OpenScreen(screen, reply)
