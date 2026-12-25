@@ -87,23 +87,25 @@ class BkEventLog(
         }
     }
 
-    private fun loadRecent() = synchronized(lock) {
-        if (!file.exists()) return
-        runCatching {
-            val lines = file.readLines(Charsets.UTF_8).takeLast(maxMemoryEntries)
-            val parsed = lines.mapNotNull { line ->
-                runCatching {
-                    val o = JSONObject(line)
-                    BkLogEntry(
-                        tsMs = o.optLong("t", 0L),
-                        level = o.optString("l", "INFO"),
-                        tag = o.optString("g", "SYSTEM"),
-                        message = o.optString("m", ""),
-                        durationMs = o.optLong("ms", -1L)
-                    )
-                }.getOrNull()
+    private fun loadRecent() {
+        synchronized(lock) {
+            if (!file.exists()) return
+            runCatching {
+                val lines = file.readLines(Charsets.UTF_8).takeLast(maxMemoryEntries)
+                val parsed = lines.mapNotNull { line ->
+                    runCatching {
+                        val o = JSONObject(line)
+                        BkLogEntry(
+                            tsMs = o.optLong("t", 0L),
+                            level = o.optString("l", "INFO"),
+                            tag = o.optString("g", "SYSTEM"),
+                            message = o.optString("m", ""),
+                            durationMs = o.optLong("ms", -1L)
+                        )
+                    }.getOrNull()
+                }
+                _entries.value = parsed
             }
-            _entries.value = parsed
         }
     }
 
