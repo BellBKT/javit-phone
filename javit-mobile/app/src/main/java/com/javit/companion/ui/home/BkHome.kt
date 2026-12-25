@@ -49,10 +49,8 @@ import com.javit.companion.launcher.openApp
 import com.javit.companion.launcher.openHomeLauncherSettings
 import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.ui.avatar3d.AvatarAnimState
-import com.javit.companion.ui.avatar3d.BkArHeadFaceOverlay
 import com.javit.companion.ui.avatar3d.BkCloseUpVisorFace
 import com.javit.companion.ui.avatar3d.FilamentAvatarView
-import com.javit.companion.ui.avatar3d.HeadScreenAnchor
 import com.javit.companion.ui.theme.BkColors
 import com.javit.companion.ui.theme.BkCyberBackground
 import com.javit.companion.ui.theme.BkHoloRing
@@ -112,8 +110,6 @@ fun BkHome(
     val voiceRms = maxOf(micRms, speakerRms)
     val onlineSats = remember(satPeers) { satPeers.count { it.isOnline() } }
 
-    var headAnchor by remember { mutableStateOf(HeadScreenAnchor()) }
-
     val now by produceState(Date()) {
         while (true) {
             value = Date()
@@ -154,8 +150,24 @@ fun BkHome(
         }
     }
 
-    val locPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        vm.refreshHomeWeather()
+    val locPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) {
+            vm.refreshHomeWeather(forceGps = true)
+        }
+    }
+
+    // Ask Android GPS permission once automatically on launch so weather reflects user's real location (not Bangkok!)
+    LaunchedEffect(Unit) {
+        if (!vm.locationProvider.hasPermission()) {
+            locPermission.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        } else {
+            vm.refreshHomeWeather(forceGps = true)
+        }
     }
 
     val anim = when {
@@ -257,7 +269,7 @@ fun BkHome(
                                             )
                                         )
                                     } else {
-                                        vm.refreshHomeWeather()
+                                        vm.refreshHomeWeather(forceGps = true)
                                     }
                                 }
                             )
@@ -317,7 +329,7 @@ fun BkHome(
                 }
                 item {
                     HudPill(
-                        text = if (settings.avatarFaceMode) "โหมด: หน้า BK ใกล้" else "โหมด: หุ่น 3D + ตา AR",
+                        text = if (settings.avatarFaceMode) "โหมด: หน้า BK ใกล้" else "โหมด: หุ่น 3D",
                         icon = Icons.Default.Visibility,
                         accent = BkColors.Amber,
                         active = settings.avatarFaceMode,
@@ -387,14 +399,6 @@ fun BkHome(
                         targetState = anim,
                         modelReloadKey = reloadKey,
                         active = visible && !settings.avatarFaceMode,
-                        onHeadAnchor = { headAnchor = it },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    BkArHeadFaceOverlay(
-                        anchor = headAnchor,
-                        animState = anim,
-                        accent = accent,
-                        voiceRms = voiceRms,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

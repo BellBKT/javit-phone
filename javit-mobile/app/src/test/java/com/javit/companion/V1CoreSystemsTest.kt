@@ -1,6 +1,7 @@
 package com.javit.companion
 
 import com.javit.companion.core.agent.Calc
+import com.javit.companion.core.agent.Tool
 import com.javit.companion.core.ai.GeminiLiveClient
 import com.javit.companion.core.ai.LiveServerEvent
 import com.javit.companion.core.ai.LiveToolCall
@@ -41,13 +42,19 @@ class V1CoreSystemsTest {
             GeminiLiveClient.buildCandidateOrder("gemini-3.5-flash-lite")
         )
 
-        // 2. Setup message includes model, AUDIO modality, prebuilt voice, tools, and VAD tuning
+        // 2. Setup message matches ESP32: uppercase Schema types, 0-arg tools omit `parameters`, slidingWindow present
+        val zeroArgTool = Tool(
+            "get_oil_price",
+            "Get Thailand retail fuel prices",
+            JSONObject("""{"type":"object","properties":{}}""")
+        ) { JSONObject() }
         val setupRaw = GeminiLiveClient.buildSetupMessage(
             modelId = "gemini-4-live",
             voiceName = "Aoede",
             systemPrompt = "คุณคือ BK",
-            tools = listOf(Calc.tool),
+            tools = listOf(Calc.tool, zeroArgTool),
             includeVadTuning = true,
+            includeCompression = true,
             resumeHandle = "h_123"
         )
         val setup = JSONObject(setupRaw).getJSONObject("setup")
@@ -61,11 +68,35 @@ class V1CoreSystemsTest {
                 .getString("voiceName")
         )
         assertTrue(setup.has("realtimeInputConfig"))
+        val cwc = setup.getJSONObject("contextWindowCompression")
+        assertEquals(15500, cwc.getInt("triggerTokens"))
+        assertEquals(12500, cwc.getJSONObject("slidingWindow").getInt("targetTokens"))
         assertEquals("h_123", setup.getJSONObject("sessionResumption").getString("handle"))
+
+        val decls = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
+        val calcDecl = decls.getJSONObject(0)
+        assertEquals("calculate", calcDecl.getString("name"))
+        assertEquals("OBJECT", calcDecl.getJSONObject("parameters").getString("type"))
+        assertEquals("STRING", calcDecl.getJSONObject("parameters").getJSONObject("properties").getJSONObject("expression").getString("type"))
+        val oilDecl = decls.getJSONObject(1)
+        assertEquals("get_oil_price", oilDecl.getString("name"))
+        assertTrue("0-arg tool must omit empty parameters", !oilDecl.has("parameters"))
+
+        // Quota/Auth/Expired-session circuit breaker classification
         assertEquals(
-            "calculate",
-            setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations").getJSONObject(0).getString("name")
+            GeminiLiveClient.DisconnectAction.STOP_QUOTA,
+            GeminiLiveClient.classifyDisconnect(1011, "You exceeded your current quota", false, 0)
         )
+        assertEquals(
+            GeminiLiveClient.DisconnectAction.STOP_AUTH,
+            GeminiLiveClient.classifyDisconnect(403, "API key not valid", false, 0)
+        )
+        assertEquals(
+            GeminiLiveClient.DisconnectAction.CLEAR_RESUME,
+            GeminiLiveClient.classifyDisconnect(1008, "BidiGenerateContent session not found or expired", false, 0)
+        )
+        val txtMsg = JSONObject(GeminiLiveClient.buildClientTextMessage("สวัสดี"))
+        assertEquals("สวัสดี", txtMsg.getJSONObject("realtimeInput").getString("text"))
 
         // 3. 16kHz PCM chunk encoding round-trip
         val samples = shortArrayOf(0, 1024, -2048, 32767)

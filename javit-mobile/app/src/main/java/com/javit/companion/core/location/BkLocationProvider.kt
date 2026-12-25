@@ -10,6 +10,9 @@ import android.location.LocationManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class GpsFix(
     val lat: Double,
@@ -19,8 +22,8 @@ data class GpsFix(
 )
 
 /**
- * Uses the Xiaomi 11T Pro's real GPS / Network Location + Android Geocoder
- * so live weather & Home HUD automatically reflect where the user actually is.
+ * Uses the Xiaomi 11T Pro's real GPS / Fused / Network Location + Thai Geocoder
+ * so live weather & Home HUD automatically show the user's real tambon/amphoe/province.
  */
 class BkLocationProvider(private val context: Context) {
     @Volatile private var cached: GpsFix? = null
@@ -33,12 +36,18 @@ class BkLocationProvider(private val context: Context) {
         return fine || coarse
     }
 
-    /** Blocking; call off the main thread. Returns cached fix if fresh (< 10 min). */
+    fun clearCache() {
+        cached = null
+    }
+
+    /** Blocking; call off the main thread. Returns cached fix if fresh (< 10 min) unless forceRefresh=true. */
     @SuppressLint("MissingPermission")
-    fun resolveCurrentFix(): GpsFix? {
+    fun resolveCurrentFix(forceRefresh: Boolean = false): GpsFix? {
         if (!hasPermission()) return null
         val now = System.currentTimeMillis()
-        cached?.takeIf { now - it.updatedMs < 10 * 60_000L }?.let { return it }
+        if (!forceRefresh) {
+            cached?.takeIf { now - it.updatedMs < 10 * 60_000L }?.let { return it }
+        }
 
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return cached
         val providers = buildList {
@@ -55,8 +64,29 @@ class BkLocationProvider(private val context: Context) {
                 best = loc
             }
         }
+
+        // If no last-known fix yet, actively ask Android 11+ for one fresh location fix (up to 4s)
+        if (best == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val activeProvider = providers.firstOrNull { p ->
+                runCatching { lm.isProviderEnabled(p) }.getOrDefault(false)
+            }
+            if (activeProvider != null) {
+                val latch = CountDownLatch(1)
+                val ref = AtomicReference<Location?>(null)
+                runCatching {
+                    lm.getCurrentLocation(activeProvider, null, context.mainExecutor) { loc ->
+                        ref.set(loc)
+                        latch.countDown()
+                    }
+                    latch.await(4, TimeUnit.SECONDS)
+                }
+                best = ref.get()
+            }
+        }
+
         val loc = best ?: return cached
-        val label = reverseGeocodeThai(loc.latitude, loc.longitude) ?: "ตำแหน่ง GPS ปัจจุบัน"
+        val label = reverseGeocodeThai(loc.latitude, loc.longitude)
+            ?: String.format(Locale.US, "GPS %.3f, %.3f", loc.latitude, loc.longitude)
         val fix = GpsFix(loc.latitude, loc.longitude, label, now)
         cached = fix
         return fix
@@ -69,12 +99,13 @@ class BkLocationProvider(private val context: Context) {
         val list = geocoder.getFromLocation(lat, lon, 1) ?: return@runCatching null
         val addr = list.firstOrNull() ?: return@runCatching null
         val sub = addr.subLocality?.trim().orEmpty()
+        val subAdmin = addr.subAdminArea?.trim().orEmpty()
         val loc = addr.locality?.trim().orEmpty()
         val admin = addr.adminArea?.trim().orEmpty()
-        listOf(sub, loc, admin)
+        listOf(sub, subAdmin, loc, admin)
             .filter { it.isNotEmpty() }
             .distinct()
-            .take(2)
+            .take(3)
             .joinToString(" ")
             .ifEmpty { null }
     }.getOrNull()

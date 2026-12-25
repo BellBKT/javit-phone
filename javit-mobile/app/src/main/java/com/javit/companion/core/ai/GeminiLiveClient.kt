@@ -14,6 +14,9 @@ import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -43,10 +46,12 @@ data class LiveToolCall(
 )
 
 /**
- * Real-time Gemini Live API (`BidiGenerateContent`) WebSocket client ported 1:1 from ESP32 `GeminiLiveClient.cpp`:
- * - Exact model fallback chain: `gemini-4-live` -> `gemini-3.8-live` -> `gemini-3.1-flash-live-preview`
- * - Streams 16 kHz mono PCM16 up and receives 24 kHz native human voice down with sub-second latency
- * - True barge-in (`interrupted`), live Thai/EN input+output transcription, and live function calling
+ * Real-time Gemini Live API (`BidiGenerateContent`) WebSocket client aligned 1:1 with ESP32 `GeminiLiveClient.cpp`
+ * and `AgentSession.cpp` — with strict anti-loop & quota-protection circuit breaker:
+ * - Model chain: `gemini-4-live` -> `gemini-3.8-live` -> `gemini-3.1-flash-live-preview`
+ * - Exact ESP32 setup schema (uppercase Schema types, omit `parameters` for 0-arg tools, valid `slidingWindow`)
+ * - HARD circuit breaker: stops immediately on quota/auth (`1011`/`401`/`403`) and caps retries with backoff
+ *   so it can NEVER spin-loop or waste user API quota.
  */
 class GeminiLiveClient(
     private val log: BkEventLog? = null
@@ -65,11 +70,15 @@ class GeminiLiveClient(
 
     private val wsClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS) // WebSocket stays open indefinitely
+        .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(8, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
+        .retryOnConnectionFailure(false) // Controlled explicitly by our backoff circuit breaker
         .build()
+
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "bk-live-retry").apply { isDaemon = true }
+    }
 
     private val _state = MutableStateFlow(LiveConnectionState.DISCONNECTED)
     val state: StateFlow<LiveConnectionState> = _state.asStateFlow()
@@ -83,6 +92,7 @@ class GeminiLiveClient(
     private val lock = Any()
     private val generation = AtomicInteger(0)
     private var webSocket: WebSocket? = null
+    private var pendingRetry: ScheduledFuture<*>? = null
     private var listener: Listener? = null
 
     private var currentApiKey: String = ""
@@ -92,10 +102,14 @@ class GeminiLiveClient(
     private var candidateModels: List<String> = LIVE_MODELS
     private var candidateIndex = 0
     private var includeVadTuning = true
+    private var includeCompression = true
+    private var includeTools = true
     private var resumeHandle: String = ""
     private var connectStartMs = 0L
+    private var readyAtMs = 0L
     private var audioStartMs = 0L
     private var gotFirstAudioInTurn = false
+    private var consecutiveFailures = 0
     @Volatile private var userWantsOpen = false
 
     fun isReady(): Boolean = _state.value == LiveConnectionState.READY
@@ -125,7 +139,10 @@ class GeminiLiveClient(
             candidateModels = buildCandidateOrder(preferredModel)
             candidateIndex = 0
             includeVadTuning = true
+            includeCompression = true
+            includeTools = true
             resumeHandle = ""
+            consecutiveFailures = 0
             openCandidateLocked()
         }
     }
@@ -178,10 +195,23 @@ class GeminiLiveClient(
 
     private fun closeLocked(reason: String) {
         generation.incrementAndGet()
+        pendingRetry?.cancel(false)
+        pendingRetry = null
         try {
             webSocket?.close(1000, reason)
         } catch (_: Throwable) {}
         webSocket = null
+    }
+
+    private fun scheduleOpenLocked(delayMs: Long) {
+        val targetGen = generation.get()
+        pendingRetry?.cancel(false)
+        pendingRetry = scheduler.schedule({
+            synchronized(lock) {
+                if (!userWantsOpen || generation.get() != targetGen) return@synchronized
+                openCandidateLocked()
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
     }
 
     private fun openCandidateLocked() {
@@ -190,7 +220,8 @@ class GeminiLiveClient(
         _activeModel.value = modelId
         _state.value = LiveConnectionState.CONNECTING
         connectStartMs = System.currentTimeMillis()
-        log?.info("LIVE", "Connecting wss $modelId (vad=$includeVadTuning)")
+        readyAtMs = 0L
+        log?.info("LIVE", "Connecting wss $modelId (vad=$includeVadTuning cwc=$includeCompression tools=$includeTools)")
 
         val req = Request.Builder()
             .url(WS_URL)
@@ -207,8 +238,9 @@ class GeminiLiveClient(
                     modelId = modelId,
                     voiceName = currentVoiceName,
                     systemPrompt = currentSystemPrompt(),
-                    tools = currentTools,
+                    tools = if (includeTools) currentTools else emptyList(),
                     includeVadTuning = includeVadTuning,
+                    includeCompression = includeCompression,
                     resumeHandle = resumeHandle.ifEmpty { null }
                 )
                 ws.send(setupJson)
@@ -248,13 +280,17 @@ class GeminiLiveClient(
         for (ev in events) {
             when (ev) {
                 is LiveServerEvent.SetupComplete -> {
-                    val dt = System.currentTimeMillis() - connectStartMs
+                    val now = System.currentTimeMillis()
+                    val dt = now - connectStartMs
+                    readyAtMs = now
                     _state.value = LiveConnectionState.READY
                     _lastLatencyMs.value = dt
                     log?.info("LIVE", "Session READY model=$modelId", dt)
                     cb.onReady(modelId)
                 }
                 is LiveServerEvent.Audio24k -> {
+                    // Receiving real audio proves the session is truly healthy -> reset failure counter!
+                    consecutiveFailures = 0
                     if (!gotFirstAudioInTurn && audioStartMs > 0L) {
                         gotFirstAudioInTurn = true
                         val firstAudioMs = System.currentTimeMillis() - audioStartMs
@@ -263,8 +299,14 @@ class GeminiLiveClient(
                     }
                     cb.onAudio24k(ev.pcm16)
                 }
-                is LiveServerEvent.InputTranscript -> cb.onInputTranscript(ev.text)
-                is LiveServerEvent.OutputTranscript -> cb.onOutputTranscript(ev.text)
+                is LiveServerEvent.InputTranscript -> {
+                    consecutiveFailures = 0
+                    cb.onInputTranscript(ev.text)
+                }
+                is LiveServerEvent.OutputTranscript -> {
+                    consecutiveFailures = 0
+                    cb.onOutputTranscript(ev.text)
+                }
                 is LiveServerEvent.Interrupted -> {
                     audioStartMs = 0L
                     gotFirstAudioInTurn = false
@@ -276,6 +318,7 @@ class GeminiLiveClient(
                     cb.onTurnComplete()
                 }
                 is LiveServerEvent.ToolCalls -> {
+                    consecutiveFailures = 0
                     log?.info("LIVE", "ToolCall: ${ev.calls.joinToString(",") { it.name }}")
                     cb.onToolCalls(ev.calls)
                 }
@@ -283,11 +326,11 @@ class GeminiLiveClient(
                     if (ev.resumable && ev.handle.isNotEmpty()) resumeHandle = ev.handle
                 }
                 is LiveServerEvent.GoAway -> {
-                    log?.warn("LIVE", "GoAway (${ev.timeLeft}), reconnecting seamlessly")
+                    log?.warn("LIVE", "GoAway (${ev.timeLeft}), reconnecting cleanly")
                     synchronized(lock) {
                         if (userWantsOpen) {
                             closeLocked("goAway")
-                            openCandidateLocked()
+                            scheduleOpenLocked(800L)
                         }
                     }
                 }
@@ -296,10 +339,13 @@ class GeminiLiveClient(
     }
 
     private fun handleDisconnect(modelId: String, code: Int, reason: String) {
+        val now = System.currentTimeMillis()
         val wasReady = _state.value == LiveConnectionState.READY
-        log?.warn("LIVE", "Closed model=$modelId code=$code wasReady=$wasReady reason=${reason.take(140)}")
-        val low = reason.lowercase()
-        val authError = code == 401 || code == 403 || low.contains("api key") || low.contains("invalid_argument") && low.contains("key")
+        val readyAgeMs = if (readyAtMs > 0L) now - readyAtMs else 0L
+        val healthySession = wasReady && readyAgeMs >= 5_000L
+        log?.warn("LIVE", "Closed model=$modelId code=$code readyAge=${readyAgeMs}ms reason=${reason.take(140)}")
+
+        val action = classifyDisconnect(code, reason, healthySession, consecutiveFailures)
 
         synchronized(lock) {
             webSocket = null
@@ -307,38 +353,101 @@ class GeminiLiveClient(
                 _state.value = LiveConnectionState.DISCONNECTED
                 return
             }
-            if (authError) {
+
+            // 1. Hard stop on Auth or Quota (NEVER retry or burn quota!)
+            if (action == DisconnectAction.STOP_AUTH) {
                 userWantsOpen = false
                 _state.value = LiveConnectionState.ERROR
-                listener?.onError("API key ใช้ไม่ได้ ($reason)")
+                listener?.onError("API key ใช้ไม่ได้ (${reason.take(80)})")
                 return
             }
-            // If setup was rejected with VAD tuning enabled, retry same model without VAD tuning once (matches ESP32 T108)
-            if (!wasReady && includeVadTuning && (code == 1007 || code == 1008 || low.contains("realtimeinputconfig") || low.contains("invalid"))) {
-                includeVadTuning = false
-                openCandidateLocked()
+            if (action == DisconnectAction.STOP_QUOTA) {
+                userWantsOpen = false
+                _state.value = LiveConnectionState.ERROR
+                listener?.onError("เกินโควตา Gemini Live ชั่วคราว กรุณารอสักครู่แล้วค่อยแตะไมค์ใหม่")
                 return
             }
-            // If model was rejected before ready or hit quota, advance to next fallback Live model
-            if (!wasReady && candidateIndex + 1 < candidateModels.size) {
+
+            // 2. Hard circuit breaker: NEVER loop more than MAX_RETRIES consecutive failures!
+            consecutiveFailures++
+            if (consecutiveFailures > MAX_RETRIES) {
+                userWantsOpen = false
+                _state.value = LiveConnectionState.ERROR
+                listener?.onDisconnected("หยุดเชื่อมต่ออัตโนมัติเพื่อประหยัดโควตา ($code ${reason.take(70)})")
+                return
+            }
+
+            // 3. Stale/expired resumeHandle (code=1008): clear handle and retry once with backoff
+            if (action == DisconnectAction.CLEAR_RESUME && resumeHandle.isNotEmpty()) {
+                resumeHandle = ""
+                _state.value = LiveConnectionState.CONNECTING
+                scheduleOpenLocked(1500L)
+                return
+            }
+
+            // 4. Invalid argument (code=1007): progressively strip optional setup features before switching model
+            if (code == 1007) {
+                resumeHandle = ""
+                when {
+                    includeVadTuning || includeCompression -> {
+                        includeVadTuning = false
+                        includeCompression = false
+                        _state.value = LiveConnectionState.CONNECTING
+                        scheduleOpenLocked(1500L)
+                        return
+                    }
+                    candidateIndex + 1 < candidateModels.size -> {
+                        candidateIndex++
+                        includeVadTuning = true
+                        includeCompression = true
+                        _state.value = LiveConnectionState.CONNECTING
+                        scheduleOpenLocked(1500L)
+                        return
+                    }
+                    else -> {
+                        userWantsOpen = false
+                        _state.value = LiveConnectionState.ERROR
+                        listener?.onDisconnected("โมเดลปฏิเสธพารามิเตอร์ ($code ${reason.take(70)})")
+                        return
+                    }
+                }
+            }
+
+            // 5. Model unavailable before ready -> try next candidate with 1.5s backoff
+            if (!healthySession && candidateIndex + 1 < candidateModels.size) {
                 candidateIndex++
                 includeVadTuning = true
+                includeCompression = true
                 resumeHandle = ""
-                openCandidateLocked()
-                return
-            }
-            // If session was already live and dropped transiently (e.g. Wi-Fi roam), reconnect with resumeHandle
-            if (wasReady) {
                 _state.value = LiveConnectionState.CONNECTING
-                openCandidateLocked()
+                scheduleOpenLocked(1500L)
                 return
             }
+
+            // 6. Real mid-conversation Wi-Fi hiccup on a previously healthy session -> reconnect with exponential backoff
+            if (healthySession) {
+                val backoffMs = (2000L shl (consecutiveFailures - 1).coerceAtMost(3)).coerceAtMost(15_000L)
+                _state.value = LiveConnectionState.CONNECTING
+                scheduleOpenLocked(backoffMs)
+                return
+            }
+
+            userWantsOpen = false
             _state.value = LiveConnectionState.ERROR
             listener?.onDisconnected("Gemini Live เชื่อมต่อไม่ได้ ($code ${reason.take(80)})")
         }
     }
 
+    enum class DisconnectAction {
+        STOP_AUTH,
+        STOP_QUOTA,
+        CLEAR_RESUME,
+        RETRY_OR_FALLBACK
+    }
+
     companion object {
+        const val MAX_RETRIES = 3
+
         const val WS_URL =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 
@@ -357,6 +466,20 @@ class GeminiLiveClient(
             "Zephyr" to "Zephyr (ผู้หญิง สดใส)"
         )
 
+        fun classifyDisconnect(code: Int, reason: String, healthySession: Boolean, failures: Int): DisconnectAction {
+            val low = reason.lowercase(Locale.US)
+            if (code == 401 || code == 403 || low.contains("api key") || (low.contains("invalid") && low.contains("key"))) {
+                return DisconnectAction.STOP_AUTH
+            }
+            if (code == 1011 || code == 429 || low.contains("quota") || low.contains("billing") || low.contains("rate limit")) {
+                return DisconnectAction.STOP_QUOTA
+            }
+            if (code == 1008 && (low.contains("session") || low.contains("expired") || low.contains("not found"))) {
+                return DisconnectAction.CLEAR_RESUME
+            }
+            return DisconnectAction.RETRY_OR_FALLBACK
+        }
+
         fun buildCandidateOrder(preferred: String): List<String> {
             val clean = preferred.trim().removePrefix("models/")
             return if (clean.isNotEmpty() && clean.contains("live")) {
@@ -366,12 +489,53 @@ class GeminiLiveClient(
             }
         }
 
+        /**
+         * Normalizes a tool's JSON Schema to match Google's strict Gemini Live protobuf Schema:
+         * - Uppercase type names (`OBJECT`, `STRING`, `INTEGER`, `NUMBER`, `BOOLEAN`, `ARRAY`)
+         * - Returns `null` when an `OBJECT` schema has 0 properties (ESP32 omits `parameters` for 0-arg tools!)
+         */
+        fun normalizeLiveSchema(raw: JSONObject): JSONObject? {
+            val out = JSONObject()
+            val rawType = raw.optString("type").trim().uppercase(Locale.US)
+            if (rawType.isNotEmpty()) out.put("type", rawType)
+            raw.optString("description").takeIf { it.isNotEmpty() }?.let { out.put("description", it) }
+
+            val enumArr = raw.optJSONArray("enum")
+            if (enumArr != null && enumArr.length() > 0) out.put("enum", enumArr)
+
+            if (rawType == "OBJECT") {
+                val props = raw.optJSONObject("properties")
+                if (props == null || props.length() == 0) {
+                    return null // Gemini Live rejects OBJECT with empty properties!
+                }
+                val normProps = JSONObject()
+                val keys = props.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val propObj = props.optJSONObject(k) ?: continue
+                    val normChild = normalizeLiveSchema(propObj) ?: continue
+                    normProps.put(k, normChild)
+                }
+                if (normProps.length() == 0) return null
+                out.put("properties", normProps)
+
+                val req = raw.optJSONArray("required")
+                if (req != null && req.length() > 0) out.put("required", req)
+            } else if (rawType == "ARRAY") {
+                raw.optJSONObject("items")?.let { items ->
+                    normalizeLiveSchema(items)?.let { out.put("items", it) }
+                }
+            }
+            return out
+        }
+
         fun buildSetupMessage(
             modelId: String,
             voiceName: String,
             systemPrompt: String,
             tools: List<Tool>,
             includeVadTuning: Boolean = true,
+            includeCompression: Boolean = true,
             resumeHandle: String? = null
         ): String {
             val cleanModel = if (modelId.startsWith("models/")) modelId else "models/$modelId"
@@ -394,17 +558,28 @@ class GeminiLiveClient(
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
                 .put("inputAudioTranscription", JSONObject())
                 .put("outputAudioTranscription", JSONObject())
-                .put("contextWindowCompression", JSONObject().put("triggerTokens", 24000))
+
+            if (includeCompression) {
+                // Exact ESP32 AgentSession.cpp structure: triggerTokens + slidingWindow.targetTokens!
+                setup.put(
+                    "contextWindowCompression",
+                    JSONObject()
+                        .put("triggerTokens", 15500)
+                        .put("slidingWindow", JSONObject().put("targetTokens", 12500))
+                )
+            }
 
             if (tools.isNotEmpty()) {
                 val decls = JSONArray()
                 tools.forEach { t ->
-                    decls.put(
-                        JSONObject()
-                            .put("name", t.name)
-                            .put("description", t.description)
-                            .put("parameters", t.parameters)
-                    )
+                    val fn = JSONObject()
+                        .put("name", t.name)
+                        .put("description", t.description)
+                    val normParams = normalizeLiveSchema(t.parameters)
+                    if (normParams != null) {
+                        fn.put("parameters", normParams)
+                    }
+                    decls.put(fn)
                 }
                 setup.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", decls)))
             }
@@ -423,9 +598,11 @@ class GeminiLiveClient(
                 )
             }
 
+            val resumeObj = JSONObject()
             if (!resumeHandle.isNullOrBlank()) {
-                setup.put("sessionResumption", JSONObject().put("handle", resumeHandle))
+                resumeObj.put("handle", resumeHandle)
             }
+            setup.put("sessionResumption", resumeObj)
 
             return JSONObject().put("setup", setup).toString()
         }
@@ -442,15 +619,11 @@ class GeminiLiveClient(
             return """{"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=$sampleRate","data":"$b64"}}}"""
         }
 
+        /** Uses `realtimeInput.text` (compatible with both gemini-4-live and gemini-3.1-flash-live-preview). */
         fun buildClientTextMessage(text: String, turnComplete: Boolean = true): String {
-            val turn = JSONObject()
-                .put("role", "user")
-                .put("parts", JSONArray().put(JSONObject().put("text", text)))
             return JSONObject().put(
-                "clientContent",
-                JSONObject()
-                    .put("turns", JSONArray().put(turn))
-                    .put("turnComplete", turnComplete)
+                "realtimeInput",
+                JSONObject().put("text", text)
             ).toString()
         }
 

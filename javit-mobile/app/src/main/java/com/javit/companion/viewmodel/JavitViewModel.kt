@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -153,7 +154,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             }
         },
         onSpeechOnset = {
-            JavitBackgroundService.wakeScreenAndOpenApp(application)
+            val pm = application.getSystemService(PowerManager::class.java)
+            if (pm != null && !pm.isInteractive) {
+                JavitBackgroundService.wakeScreenAndOpenApp(application)
+            }
         }
     )
 
@@ -365,13 +369,21 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onError(message: String) {
+                    liveAudio.stop()
+                    _wakeEnabled.value = false
                     _notice.value = message
-                    _wakeStatusText.value = "เชื่อมต่อไม่ได้"
+                    _wakeStatusText.value = "หยุดทำงาน (ตรวจ Log)"
+                    updateSettings { it.copy(wakeEnabled = false) }
+                    JavitBackgroundService.stop(app)
                 }
 
                 override fun onDisconnected(reason: String) {
+                    liveAudio.stop()
+                    _wakeEnabled.value = false
                     _notice.value = reason
-                    _wakeStatusText.value = "หลุดการเชื่อมต่อ"
+                    _wakeStatusText.value = "หยุดเชื่อมต่อแล้ว"
+                    updateSettings { it.copy(wakeEnabled = false) }
+                    JavitBackgroundService.stop(app)
                 }
             }
         )
@@ -467,11 +479,16 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _hasApiKey.value = vault.get("gemini") != null
     }
 
-    fun refreshHomeWeather() {
+    fun refreshHomeWeather(forceGps: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
+            if (!locationProvider.hasPermission() && _settings.value.weatherCity.isBlank()) {
+                _homeWeatherBadge.value = "📍 แตะอนุญาต GPS"
+                return@launch
+            }
+            if (forceGps) locationProvider.resolveCurrentFix(forceRefresh = true)
             val wx = runCatching { webTools.runWeather("") }.getOrNull() ?: return@launch
             if (!wx.has("error")) {
-                val loc = wx.optString("location").take(14)
+                val loc = wx.optString("location").take(18)
                 val temp = wx.optJSONObject("now")?.optDouble("temp_c", Double.NaN) ?: Double.NaN
                 if (!temp.isNaN()) {
                     _homeWeatherBadge.value = "📍 ${String.format(Locale.US, "%.0f°C", temp)} $loc"
@@ -674,7 +691,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         audio.voice.configureTts(initCfg.ttsSpeed, initCfg.ttsPitch)
         satelliteHub.configure(initCfg.satelliteKey, initCfg.satelliteMirrorPhone)
         if (initCfg.satelliteHubEnabled) satelliteHub.start()
-        eventLog.info("SYSTEM", "BK v1.0.0 started liveModel=${initCfg.preferredModel} voice=${initCfg.liveVoiceName}")
+        eventLog.info("SYSTEM", "BK v1.0.1 started liveModel=${initCfg.preferredModel} voice=${initCfg.liveVoiceName}")
 
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()
@@ -702,16 +719,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Auto-resume Gemini 4 Live if user had Live Voice armed and mic permission is granted
-        viewModelScope.launch {
-            val hasMic = ContextCompat.checkSelfPermission(
-                getApplication(),
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (initCfg.wakeEnabled && hasMic && _hasApiKey.value) {
-                startLiveSession(withPhoneMic = true)
-            }
-        }
+        // Never auto-open Gemini Live on app launch (prevents unexpected background quota use; user taps Mic when ready)
     }
 
     fun scanBoards() {

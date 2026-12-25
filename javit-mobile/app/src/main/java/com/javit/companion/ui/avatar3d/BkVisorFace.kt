@@ -26,56 +26,6 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * AR-tracked glowing holographic Eyes + Lip-Sync Mouth projected directly onto BK's 3D helmet
- * (`mixamorig:Head`) so BK feels truly alive even though the raw GLB visor mesh has no sculpted eyes/mouth!
- */
-@Composable
-fun BkArHeadFaceOverlay(
-    anchor: HeadScreenAnchor,
-    animState: AvatarAnimState,
-    accent: Color,
-    voiceRms: Float,
-    modifier: Modifier = Modifier
-) {
-    if (!anchor.visible) return
-    val inf = rememberInfiniteTransition(label = "arFace")
-    val blinkPhase by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(3800, easing = LinearEasing), RepeatMode.Restart),
-        label = "blink"
-    )
-    val pulse by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 2f * PI.toFloat(),
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
-        label = "pulse"
-    )
-
-    val isBlinking = blinkPhase > 0.94f && animState != AvatarAnimState.SPEAKING
-    val blinkScale = if (isBlinking) 0.14f else 1.0f
-
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val cx = size.width * anchor.nx
-        val cy = size.height * anchor.ny
-        val faceW = (size.minDimension * 0.145f).coerceIn(32.dp.toPx(), 66.dp.toPx())
-        val faceH = faceW * 0.62f
-
-        drawVisorFeatures(
-            center = Offset(cx, cy),
-            visorW = faceW,
-            visorH = faceH,
-            animState = animState,
-            accent = accent,
-            voiceRms = voiceRms,
-            blinkScale = blinkScale,
-            pulse = pulse,
-            fullScreenMode = false
-        )
-    }
-}
-
-/**
  * Close-Up 120Hz AMOLED Expressive BK Visor Face Mode (1-tap toggle from 3D mode):
  * Huge glowing cyan eyes that blink & express emotion + live 24kHz Gemini Live voice waveform mouth!
  */
