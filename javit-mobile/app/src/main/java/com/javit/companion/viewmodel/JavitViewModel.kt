@@ -1,10 +1,13 @@
 package com.javit.companion.viewmodel
 
+import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -318,6 +321,16 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            val hasMic = ContextCompat.checkSelfPermission(
+                getApplication(),
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (initialSettings.wakeEnabled && hasMic) {
+                setMobileWakeEnabled(true)
+            }
+        }
+
+        viewModelScope.launch {
             combine(
                 combine(phoneMode, connectionStatus, busy) { pm, st, b -> Triple(pm, st, b) },
                 combine(mobileTalking, mobileSpeaking, audio.listening, audio.speaking) { t, s, pl, ps ->
@@ -372,6 +385,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMobileWakeEnabled(enabled: Boolean) {
         _wakeEnabled.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsStore.update { it.copy(wakeEnabled = enabled) }
+        }
         val app = getApplication<Application>()
         if (enabled) {
             JavitBackgroundService.start(app)

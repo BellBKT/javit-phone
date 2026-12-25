@@ -174,7 +174,7 @@ fun BkHome(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            if (wakeOn) Icons.Default.Hearing else Icons.Default.HearingDisabled,
+                            if (wakeOn) Icons.Default.GraphicEq else Icons.Default.MicOff,
                             contentDescription = "ปลุกด้วยเสียง",
                             tint = if (wakeOn) BkColors.Emerald else BkColors.TextSecondary,
                             modifier = Modifier.size(14.dp)
@@ -276,8 +276,8 @@ fun BkHome(
                     Shortcut(Icons.Default.PhotoCamera, "กล้อง") {
                         start(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
                     }
-                    Shortcut(Icons.Default.Lightbulb, "สวิตช์ไฟ Tuya", onSmartHome, tint = BkColors.Cyan)
-                    Shortcut(Icons.Default.Apps, "แอปทั้งหมด", onApps)
+                    Shortcut(Icons.Default.Lightbulb, "สวิตช์ไฟ Tuya", tint = BkColors.Cyan, onClick = onSmartHome)
+                    Shortcut(Icons.Default.Apps, "แอปทั้งหมด", onClick = onApps)
                 }
             }
 
@@ -289,7 +289,7 @@ fun BkHome(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Shortcut(Icons.Default.Keyboard, "พิมพ์", onChat)
+                Shortcut(Icons.Default.Keyboard, "พิมพ์", onClick = onChat)
                 Box(
                     modifier = Modifier
                         .size(76.dp)
@@ -318,7 +318,7 @@ fun BkHome(
                         )
                     }
                 }
-                Shortcut(Icons.Default.Settings, "ตั้งค่า", onSettings)
+                Shortcut(Icons.Default.Settings, "ตั้งค่า", onClick = onSettings)
             }
         }
     }
@@ -328,8 +328,8 @@ fun BkHome(
 private fun Shortcut(
     icon: ImageVector,
     label: String,
-    onClick: () -> Unit,
-    tint: Color = BkColors.TextPrimary
+    tint: Color = BkColors.TextPrimary,
+    onClick: () -> Unit
 ) {
     IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(25.dp))
