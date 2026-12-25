@@ -236,8 +236,16 @@ fun BkHome(
                     )
                     BkTelemetryGauge(
                         label = "WIFI",
-                        valueText = if (telemetry.wifiConnected) "${telemetry.wifiPct}%" else "OFF",
-                        fraction = if (telemetry.wifiConnected) telemetry.wifiPct / 100f else 0.05f,
+                        valueText = when {
+                            !telemetry.wifiConnected -> "OFF"
+                            telemetry.wifiPct >= 0 -> "${telemetry.wifiPct}%"
+                            else -> "ON"
+                        },
+                        fraction = when {
+                            !telemetry.wifiConnected -> 0.05f
+                            telemetry.wifiPct >= 0 -> telemetry.wifiPct / 100f
+                            else -> 0.9f
+                        },
                         accent = if (telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
                     )
                 }
@@ -250,7 +258,7 @@ fun BkHome(
             ) {
                 item {
                     HudPill(
-                        text = if (wakeOn) "ปลุกด้วยเสียง: เปิด" else "ปลุกด้วยเสียง: ปิด",
+                        text = if (wakeOn) "ฟังอัตโนมัติ (เงียบ): เปิด" else "ฟังอัตโนมัติ: ปิด",
                         icon = if (wakeOn) Icons.Default.GraphicEq else Icons.Default.MicOff,
                         accent = if (wakeOn) BkColors.Emerald else BkColors.TextSecondary,
                         active = wakeOn,
@@ -324,7 +332,7 @@ fun BkHome(
                             listening -> "กำลังฟัง... พูดคำสั่งได้เลย"
                             busy -> "กำลังประมวลผล..."
                             notice.isNotEmpty() -> notice
-                            wakeOn -> messages.lastOrNull()?.text ?: "พร้อมรับคำสั่ง — พูด \"บีเค\" หรือ \"จาวิส\" ($wakeStatus)"
+                            wakeOn -> messages.lastOrNull()?.text ?: "พร้อมรับคำสั่ง — พูดคุยได้เลย ($wakeStatus)"
                             else -> messages.lastOrNull()?.text ?: "แตะไมค์หรือพูด \"เปิดหน้าสวิตช์ไฟ Tuya\""
                         }
                         Text(

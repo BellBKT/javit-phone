@@ -4,8 +4,11 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
 import android.provider.Settings
 
 data class PhoneTelemetry(
@@ -43,7 +46,11 @@ fun openHomeLauncherSettings(context: Context) {
     }
 }
 
-/** Reads real hardware telemetry from the Xiaomi 11T Pro for the Iron Man J.A.R.V.I.S. HUD gauges. */
+/**
+ * Reads real hardware telemetry from the phone for the Iron Man J.A.R.V.I.S. HUD gauges.
+ * Uses ConnectivityManager NetworkCapabilities for Wi-Fi detection so Android 10–15 / HyperOS
+ * reports live Wi-Fi status & RSSI without requiring ACCESS_FINE_LOCATION permission.
+ */
 fun readPhoneTelemetry(context: Context): PhoneTelemetry {
     val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
     val batteryPct = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
@@ -57,16 +64,33 @@ fun readPhoneTelemetry(context: Context): PhoneTelemetry {
     val totalGb = (memInfo.totalMem / gb).coerceAtLeast(1f)
     val freeGb = (memInfo.availMem / gb).coerceIn(0f, totalGb)
 
-    var wifiPct = 0
+    var wifiPct = -1
     var wifiConnected = false
     try {
-        @Suppress("DEPRECATION")
-        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        @Suppress("DEPRECATION")
-        val info = wm?.connectionInfo
-        if (info != null && info.networkId != -1 && info.rssi > -120) {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val activeNet = cm?.activeNetwork
+        val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
             wifiConnected = true
-            wifiPct = WifiManager.calculateSignalLevel(info.rssi, 100).coerceIn(0, 100)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val sig = caps.signalStrength
+                if (sig != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED && sig > -120 && sig < 0) {
+                    wifiPct = rssiToPercent(sig)
+                }
+            }
+        }
+        // Fallback RSSI read via WifiManager (often returns valid RSSI even when networkId == -1 on Android 12+)
+        if (wifiPct < 0) {
+            @Suppress("DEPRECATION")
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val info = wm?.connectionInfo
+            if (info != null && info.rssi > -120 && info.rssi < 0) {
+                if (wifiConnected || info.networkId != -1) {
+                    wifiConnected = true
+                    wifiPct = rssiToPercent(info.rssi)
+                }
+            }
         }
     } catch (_: Exception) {}
 
@@ -79,3 +103,6 @@ fun readPhoneTelemetry(context: Context): PhoneTelemetry {
         wifiConnected = wifiConnected
     )
 }
+
+private fun rssiToPercent(rssi: Int): Int =
+    (((rssi + 100) * 100) / 50).coerceIn(5, 100)

@@ -4,8 +4,6 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
@@ -242,6 +240,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { smartHome.setAc(deviceId, power, temp, mode, fan) }
     }
 
+    fun setSmartChannelNames(deviceId: String, names: Map<Int, String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            smartHome.setChannelNames(deviceId, names)
+        }
+    }
+
     /** Mic button: start listening, or stop whatever voice activity is running. */
     fun talk() {
         _notice.value = ""
@@ -369,12 +373,6 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private fun onMobileWakeTriggered(remainderCommand: String) {
         viewModelScope.launch {
             JavitBackgroundService.wakeScreenAndOpenApp(getApplication())
-            try {
-                val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
-                tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 130)
-                delay(160)
-                tg.release()
-            } catch (_: Throwable) {}
 
             // Phone Main mode (100% standalone, no ESP32 board needed!)
             if (_phoneMode.value) {
@@ -387,7 +385,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     audio.requestSpeakNextReply()
                     sendMessage(remainderCommand)
                 } else {
-                    delay(120)
+                    delay(80)
                     talk()
                 }
                 return@launch

@@ -33,11 +33,15 @@ data class SmartDevice(
     val acMode: Int = -1,
     val acTemp: Int = -1,
     val acWind: Int = -1,
-    val transport: SwitchTransport = SwitchTransport.TUYA_CLOUD
+    val transport: SwitchTransport = SwitchTransport.TUYA_CLOUD,
+    val channelNames: Map<Int, String> = emptyMap()
 ) {
     val statusCodes: List<String> get() = state.keys.toList()
     val typeLabelTh: String get() = TuyaSign.categoryThai(category).ifEmpty { category }
     val channels: Int get() = TuyaSign.channelCount(statusCodes)
+
+    fun channelLabel(channel: Int): String =
+        channelNames[channel]?.trim()?.takeIf { it.isNotEmpty() } ?: "ช่อง $channel"
 
     fun primarySwitchCode(channel: Int = 1): String = TuyaSign.switchCode(statusCodes, channel)
 
@@ -98,7 +102,8 @@ data class SmartHomeState(
 data class ImportedTuyaConfig(
     val credentials: TuyaCredentials?,
     val roomByDeviceId: Map<String, String>,
-    val localMetadataCount: Int
+    val localMetadataCount: Int,
+    val channelNamesByDeviceId: Map<String, Map<Int, String>> = emptyMap()
 )
 
 /**
@@ -130,6 +135,7 @@ object TuyaConfigImport {
         }
 
         val rooms = LinkedHashMap<String, String>()
+        val channelNames = LinkedHashMap<String, Map<Int, String>>()
         val devices = root.optJSONArray("devices")
         var count = 0
         if (devices != null) {
@@ -140,10 +146,22 @@ object TuyaConfigImport {
                 if (id.isNotEmpty()) {
                     count++
                     if (room.isNotEmpty()) rooms[id] = room
+                    val chObj = d.optJSONObject("channels")
+                    if (chObj != null) {
+                        val map = LinkedHashMap<Int, String>()
+                        val keys = chObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val ch = k.toIntOrNull() ?: continue
+                            val label = chObj.optString(k).trim()
+                            if (ch in 1..8 && label.isNotEmpty()) map[ch] = label
+                        }
+                        if (map.isNotEmpty()) channelNames[id] = map
+                    }
                 }
             }
         }
-        return ImportedTuyaConfig(creds, rooms, count)
+        return ImportedTuyaConfig(creds, rooms, count, channelNames)
     }
 
     fun inferRoomFromName(name: String): String {

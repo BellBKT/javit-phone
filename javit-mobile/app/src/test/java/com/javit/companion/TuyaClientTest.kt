@@ -194,4 +194,59 @@ class TuyaClientTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun customChannelNamesPersistAndResolveInSmartHomeTool() {
+        val dir = Files.createTempDirectory("bk-tuya-chnames").toFile()
+        try {
+            val vault = MemorySecretStore()
+            val settingsStore = BkSettingsStore(AtomicFileStore(File(dir, "settings.json")))
+            val metaStore = AtomicFileStore(File(dir, "meta.json"))
+            val http = ScriptedTuyaHttp(
+                tokOk,
+                200 to """{"success":true,"result":{"devices":[
+                    {"id":"d1","name":"สวิตช์3ช่อง","category":"kg","online":true,"status":[
+                        {"code":"switch_1","value":false},
+                        {"code":"switch_2","value":false},
+                        {"code":"switch_3","value":false}
+                    ]}
+                ]}}""",
+                200 to """{"success":true,"result":true}"""
+            )
+            val controller = SmartHomeController(vault, settingsStore, metaStore, TuyaCloudClient(http, { 1700000000000L }))
+            controller.saveCredentials(creds.accessId, creds.accessSecret, creds.region)
+            controller.refreshBlocking()
+
+            controller.setChannelNames("d1", mapOf(1 to "ไฟหน้าบ้าน", 2 to "ไฟห้องนั่งเล่น"))
+            val dev = controller.state.value.devices.first { it.id == "d1" }
+            assertEquals("ไฟหน้าบ้าน", dev.channelLabel(1))
+            assertEquals("ไฟห้องนั่งเล่น", dev.channelLabel(2))
+            assertEquals("ช่อง 3", dev.channelLabel(3))
+
+            // SmartHome tool resolves custom channel name directly to channel 2
+            val res = controller.smartHomeTool().run(JSONObject("""{"action":"set","name":"ไฟห้องนั่งเล่น","value":"เปิด"}"""))
+            assertTrue(res.optBoolean("ok"))
+            assertEquals(2, res.optInt("channel"))
+            assertEquals("ไฟห้องนั่งเล่น", res.optString("channel_name"))
+            assertTrue(http.requests.last().third.contains("\"switch_2\""))
+            assertTrue(controller.state.value.devices.first { it.id == "d1" }.isOn(2))
+
+            // Reloading controller from disk preserves custom channel names
+            val http2 = ScriptedTuyaHttp(
+                tokOk,
+                200 to """{"success":true,"result":{"devices":[
+                    {"id":"d1","name":"สวิตช์3ช่อง","category":"kg","online":true,"status":[
+                        {"code":"switch_1","value":false},
+                        {"code":"switch_2","value":true},
+                        {"code":"switch_3","value":false}
+                    ]}
+                ]}}"""
+            )
+            val reloaded = SmartHomeController(vault, settingsStore, metaStore, TuyaCloudClient(http2, { 1700000000000L }))
+            val list2 = reloaded.refreshBlocking()
+            assertEquals("ไฟหน้าบ้าน", list2[0].channelLabel(1))
+            assertEquals("ไฟห้องนั่งเล่น", list2[0].channelLabel(2))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

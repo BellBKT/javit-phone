@@ -110,21 +110,57 @@ object LocalCommandRouter {
                         else -> null
                     }
                     if (targetDev != null) {
+                        val custom = targetDev.channelNames[ch]?.trim().orEmpty()
+                        val label = if (custom.isNotEmpty()) custom else "${targetDev.name} ช่อง $ch"
                         return LocalIntent.ToggleSwitch(
                             deviceId = targetDev.id,
-                            deviceName = targetDev.name,
+                            deviceName = label,
                             on = targetOn,
                             channel = ch,
-                            replyTh = "${verbTh}${targetDev.name} ช่อง $ch แล้วครับ"
+                            replyTh = "${verbTh}${label} แล้วครับ"
                         )
                     }
                 }
 
-                // Named switch match (avoid grabbing AC/dimmer complex instructions with temp/color)
+                // Named channel or switch match (avoid grabbing AC/dimmer complex instructions with temp/color)
                 val stripped = text.removePrefix("เปิด").removePrefix("ปิด")
                     .removePrefix("turn on").removePrefix("turn off").trim()
                 val key = TuyaSign.normWord(stripped)
                 if (key.length >= 2) {
+                    // 1) Custom channel names on multi-gang switches (e.g. "เปิดไฟหน้าบ้าน" -> channel 2)
+                    val channelHits = mutableListOf<Triple<SmartDevice, Int, String>>()
+                    for (dev in devices) {
+                        if (!dev.isSwitchable() || dev.isAc() || dev.channelNames.isEmpty()) continue
+                        for ((ch, customName) in dev.channelNames) {
+                            val nk = TuyaSign.normWord(customName)
+                            if (nk == key) {
+                                channelHits += Triple(dev, ch, customName)
+                            }
+                        }
+                    }
+                    if (channelHits.isEmpty()) {
+                        for (dev in devices) {
+                            if (!dev.isSwitchable() || dev.isAc() || dev.channelNames.isEmpty()) continue
+                            for ((ch, customName) in dev.channelNames) {
+                                val nk = TuyaSign.normWord(customName)
+                                if (nk.isNotEmpty() && (nk.contains(key) || key.contains(nk))) {
+                                    channelHits += Triple(dev, ch, customName)
+                                }
+                            }
+                        }
+                    }
+                    if (channelHits.size == 1) {
+                        val (d, ch, label) = channelHits[0]
+                        return LocalIntent.ToggleSwitch(
+                            deviceId = d.id,
+                            deviceName = label,
+                            on = targetOn,
+                            channel = ch,
+                            replyTh = "${verbTh}${label} แล้วครับ"
+                        )
+                    }
+
+                    // 2) Device name match
                     val matched = devices.filter { dev ->
                         dev.isSwitchable() && !dev.isAc() && (
                             TuyaSign.normWord(dev.name) == key ||

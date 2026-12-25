@@ -47,8 +47,8 @@ object HttpTransport : Transport {
 
 class GeminiClient(
     private val transport: Transport = HttpTransport,
-    // Stable ids from ai.google.dev/gemini-api/docs/models
-    val models: List<String> = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
+    // Fast ESP32-aligned fallback order: low-latency lite first, full flash fallback
+    val models: List<String> = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite")
 ) {
     /** Returns the model's `content` object (parts kept as sent, so thoughtSignature survives) and the model used. */
     fun generate(apiKey: String, request: JSONObject, pinnedModel: String? = null): Pair<JSONObject, String> {
@@ -58,8 +58,13 @@ class GeminiClient(
             val reply = postWithSingleRetry(model, apiKey, request.toString())
             if (reply.code in 200..299) return parse(reply.body) to model
             last = GeminiException(explain(reply), reply.code)
-            // another model can only help with quota, unknown model or server trouble
-            if (reply.code != 429 && reply.code != 404 && reply.code < 500) break
+            val detail = errorMessage(reply.body).lowercase()
+            val modelUnsupported400 = reply.code == 400 &&
+                !detail.contains("api key") &&
+                !detail.contains("api_key") &&
+                (detail.contains("not supported") || detail.contains("unsupported") || detail.contains("not found"))
+            // another model can help with quota, unknown/unsupported model, or server trouble
+            if (reply.code != 429 && reply.code != 404 && reply.code < 500 && !modelUnsupported400) break
         }
         throw last
     }
@@ -92,12 +97,17 @@ class GeminiClient(
         return content
     }
 
+    private fun errorMessage(body: String): String = try {
+        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
     private fun explain(reply: HttpReply): String {
-        val detail = try {
-            JSONObject(reply.body).optJSONObject("error")?.optString("message").orEmpty()
-        } catch (e: Exception) { "" }
+        val detail = errorMessage(reply.body)
+        val low = detail.lowercase()
         val head = when (reply.code) {
-            400 -> "คำขอไม่ถูกต้อง (ตรวจ API key)"
+            400 -> if (low.contains("api key") || low.contains("api_key")) "API key ไม่ถูกต้อง" else "คำขอไม่ถูกต้อง"
             401, 403 -> "API key ใช้ไม่ได้"
             404 -> "ไม่พบ model"
             429 -> "เกินโควต้า Gemini"

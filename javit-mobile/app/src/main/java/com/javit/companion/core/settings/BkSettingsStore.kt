@@ -13,7 +13,7 @@ import org.json.JSONObject
 data class BkSettings(
     val phoneMode: Boolean = true,
     val wakeMode: Int = 1,
-    val wakeEnabled: Boolean = true,
+    val wakeEnabled: Boolean = false,
     val consolidate: Boolean = false,
     val tuyaRegion: String = "sg",
     val favoritePackages: List<String> = emptyList()
@@ -52,7 +52,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             BkSettings(
                 phoneMode = o.optBoolean("phoneMode", true),
                 wakeMode = o.optInt("wakeMode", 1).coerceIn(0, 2),
-                wakeEnabled = o.optBoolean("wakeEnabled", true),
+                wakeEnabled = o.optBoolean("wakeEnabled", false),
                 consolidate = o.optBoolean("consolidate", false),
                 tuyaRegion = o.optString("tuyaRegion", "sg").lowercase().ifBlank { "sg" },
                 favoritePackages = favs

@@ -17,7 +17,8 @@ class LocalCommandRouterTest {
             category = "kg",
             room = "ห้องนั่งเล่น",
             online = true,
-            state = mapOf("switch_1" to false, "switch_2" to true, "switch_3" to false)
+            state = mapOf("switch_1" to false, "switch_2" to true, "switch_3" to false),
+            channelNames = mapOf(1 to "ไฟหน้าบ้าน", 2 to "ไฟกลางห้อง", 3 to "ไฟระเบียง")
         ),
         SmartDevice(
             id = "sw2",
@@ -48,6 +49,15 @@ class LocalCommandRouterTest {
         assertEquals("sw1", ts.deviceId)
         assertEquals(2, ts.channel)
         assertTrue(ts.on)
+        assertTrue(ts.replyTh.contains("ไฟกลางห้อง"))
+
+        val customCh = LocalCommandRouter.route("เปิดไฟหน้าบ้าน", sampleDevices)
+        assertTrue(customCh is LocalIntent.ToggleSwitch)
+        val cts = customCh as LocalIntent.ToggleSwitch
+        assertEquals("sw1", cts.deviceId)
+        assertEquals(1, cts.channel)
+        assertTrue(cts.on)
+        assertEquals("เปิดไฟหน้าบ้าน แล้วครับ", cts.replyTh)
 
         val named = LocalCommandRouter.route("ปิดไฟหัวเตียง", sampleDevices)
         assertTrue(named is LocalIntent.ToggleSwitch)

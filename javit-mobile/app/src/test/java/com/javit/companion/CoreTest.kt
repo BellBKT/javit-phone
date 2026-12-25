@@ -73,7 +73,22 @@ class CoreTest {
     @Test fun quotaFallsBackButBadKeyDoesNot() {
         val quota = Fake(HttpReply(429, "{}"), HttpReply(200, ANSWER))
         assertEquals("1024", agent(quota).reply("k", ask))
-        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"), quota.models)
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), quota.models)
+        // Request must not force unsupported thinkingLevel=minimal
+        assertTrue(!quota.bodies[0].contains("thinkingLevel"))
+
+        val unsupported400 = Fake(
+            HttpReply(400, """{"error":{"message":"Thinking level MINIMAL is not supported for this model"}}"""),
+            HttpReply(200, ANSWER)
+        )
+        assertEquals("1024", agent(unsupported400).reply("k", ask))
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), unsupported400.models)
+
+        val badKey400 = Fake(HttpReply(400, """{"error":{"message":"API key not valid. Please pass a valid API key."}}"""))
+        val badKeyErr = assertThrows(GeminiException::class.java) { agent(badKey400).reply("k", ask) }
+        assertEquals(400, badKeyErr.code)
+        assertEquals(1, badKey400.models.size)
+
         val bad = Fake(HttpReply(403, """{"error":{"message":"denied"}}"""))
         val e = assertThrows(GeminiException::class.java) { agent(bad).reply("k", ask) }
         assertEquals(403, e.code)

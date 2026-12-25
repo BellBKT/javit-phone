@@ -68,14 +68,15 @@ class MainActivity : ComponentActivity() {
         applyWindowMode(intent)
     }
 
-    /** As the home screen BK must not sit on top of the lock screen or keep the display on. */
+    /** As the home screen BK must not sit on top of the lock screen or keep the display on unless voice-woken. */
     private fun applyWindowMode(intent: Intent?) {
-        val companion = intent?.hasCategory(Intent.CATEGORY_HOME) != true
+        val voiceWake = intent?.getBooleanExtra(com.javit.companion.service.JavitBackgroundService.EXTRA_VOICE_WAKE, false) == true
+        val companion = !voiceWake && intent?.hasCategory(Intent.CATEGORY_HOME) != true
         if (companion) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(companion)
-            setTurnScreenOn(companion)
+            setShowWhenLocked(companion || voiceWake)
+            setTurnScreenOn(companion || voiceWake)
         }
     }
 

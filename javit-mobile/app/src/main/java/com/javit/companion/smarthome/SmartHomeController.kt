@@ -23,13 +23,14 @@ class SmartHomeController(
     private val metaStore: AtomicFileStore,
     private val client: TuyaCloudClient = TuyaCloudClient()
 ) {
-    private val roomHintsLock = Any()
+    private val metaLock = Any()
     private val roomHints = LinkedHashMap<String, String>()
+    private val channelNameHints = LinkedHashMap<String, MutableMap<Int, String>>()
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<SmartHomeState> = _state.asStateFlow()
 
     init {
-        loadRoomHints()
+        loadMetadata()
     }
 
     fun configured(): Boolean = currentCredentials() != null
@@ -71,16 +72,20 @@ class SmartHomeController(
     /** Imports esp32s31 tuya.json: seals cloud keys into Keystore and keeps only room hints on disk. */
     fun importTuyaJson(rawJson: String): String {
         val parsed = TuyaConfigImport.parse(rawJson)
-        if (parsed.credentials == null && parsed.roomByDeviceId.isEmpty()) {
+        if (parsed.credentials == null && parsed.roomByDeviceId.isEmpty() && parsed.channelNamesByDeviceId.isEmpty()) {
             throw IllegalArgumentException("ไม่พบกุญแจ Tuya จริงหรือข้อมูลห้องในไฟล์ tuya.json (ตรวจว่าไม่ใช่ไฟล์ตัวอย่าง)")
         }
         parsed.credentials?.let {
             saveCredentials(it.accessId, it.accessSecret, it.region)
         }
-        if (parsed.roomByDeviceId.isNotEmpty()) {
-            synchronized(roomHintsLock) {
+        if (parsed.roomByDeviceId.isNotEmpty() || parsed.channelNamesByDeviceId.isNotEmpty()) {
+            synchronized(metaLock) {
                 roomHints.putAll(parsed.roomByDeviceId)
-                saveRoomHintsLocked()
+                parsed.channelNamesByDeviceId.forEach { (devId, map) ->
+                    val dst = channelNameHints.getOrPut(devId) { LinkedHashMap() }
+                    dst.putAll(map)
+                }
+                saveMetadataLocked()
             }
         }
         val msg = buildString {
@@ -100,8 +105,10 @@ class SmartHomeController(
         val creds = currentCredentials() ?: throw TuyaException("ยังไม่ได้ตั้งค่า Tuya Access ID / Secret")
         _state.update { it.copy(loading = true, notice = "") }
         return try {
-            val hintsSnapshot = synchronized(roomHintsLock) { LinkedHashMap(roomHints) }
-            val devices = client.listDevices(creds, hintsSnapshot)
+            val (roomsSnapshot, channelsSnapshot) = synchronized(metaLock) {
+                LinkedHashMap(roomHints) to channelNameHints.mapValues { LinkedHashMap(it.value) }
+            }
+            val devices = client.listDevices(creds, roomsSnapshot, channelsSnapshot)
             _state.update {
                 it.copy(
                     configured = true,
@@ -122,6 +129,37 @@ class SmartHomeController(
             }
             throw e
         }
+    }
+
+    fun setChannelNames(deviceId: String, names: Map<Int, String>) {
+        val cleaned = LinkedHashMap<Int, String>()
+        names.forEach { (ch, raw) ->
+            val trimmed = raw.trim()
+            if (ch in 1..8 && trimmed.isNotEmpty()) cleaned[ch] = trimmed
+        }
+        synchronized(metaLock) {
+            if (cleaned.isEmpty()) channelNameHints.remove(deviceId)
+            else channelNameHints[deviceId] = cleaned
+            saveMetadataLocked()
+        }
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { d ->
+                    if (d.id == deviceId) d.copy(channelNames = cleaned.toMap()) else d
+                },
+                notice = ""
+            )
+        }
+    }
+
+    fun setChannelName(deviceId: String, channel: Int, customName: String) {
+        if (channel !in 1..8) return
+        val current = synchronized(metaLock) {
+            LinkedHashMap(channelNameHints[deviceId].orEmpty())
+        }
+        val trimmed = customName.trim()
+        if (trimmed.isEmpty()) current.remove(channel) else current[channel] = trimmed
+        setChannelNames(deviceId, current)
     }
 
     suspend fun toggleDevice(deviceId: String, channel: Int = 1): Result<Unit> = withContext(Dispatchers.IO) {
@@ -214,14 +252,14 @@ class SmartHomeController(
                     JSONObject().put("devices", JSONArray(list.map { deviceSummaryJson(it) }))
                 }
                 "read" -> {
-                    val dev = resolveDevice(args.optString("name"))
+                    val (dev, _) = resolveDeviceAndChannel(args.optString("name"), null)
                     val updated = client.readDevice(creds, dev)
                     updateDeviceLocal(updated)
                     deviceSummaryJson(updated)
                 }
                 "set" -> {
-                    val dev = resolveDevice(args.optString("name"))
-                    val channel = args.optInt("channel", 1)
+                    val explicitCh = if (args.has("channel") && !args.isNull("channel")) args.optInt("channel") else null
+                    val (dev, channel) = resolveDeviceAndChannel(args.optString("name"), explicitCh)
                     val rawVal = args.optString("value").trim().lowercase()
                     val code = args.optString("code").trim()
                     val hasBright = args.has("brightness") && !args.isNull("brightness")
@@ -271,7 +309,14 @@ class SmartHomeController(
                         }
                         else -> throw TuyaException("ระบุ value (on/off/toggle), brightness, color, หรือ temperature")
                     }
-                    JSONObject().put("ok", true).put("name", dev.name)
+                    JSONObject().apply {
+                        put("ok", true)
+                        put("name", dev.name)
+                        if (dev.channels > 1 && channel in 1..dev.channels) {
+                            put("channel", channel)
+                            put("channel_name", dev.channelLabel(channel))
+                        }
+                    }
                 }
                 else -> JSONObject().put("error", "action ต้องเป็น list, read หรือ set")
             }
@@ -346,23 +391,60 @@ class SmartHomeController(
         )
     }
 
-    private fun resolveDevice(name: String): SmartDevice {
+    private fun resolveDeviceAndChannel(name: String, explicitChannel: Int?): Pair<SmartDevice, Int> {
         if (_state.value.devices.isEmpty()) refreshBlocking()
         val list = _state.value.devices
         val key = TuyaSign.normWord(name)
         if (key.isEmpty()) throw TuyaException("กรุณาระบุชื่ออุปกรณ์ Smart Life")
-        list.firstOrNull { TuyaSign.normWord(it.name) == key || it.id == name }?.let { return it }
+
+        // 1. Exact custom channel name match (e.g. "ไฟหน้าบ้าน" on channel 2 of a 3-gang switch)
+        if (explicitChannel == null) {
+            val exactCh = mutableListOf<Pair<SmartDevice, Int>>()
+            for (d in list) {
+                for ((ch, label) in d.channelNames) {
+                    if (TuyaSign.normWord(label) == key) exactCh += d to ch
+                }
+            }
+            if (exactCh.size == 1) return exactCh[0]
+        }
+
+        // 2. Exact device name / ID match
+        list.firstOrNull { TuyaSign.normWord(it.name) == key || it.id == name }?.let {
+            return it to (explicitChannel ?: 1)
+        }
+
+        // 3. Unique partial custom channel name match
+        if (explicitChannel == null && key.length >= 2) {
+            val partialCh = mutableListOf<Pair<SmartDevice, Int>>()
+            for (d in list) {
+                for ((ch, label) in d.channelNames) {
+                    val nl = TuyaSign.normWord(label)
+                    if (nl.isNotEmpty() && (nl.contains(key) || key.contains(nl))) {
+                        partialCh += d to ch
+                    }
+                }
+            }
+            if (partialCh.size == 1) return partialCh[0]
+        }
+
+        // 4. Partial device name / room match
         val partial = list.filter {
             val n = TuyaSign.normWord(it.name)
             val r = TuyaSign.normWord(it.room)
             (n.isNotEmpty() && (n.contains(key) || key.contains(n))) ||
                 (key.length >= 3 && r.isNotEmpty() && r.contains(key))
         }
-        if (partial.size == 1) return partial[0]
+        if (partial.size == 1) return partial[0] to (explicitChannel ?: 1)
         if (partial.size > 1) {
             throw TuyaException("พบหลายอุปกรณ์ตรงกับ '$name': ${partial.joinToString(", ") { it.name }}")
         }
-        val allNames = list.joinToString(", ") { it.name }.ifEmpty { "(ไม่มีอุปกรณ์ในบัญชี)" }
+        val allNames = list.flatMap { d ->
+            if (d.channels > 1 && d.channelNames.isNotEmpty()) {
+                listOf(d.name) + d.channelNames.values
+            } else {
+                listOf(d.name)
+            }
+        }.joinToString(", ").ifEmpty { "(ไม่มีอุปกรณ์ในบัญชี)" }
         throw TuyaException("ไม่พบอุปกรณ์ชื่อ '$name' — อุปกรณ์ที่มี: $allNames")
     }
 
@@ -379,7 +461,14 @@ class SmartHomeController(
         put("room", d.room)
         put("type", d.typeLabelTh)
         put("online", d.online)
-        if (d.channels > 1) put("channels", d.channels)
+        if (d.channels > 1) {
+            put("channels", d.channels)
+            val chNames = JSONObject()
+            for (ch in 1..d.channels.coerceAtMost(8)) {
+                chNames.put(ch.toString(), d.channelLabel(ch))
+            }
+            put("channel_names", chNames)
+        }
         put("can", JSONArray(TuyaSign.capabilities(d.category, d.statusCodes)))
         val st = JSONObject()
         if (d.hasAcState) {
@@ -423,25 +512,56 @@ class SmartHomeController(
         )
     }
 
-    private fun loadRoomHints() {
+    private fun loadMetadata() {
         val raw = metaStore.readText { runCatching { JSONObject(it) }.isSuccess } ?: return
         runCatching {
-            val rooms = JSONObject(raw).optJSONObject("rooms") ?: return
-            synchronized(roomHintsLock) {
-                val keys = rooms.keys()
-                while (keys.hasNext()) {
-                    val id = keys.next()
-                    val room = rooms.optString(id).trim()
-                    if (room.isNotEmpty()) roomHints[id] = room
+            val root = JSONObject(raw)
+            synchronized(metaLock) {
+                root.optJSONObject("rooms")?.let { rooms ->
+                    val keys = rooms.keys()
+                    while (keys.hasNext()) {
+                        val id = keys.next()
+                        val room = rooms.optString(id).trim()
+                        if (room.isNotEmpty()) roomHints[id] = room
+                    }
+                }
+                root.optJSONObject("channelNames")?.let { allCh ->
+                    val devKeys = allCh.keys()
+                    while (devKeys.hasNext()) {
+                        val devId = devKeys.next()
+                        val devObj = allCh.optJSONObject(devId) ?: continue
+                        val map = LinkedHashMap<Int, String>()
+                        val chKeys = devObj.keys()
+                        while (chKeys.hasNext()) {
+                            val k = chKeys.next()
+                            val ch = k.toIntOrNull() ?: continue
+                            val label = devObj.optString(k).trim()
+                            if (ch in 1..8 && label.isNotEmpty()) map[ch] = label
+                        }
+                        if (map.isNotEmpty()) channelNameHints[devId] = map
+                    }
                 }
             }
         }
     }
 
-    private fun saveRoomHintsLocked() {
+    private fun saveMetadataLocked() {
         val rooms = JSONObject()
         roomHints.forEach { (k, v) -> rooms.put(k, v) }
-        metaStore.writeText(JSONObject().put("rooms", rooms).toString())
+        val allCh = JSONObject()
+        channelNameHints.forEach { (devId, map) ->
+            if (map.isNotEmpty()) {
+                val devObj = JSONObject()
+                map.forEach { (ch, label) -> devObj.put(ch.toString(), label) }
+                allCh.put(devId, devObj)
+            }
+        }
+        metaStore.writeText(
+            JSONObject()
+                .put("rooms", rooms)
+                .put("channelNames", allCh)
+                .toString()
+        )
     }
 
     private companion object {

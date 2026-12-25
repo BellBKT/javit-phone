@@ -24,6 +24,7 @@ class JavitBackgroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "javit_wake_channel"
         private const val NOTIF_ID = 47820
+        const val EXTRA_VOICE_WAKE = "bk_voice_wake"
 
         fun start(context: Context) {
             val intent = Intent(context, JavitBackgroundService::class.java)
@@ -38,20 +39,21 @@ class JavitBackgroundService : Service() {
             } catch (_: Throwable) {}
         }
 
-        /** ปลุกหน้าจอมือถือและเด้งเปิดหน้าแรกของแอป JAVIT ขึ้นมาเหนือหน้าจอล็อค */
+        /** ปลุกหน้าจอมือถือและเด้งเปิดหน้าแรกของแอป BK ขึ้นมาเหนือหน้าจอล็อค */
         @Suppress("DEPRECATION")
         fun wakeScreenAndOpenApp(context: Context) {
             try {
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val screenLock = pm?.newWakeLock(
                     PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                    "javit:wake_screen"
+                    "bk:wake_screen"
                 )
                 screenLock?.acquire(6000L)
             } catch (_: Throwable) {}
 
             try {
                 val openIntent = Intent(context, MainActivity::class.java).apply {
+                    putExtra(EXTRA_VOICE_WAKE, true)
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
                             Intent.FLAG_ACTIVITY_SINGLE_TOP or
@@ -125,8 +127,8 @@ class JavitBackgroundService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("JAVIT กำลังรอฟังคำปลุก")
-            .setContentText("เรียก \"จาวิส\" หรือ \"Jarvis\" ได้แม้พับแอปหรือล็อคจอ")
+            .setContentTitle("BK กำลังฟังอัตโนมัติ (เงียบ)")
+            .setContentText("พร้อมรับเสียงพูดและปลุกหน้าจอเมื่อคุณพูดกับ BK")
             .setContentIntent(pi)
             .setOngoing(true)
             .setSilent(true)

@@ -163,7 +163,11 @@ class TuyaCloudClient(
 
     private fun encSeg(seg: String): String = URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
 
-    fun listDevices(creds: TuyaCredentials, roomHints: Map<String, String> = emptyMap()): List<SmartDevice> {
+    fun listDevices(
+        creds: TuyaCredentials,
+        roomHints: Map<String, String> = emptyMap(),
+        channelNameHints: Map<String, Map<Int, String>> = emptyMap()
+    ): List<SmartDevice> {
         // Ensure token first: if credentials are invalid, don't waste a second failing fallback call
         ensureToken(creds)
         val devices = mutableListOf<SmartDevice>()
@@ -171,7 +175,7 @@ class TuyaCloudClient(
         try {
             val d = api(creds, "GET", "/v1.0/iot-01/associated-users/devices?size=50")
             val arr = d.optJSONObject("result")?.optJSONArray("devices")
-            addDevices(arr, roomHints, devices)
+            addDevices(arr, roomHints, channelNameHints, devices)
         } catch (e: TuyaException) {
             firstErr = e
         }
@@ -185,7 +189,7 @@ class TuyaCloudClient(
                     is JSONArray -> res
                     else -> null
                 }
-                addDevices(arr, roomHints, devices)
+                addDevices(arr, roomHints, channelNameHints, devices)
             } catch (e: TuyaException) {
                 if (firstErr != null) throw TuyaException("${firstErr.message} / ${e.message}", e.apiCode)
                 throw e
@@ -354,7 +358,12 @@ class TuyaCloudClient(
         return true
     }
 
-    private fun addDevices(arr: JSONArray?, roomHints: Map<String, String>, out: MutableList<SmartDevice>) {
+    private fun addDevices(
+        arr: JSONArray?,
+        roomHints: Map<String, String>,
+        channelNameHints: Map<String, Map<Int, String>>,
+        out: MutableList<SmartDevice>
+    ) {
         if (arr == null) return
         for (i in 0 until arr.length()) {
             val j = arr.optJSONObject(i) ?: continue
@@ -367,7 +376,8 @@ class TuyaCloudClient(
                 category = j.optString("category", ""),
                 room = roomHints[id] ?: TuyaConfigImport.inferRoomFromName(name),
                 online = j.optBoolean("online", false),
-                state = parseStatusArray(j.optJSONArray("status"))
+                state = parseStatusArray(j.optJSONArray("status")),
+                channelNames = channelNameHints[id].orEmpty()
             )
         }
     }

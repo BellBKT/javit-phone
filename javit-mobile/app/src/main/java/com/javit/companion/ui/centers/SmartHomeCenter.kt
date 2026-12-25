@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PowerSettingsNew
@@ -302,7 +303,22 @@ private fun SingleDeviceCard(device: SmartDevice, vm: JavitViewModel) {
 
 @Composable
 private fun MultiChannelSwitchCard(device: SmartDevice, vm: JavitViewModel) {
-    val anyOn = (1..device.channels.coerceAtMost(8)).any { device.isOn(it) }
+    val chCount = device.channels.coerceAtMost(8)
+    val anyOn = (1..chCount).any { device.isOn(it) }
+    var editingNames by remember(device.id) { mutableStateOf(false) }
+
+    if (editingNames) {
+        ChannelNamesDialog(
+            device = device,
+            channelCount = chCount,
+            onDismiss = { editingNames = false },
+            onSave = { updated ->
+                vm.setSmartChannelNames(device.id, updated)
+                editingNames = false
+            }
+        )
+    }
+
     BkHudCard(
         active = anyOn,
         modifier = Modifier.fillMaxWidth()
@@ -320,29 +336,49 @@ private fun MultiChannelSwitchCard(device: SmartDevice, vm: JavitViewModel) {
                     Text(device.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                     Text("${device.typeLabelTh} · ${device.room}", color = Color(0xFF94A3B8), fontSize = 11.sp)
                 }
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(if (device.online) Color(0xFF22C55E) else Color(0xFF64748B))
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = { editingNames = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "ตั้งชื่อช่องสวิตช์",
+                            tint = BkColors.Cyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(if (device.online) Color(0xFF22C55E) else Color(0xFF64748B))
+                    )
+                }
             }
-            val allChannels = (1..device.channels.coerceAtMost(8)).toList()
-            allChannels.chunked(4).forEach { rowChannels ->
+            val allChannels = (1..chCount).toList()
+            val perRow = if (device.channelNames.isNotEmpty() || chCount <= 4) 2 else 3
+            allChannels.chunked(perRow).forEach { rowChannels ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     rowChannels.forEach { ch ->
                         val on = device.isOn(ch)
+                        val label = device.channelLabel(ch)
                         FilterChip(
                             selected = on,
                             onClick = { vm.toggleSmartDevice(device.id, ch) },
                             label = {
                                 Text(
-                                    if (on) "ช่อง $ch • เปิด" else "ช่อง $ch",
+                                    if (on) "$label • เปิด" else label,
                                     fontSize = 12.sp,
-                                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
@@ -352,10 +388,79 @@ private fun MultiChannelSwitchCard(device: SmartDevice, vm: JavitViewModel) {
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    if (rowChannels.size < perRow) {
+                        repeat(perRow - rowChannels.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
+            }
+            if (device.channelNames.isEmpty()) {
+                Text(
+                    "แตะไอคอนดินสอ (✎) มุมขวาบนเพื่อตั้งชื่อแต่ละช่อง และสั่งเปิด/ปิดด้วยเสียงตามชื่อได้เลย",
+                    color = Color(0xFF64748B),
+                    fontSize = 10.sp
+                )
             }
         }
     }
+}
+
+@Composable
+private fun ChannelNamesDialog(
+    device: SmartDevice,
+    channelCount: Int,
+    onDismiss: () -> Unit,
+    onSave: (Map<Int, String>) -> Unit
+) {
+    val draft = remember(device.id, device.channelNames) {
+        mutableStateMapOf<Int, String>().apply {
+            for (ch in 1..channelCount) {
+                put(ch, device.channelNames[ch].orEmpty())
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF07162E),
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFCBD5E1),
+        title = {
+            Column {
+                Text("ตั้งชื่อช่องสวิตช์", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(device.name, color = BkColors.Cyan, fontSize = 12.sp)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "ตั้งชื่อที่จำง่าย เช่น \"ไฟหน้าบ้าน\" \"ไฟห้องนั่งเล่น\" แล้วพูดสั่ง \"เปิดไฟหน้าบ้าน\" ได้ทันที",
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                for (ch in 1..channelCount) {
+                    OutlinedTextField(
+                        value = draft[ch].orEmpty(),
+                        onValueChange = { draft[ch] = it },
+                        label = { Text("ช่อง $ch") },
+                        placeholder = { Text("เว้นว่างเพื่อใช้ชื่อ ช่อง $ch") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(draft.toMap()) }) {
+                Text("บันทึก")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("ยกเลิก")
+            }
+        }
+    )
 }
 
 @Composable
