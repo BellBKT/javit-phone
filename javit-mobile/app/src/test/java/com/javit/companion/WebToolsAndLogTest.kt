@@ -3,7 +3,7 @@ package com.javit.companion
 import com.javit.companion.core.log.BkEventLog
 import com.javit.companion.core.web.BkWebTools
 import com.javit.companion.core.web.WebHttp
-import com.javit.companion.data.audio.JavitWakeListener
+import com.javit.companion.data.audio.PcmAudioCodec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,11 +83,11 @@ class WebToolsAndLogTest {
 
     @Test fun farFieldAgcBoostsQuietAudioAndProducesValidWavHeader() {
         val quiet = ShortArray(1600) { i -> ((i % 40) * 10 - 200).toShort() }
-        val boosted = JavitWakeListener.applySoftwareAgc(quiet)
+        val boosted = PcmAudioCodec.applySoftwareAgc(quiet)
         val maxBoosted = boosted.maxOf { kotlin.math.abs(it.toInt()) }
         assertTrue("Expected AGC to amplify quiet far-field voice, got $maxBoosted", maxBoosted >= 1500)
 
-        val wav = JavitWakeListener.encodePcm16Wav(boosted, 16_000)
+        val wav = PcmAudioCodec.encodePcm16Wav(boosted, 16_000)
         assertEquals(44 + boosted.size * 2, wav.size)
         assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
         assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))

@@ -336,54 +336,8 @@ class JavitWakeListener(
         private const val MAX_CAPTURE_FRAMES = 225 // 9s max single utterance
         private const val COOLDOWN_MS = 1_500L
 
-        /** Normalizes quiet far-field speech up to crisp level (capped at 10x so silent rooms don't hiss). */
-        fun applySoftwareAgc(samples: ShortArray): ShortArray {
-            if (samples.isEmpty()) return samples
-            var peak = 0
-            for (s in samples) {
-                val a = abs(s.toInt())
-                if (a > peak) peak = a
-            }
-            if (peak < 40) return samples
-            val targetPeak = 24_000.0
-            val gain = (targetPeak / peak.toDouble()).coerceIn(1.0, 10.0)
-            if (gain <= 1.05) return samples
-            return ShortArray(samples.size) { i ->
-                (samples[i] * gain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-            }
-        }
-
-        /** Encodes 16-bit signed little-endian mono PCM into a standard RIFF WAV container. */
-        fun encodePcm16Wav(samples: ShortArray, sampleRate: Int = SAMPLE_RATE): ByteArray {
-            val dataSize = samples.size * 2
-            val out = ByteArrayOutputStream(44 + dataSize)
-            fun writeAscii(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
-            fun writeIntLE(v: Int) {
-                out.write(v and 0xFF)
-                out.write((v ushr 8) and 0xFF)
-                out.write((v ushr 16) and 0xFF)
-                out.write((v ushr 24) and 0xFF)
-            }
-            fun writeShortLE(v: Int) {
-                out.write(v and 0xFF)
-                out.write((v ushr 8) and 0xFF)
-            }
-
-            writeAscii("RIFF")
-            writeIntLE(36 + dataSize)
-            writeAscii("WAVE")
-            writeAscii("fmt ")
-            writeIntLE(16) // PCM fmt chunk size
-            writeShortLE(1) // PCM format
-            writeShortLE(1) // mono
-            writeIntLE(sampleRate)
-            writeIntLE(sampleRate * 2) // byteRate
-            writeShortLE(2) // blockAlign
-            writeShortLE(16) // bitsPerSample
-            writeAscii("data")
-            writeIntLE(dataSize)
-            for (s in samples) writeShortLE(s.toInt())
-            return out.toByteArray()
-        }
+        fun applySoftwareAgc(samples: ShortArray): ShortArray = PcmAudioCodec.applySoftwareAgc(samples)
+        fun encodePcm16Wav(samples: ShortArray, sampleRate: Int = SAMPLE_RATE): ByteArray =
+            PcmAudioCodec.encodePcm16Wav(samples, sampleRate)
     }
 }

@@ -99,8 +99,14 @@ class CoreTest {
         val okAudio = Fake(HttpReply(200, ANSWER))
         val wav = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00)
         assertEquals("1024", agent(okAudio).replyAudio("k", emptyList(), wav, requireWakeWord = true))
-        assertTrue(okAudio.bodies[0].contains("audio/wav"))
-        assertTrue(okAudio.bodies[0].contains("inlineData"))
+        val reqJson = JSONObject(okAudio.bodies[0])
+        val inline = reqJson.getJSONArray("contents")
+            .getJSONObject(0)
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getJSONObject("inlineData")
+        assertEquals("audio/wav", inline.getString("mimeType"))
+        assertTrue(inline.getString("data").isNotEmpty())
 
         val silentReply = """{"candidates":[{"content":{"role":"model","parts":[{"text":"[SILENT]"}]}}]}"""
         val silent = Fake(HttpReply(200, silentReply))
