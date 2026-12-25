@@ -33,13 +33,12 @@ object LocalCommandRouter {
     )
     private val channelRegex = Regex("(?:ช่อง(?:ที่)?|สวิตช์(?:ที่)?|สวิช(?:ที่)?|channel)\\s*([1-8])", RegexOption.IGNORE_CASE)
 
+    private val compoundRegex = Regex("แล้ว(?:ก็|ค่อย|เปิด|ปิด|ไป|ตั้ง|ดู|ช่วย)|และ|กับ")
+
     fun route(rawText: String, devices: List<SmartDevice> = emptyList()): LocalIntent? {
         val text = rawText.trim()
         if (text.isEmpty()) return null
         val low = text.lowercase()
-
-        // Multi-step compound commands ("เปิดหน้าสวิตช์ไฟแล้วปิดไฟห้องนอน") should go to Gemini
-        if (low.contains("แล้ว") || low.contains("และ") || low.contains("กับ")) return null
 
         // 1. Instant offline status queries (time / date / battery)
         if (low.contains("กี่โมง") || low == "เวลา" || low.contains("เวลาเท่าไหร่") || low.contains("what time")) {
@@ -51,6 +50,9 @@ object LocalCommandRouter {
         if (low.contains("แบต") && (low.contains("กี่") || low.contains("เหลือ") || low.contains("เท่าไหร่"))) {
             return LocalIntent.TellBattery
         }
+
+        // Multi-step compound commands ("เปิดหน้าสวิตช์ไฟแล้วปิดไฟห้องนอน") should go to Gemini
+        if (compoundRegex.containsMatchIn(low)) return null
 
         // 2. Instant go home
         if (low == "กลับหน้าแรก" || low == "หน้าแรก" || low == "หน้าหลัก" || low == "กลับหน้าหลัก" || low == "go home") {
