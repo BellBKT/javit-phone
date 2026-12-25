@@ -16,11 +16,11 @@ class WebToolsAndLogTest {
     @Test fun weatherOilGoldFxAndNewsParseRealFormats() {
         val http = WebHttp { url ->
             when {
-                url.contains("api.open-meteo.com") -> 200 to """{
+                url.contains("air-quality-api.open-meteo.com") -> 200 to """{"current":{"pm2_5":28.4,"us_aqi_pm2_5":85}}"""
+                url.contains("://api.open-meteo.com") -> 200 to """{
                     "current":{"temperature_2m":33.5,"apparent_temperature":37.2,"relative_humidity_2m":68,"wind_speed_10m":11.2,"precipitation":0.0,"weather_code":2,"time":"2026-12-25T19:00"},
                     "daily":{"time":["2026-12-25"],"weather_code":[2],"temperature_2m_max":[35.0],"temperature_2m_min":[25.0],"precipitation_probability_max":[20]}
                 }"""
-                url.contains("air-quality-api.open-meteo.com") -> 200 to """{"current":{"pm2_5":28.4,"us_aqi_pm2_5":85}}"""
                 url.contains("oil-price.bangchak.co.th") -> 200 to """[{
                     "OilRemark2":"ราคามีผล ณ วันที่ 25 ธ.ค. 69 เวลา 05.00 น.",
                     "OilList":"[{\"OilName\":\"แก๊สโซฮอล์ 95 S EVO\",\"PriceToday\":35.85,\"PriceYesterday\":36.15,\"PriceTomorrow\":0}]"
