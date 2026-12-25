@@ -33,7 +33,17 @@ jobs:
       # runs without secrets, so compile errors show up before signing is set up
       - name: Unit tests and compile
         working-directory: javit-mobile
-        run: gradle testDebugUnitTest compileReleaseKotlin --no-daemon
+        run: |
+          set +e
+          set -o pipefail
+          gradle testDebugUnitTest compileReleaseKotlin --no-daemon --console=plain 2>&1 | tee /tmp/gradle-test.log
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            grep -E "(^e: |FAILED|AssertionError|Exception|Unresolved|Compilation error|error:)" /tmp/gradle-test.log | tail -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit $rc
+          fi
 
       - name: Restore signing key
         env:
