@@ -61,25 +61,30 @@ class BkAvatarCatalog(
         val found = mutableListOf<BkAvatarEntry>()
         found += BUILT_IN
 
-        val seenFiles = HashSet<String>()
+        // Deduplicate by filename, preferring the NEWEST file across internal & external folders
+        // so updated ADB-pushed models immediately replace older imported copies!
+        val bestByName = LinkedHashMap<String, File>()
         listOfNotNull(internalAvatarsDir, externalAvatarsDir).forEach { dir ->
             dir.listFiles { f -> f.isFile && f.name.endsWith(".glb", ignoreCase = true) && f.length() > 64 }
-                ?.sortedBy { it.name.lowercase(Locale.US) }
                 ?.forEach { file ->
                     val key = file.name.lowercase(Locale.US)
-                    if (seenFiles.add(key)) {
-                        val isMixamoPack = key.contains("animated") || key.contains("mixamo")
-                        found += BkAvatarEntry(
-                            id = "file:${file.name}",
-                            displayName = prettyDisplayName(file.name),
-                            subtitle = if (isMixamoPack) "${formatMb(file.length())} · แอนิเมชันเต็มตัว 7 ท่า"
-                            else "${formatMb(file.length())} · โมเดลที่เพิ่มเอง",
-                            filePath = file.absolutePath,
-                            isBuiltIn = false,
-                            sizeBytes = file.length()
-                        )
+                    val prev = bestByName[key]
+                    if (prev == null || file.lastModified() >= prev.lastModified()) {
+                        bestByName[key] = file
                     }
                 }
+        }
+        bestByName.entries.sortedBy { it.key }.forEach { (key, file) ->
+            val isMixamoPack = key.contains("animated") || key.contains("mixamo")
+            found += BkAvatarEntry(
+                id = "file:${file.name}",
+                displayName = prettyDisplayName(file.name),
+                subtitle = if (isMixamoPack) "${formatMb(file.length())} · แอนิเมชันเต็มตัว 7 ท่า"
+                else "${formatMb(file.length())} · โมเดลที่เพิ่มเอง",
+                filePath = file.absolutePath,
+                isBuiltIn = false,
+                sizeBytes = file.length()
+            )
         }
         _avatars.value = found
         if (found.none { it.id == _selectedId.value }) {

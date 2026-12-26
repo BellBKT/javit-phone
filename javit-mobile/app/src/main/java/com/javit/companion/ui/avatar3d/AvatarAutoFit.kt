@@ -34,9 +34,12 @@ data class ProceduralPose(
  *    speaking bounce/nod, and happy/waving gesture animations!
  */
 object AvatarAutoFit {
-    private const val TARGET_HERO_SPAN = 2.65f
+    // Matches BK's empirically proven portrait stage framing on phone:
+    // BK animated height = 96.14 * 0.0335 = 3.22 units, feet at -1.54, head at +1.68 (centerY = +0.07)
+    private const val TARGET_HERO_HEIGHT = 3.22f
+    private const val TARGET_MAX_WIDTH = 2.25f
     private const val STAGE_Z = -3.72f
-    private const val STAGE_CENTER_Y = -0.06f
+    private const val STAGE_CENTER_Y = 0.06f
 
     /**
      * Computes hero auto-fit basis from Filament `asset.boundingBox` (`center[3]`, `halfExtent[3]`).
@@ -64,10 +67,12 @@ object AvatarAutoFit {
         val hx = halfExtent.getOrElse(0) { 0.5f }.coerceAtLeast(0.0001f)
         val hy = halfExtent.getOrElse(1) { 0.5f }.coerceAtLeast(0.0001f)
         val hz = halfExtent.getOrElse(2) { 0.5f }.coerceAtLeast(0.0001f)
-        val maxSpan = maxOf(hx * 2f, hy * 2f, hz * 2f).coerceAtLeast(0.001f)
+        val widthSpan = (hx * 2f).coerceAtLeast(0.001f)
+        val heightSpan = (hy * 2f).coerceAtLeast(maxOf(widthSpan, hz * 2f) * 0.45f)
 
-        val heightSpan = (hy * 2f).coerceAtLeast(maxSpan * 0.45f)
-        val fitScale = (TARGET_HERO_SPAN / maxOf(heightSpan, maxSpan * 0.85f)) * tuning.scaleMultiplier
+        val scaleByHeight = TARGET_HERO_HEIGHT / heightSpan
+        val scaleByWidth = TARGET_MAX_WIDTH / widthSpan
+        val fitScale = minOf(scaleByHeight, scaleByWidth) * tuning.scaleMultiplier
 
         return AutoFitBasis(
             scale = fitScale,

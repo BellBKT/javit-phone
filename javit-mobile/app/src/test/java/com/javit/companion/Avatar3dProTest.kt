@@ -28,7 +28,7 @@ class Avatar3dProTest {
             tuning = defaultTuning
         )
         val arceeWorldHeight = 1.90f * arcee.scale
-        assertTrue("Arcee should fit hero height ~2.65, got $arceeWorldHeight", arceeWorldHeight in 2.2f..3.0f)
+        assertTrue("Arcee should fit hero height ~3.22, got $arceeWorldHeight", arceeWorldHeight in 2.8f..3.5f)
 
         // 2. Giant millimeter-scale model (Love Death Robot: 683 x 1486 x 725, minY=0.15..1486.69)
         val ldr = AvatarAutoFit.computeBasis(
@@ -38,9 +38,9 @@ class Avatar3dProTest {
             tuning = defaultTuning
         )
         val ldrWorldHeight = 1486.54f * ldr.scale
-        assertTrue("Love Death Robot should fit hero height ~2.65, got $ldrWorldHeight", ldrWorldHeight in 2.2f..3.0f)
+        assertTrue("Love Death Robot should fit hero height ~3.22, got $ldrWorldHeight", ldrWorldHeight in 2.8f..3.5f)
 
-        // 3. Rotating 180 degrees around model's off-origin pivot keeps rendered center pinned at stageX=0, stageY=-0.06, stageZ=-3.72
+        // 3. Rotating 180 degrees around model's off-origin pivot keeps rendered center pinned at stageX=0, stageY=+0.06, stageZ=-3.72
         val rotatedLdr = ldr.copy(baseYawDeg = 180f)
         val m = AvatarAutoFit.composeModelMatrix(rotatedLdr, ProceduralPose())
         // Apply M to pivot point (0, 743.4, 0, 1)
@@ -48,7 +48,7 @@ class Avatar3dProTest {
         val py = m[1] * rotatedLdr.pivotX + m[5] * rotatedLdr.pivotY + m[9] * rotatedLdr.pivotZ + m[13]
         val pz = m[2] * rotatedLdr.pivotX + m[6] * rotatedLdr.pivotY + m[10] * rotatedLdr.pivotZ + m[14]
         assertEquals(0f, px, 1e-3f)
-        assertEquals(-0.06f, py, 1e-3f)
+        assertEquals(0.06f, py, 1e-3f)
         assertEquals(-3.72f, pz, 1e-3f)
     }
 
