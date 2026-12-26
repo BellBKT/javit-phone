@@ -97,7 +97,8 @@ jobs:
             0x0 "$B/bootloader.bin" \
             0x8000 "$B/partitions.bin" \
             0xe000 "$BOOT_APP0" \
-            0x10000 "$B/firmware.bin"
+            0x10000 "$B/firmware.bin" \
+            0x310000 models/srmodels_mini.bin
           cp "$B/firmware.bin" "dist-fw/BK-ES3C28P-Satellite-app.bin"
           ls -lh dist-fw/
 

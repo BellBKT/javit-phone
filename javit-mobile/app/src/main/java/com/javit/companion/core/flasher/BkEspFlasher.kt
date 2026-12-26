@@ -571,7 +571,7 @@ class BkEspFlasher(private val context: Context?) {
                 id = "es3c28p_satellite",
                 titleTh = "บอร์ดเดิม ES3C28P 2.8\" → โหมด Satellite (แนะนำ!)",
                 boardTh = "ES3C28P (ESP32-S3-N16R8 + จอ 2.8\" + ES8311 + ทัช)",
-                descriptionTh = "แปลงบอร์ดหลักเดิมให้เป็นบอร์ดลูกไร้สาย จอแสดงสถานะ Iron Man ทัชหน้าจอหรือกด BOOT พูดได้ทันที เชื่อมต่อมือถือ BK ผ่าน UDP :47810 + ตั้ง Wi-Fi ผ่านเว็บ",
+                descriptionTh = "แปลงบอร์ดหลักเดิมให้เป็นบอร์ดลูกไร้สาย มีคำปลุก Jarvis / Hi ESP / Alexa (ESP-SR WakeNet9) + จอ 2.8\" Iron Man + ทัชจอหรือกด BOOT พูดได้ทันที เชื่อมต่อมือถือ BK ผ่าน UDP :47810 + ตั้ง Wi-Fi ผ่านเว็บ",
                 fileName = "BK-ES3C28P-Satellite-factory.bin",
                 downloadUrl = "https://github.com/BellBKT/javit-phone/releases/download/bk-latest/BK-ES3C28P-Satellite-factory.bin",
                 flashOffset = 0x0L,
