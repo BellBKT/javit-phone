@@ -77,22 +77,23 @@ class Avatar3dProTest {
                 this[2] = 'T'.code.toByte()
                 this[3] = 'F'.code.toByte()
             }
-            // Simulate ADB-pushed Drive GLB in external folder
-            File(externalDir, "iron_man-hulk_buster.glb").writeBytes(fakeGlb)
+            // Simulate ADB-pushed Mixamo animated GLB in external folder
+            File(externalDir, "iron_man_hulkbuster_animated.glb").writeBytes(fakeGlb)
 
             val store = AtomicFileStore(File(dir, "avatar_catalog.json"))
             val cat = BkAvatarCatalog(internalDir, externalDir, null, store)
 
-            // 3 built-in + 1 external Hulkbuster
-            assertEquals(4, cat.avatars.value.size)
+            // 1 built-in (BK) + 1 external Hulkbuster
+            assertEquals(2, cat.avatars.value.size)
             val hulk = cat.avatars.value.first { it.displayName == "Iron Man Hulkbuster" }
+            assertTrue(hulk.subtitle.contains("7 ท่า"))
             cat.select(hulk.id)
             cat.updateTuning(hulk.id) { it.copy(scaleMultiplier = 1.25f, yawDeg = 180f, yOffset = -0.15f) }
 
             // Import another valid GLB via stream
-            val imported = cat.importGlb("bumblebee_2007_classic.glb", ByteArrayInputStream(fakeGlb))
-            assertEquals("Bumblebee 2007", imported.displayName)
-            assertEquals(5, cat.avatars.value.size)
+            val imported = cat.importGlb("gundam_unicorn_animated.glb", ByteArrayInputStream(fakeGlb))
+            assertEquals("Gundam Unicorn", imported.displayName)
+            assertEquals(3, cat.avatars.value.size)
 
             // Reject non-GLB file
             assertThrows(IllegalArgumentException::class.java) {

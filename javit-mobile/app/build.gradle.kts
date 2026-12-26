@@ -12,13 +12,23 @@ android {
         applicationId = "com.javit.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "1.2.0"
+        versionCode = 23
+        versionName = "1.3.0"
     }
 
     // Release signing comes only from the environment (CI secrets); never from a file in the repo.
+    // Debug fallback uses a deterministic debug.keystore so CI debug APKs can always update in-place.
     val keystorePath = System.getenv("JAVIT_KEYSTORE_FILE")
     signingConfigs {
+        getByName("debug") {
+            val sharedDebug = file("debug.keystore")
+            if (sharedDebug.exists()) {
+                storeFile = sharedDebug
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         if (keystorePath != null) create("release") {
             storeFile = file(keystorePath)
             storePassword = System.getenv("JAVIT_KEYSTORE_PASSWORD")

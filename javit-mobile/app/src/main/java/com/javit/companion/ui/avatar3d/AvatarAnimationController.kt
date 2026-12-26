@@ -85,6 +85,22 @@ class AvatarAnimationController(private val animator: Animator) {
         if (animator.animationCount == 1) return 0
         clipIndexByName[state.clipName]?.let { return it }
         clipIndexByName.entries.firstOrNull { it.key.contains(state.clipName) }?.let { return it.value }
+        // Semantic fallbacks for 6- or 7-clip Mixamo merged models
+        val fallbacks = when (state) {
+            AvatarAnimState.WAVING -> listOf("HAPPY", "AGREE", "SPEAKING", "IDLE")
+            AvatarAnimState.SURPRISED -> listOf("ALERT", "POINT", "HAPPY", "IDLE")
+            AvatarAnimState.CURIOUS -> listOf("THINKING", "STANDING", "LISTENING", "IDLE")
+            AvatarAnimState.SPEAKING -> listOf("TALK", "HAPPY", "AGREE", "IDLE")
+            AvatarAnimState.HAPPY -> listOf("AGREE", "LISTENING", "IDLE")
+            AvatarAnimState.ALERT -> listOf("POINT", "SPEAKING", "IDLE")
+            AvatarAnimState.THINKING -> listOf("NOD", "CURIOUS", "IDLE")
+            AvatarAnimState.LISTENING -> listOf("MUSIC", "IDLE")
+            AvatarAnimState.IDLE -> listOf("BREATH", "STAND")
+        }
+        for (fb in fallbacks) {
+            clipIndexByName[fb]?.let { return it }
+            clipIndexByName.entries.firstOrNull { it.key.contains(fb) }?.let { return it.value }
+        }
         return clipIndexByName["IDLE"] ?: 0
     }
 

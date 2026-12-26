@@ -29,8 +29,8 @@ data class BkAvatarEntry(
 
 /**
  * Multi-Avatar 3D Gallery managing:
- * - 3 built-in models (`BK 9 ท่า`, `Love Death Robots`, `Iron Man Mark XLIV`)
- * - Unlimited user-imported `.glb` models in `files/avatars/` and `externalFiles/avatars/`
+ * - Built-in `BK ต้นฉบับ (9 ท่าเต็ม)`
+ * - Unlimited user / preloaded `.glb` models in `files/avatars/` and `externalFiles/avatars/`
  * - Persistent per-avatar Auto-Fit tuning (size, height, rotation, procedural motion)
  */
 class BkAvatarCatalog(
@@ -68,10 +68,12 @@ class BkAvatarCatalog(
                 ?.forEach { file ->
                     val key = file.name.lowercase(Locale.US)
                     if (seenFiles.add(key)) {
+                        val isMixamoPack = key.contains("animated") || key.contains("mixamo")
                         found += BkAvatarEntry(
                             id = "file:${file.name}",
                             displayName = prettyDisplayName(file.name),
-                            subtitle = "${formatMb(file.length())} · โมเดลที่เพิ่มเอง",
+                            subtitle = if (isMixamoPack) "${formatMb(file.length())} · แอนิเมชันเต็มตัว 7 ท่า"
+                            else "${formatMb(file.length())} · โมเดลที่เพิ่มเอง",
                             filePath = file.absolutePath,
                             isBuiltIn = false,
                             sizeBytes = file.length()
@@ -226,22 +228,6 @@ class BkAvatarCatalog(
                 isBuiltIn = true,
                 isMixamoBk = true,
                 sizeBytes = 4_074_456L
-            ),
-            BkAvatarEntry(
-                id = "builtin:love_death",
-                displayName = "Love Death Robot (ขยับได้)",
-                subtitle = "3.3 MB · มีโครงกระดูก + แอนิเมชัน",
-                assetPath = "models/robot_love_death.glb",
-                isBuiltIn = true,
-                sizeBytes = 3_469_860L
-            ),
-            BkAvatarEntry(
-                id = "builtin:mark44",
-                displayName = "Iron Man Mark XLIV",
-                subtitle = "0.2 MB · โหลดไวสุด + โมชัน AI",
-                assetPath = "models/iron_man_mark44.glb",
-                isBuiltIn = true,
-                sizeBytes = 235_704L
             )
         )
 
