@@ -876,21 +876,21 @@ private fun AvatarLauncherSettingsPage(
             }
             Slider(
                 value = tuning.scaleMultiplier,
-                onValueChange = { s -> vm.updateSelectedAvatarTuning { it.copy(scaleMultiplier = s) } },
+                onValueChange = { s -> vm.updateAvatarTuning { it.copy(scaleMultiplier = s) } },
                 valueRange = 0.50f..1.80f
             )
             Slider(
                 value = tuning.yOffset,
-                onValueChange = { y -> vm.updateSelectedAvatarTuning { it.copy(yOffset = y) } },
+                onValueChange = { y -> vm.updateAvatarTuning { it.copy(yOffset = y) } },
                 valueRange = -0.75f..0.75f
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { vm.updateSelectedAvatarTuning { it.copy(yawDeg = (it.yawDeg + 90f) % 360f) } },
+                    onClick = { vm.updateAvatarTuning { it.copy(yawDeg = (it.yawDeg + 90f) % 360f) } },
                     modifier = Modifier.weight(1f)
                 ) { Text("หมุน 90°", fontSize = 12.sp) }
                 OutlinedButton(
-                    onClick = { vm.resetSelectedAvatarTuning() },
+                    onClick = { vm.resetAvatarTuning() },
                     modifier = Modifier.weight(1f)
                 ) { Text("รีเซ็ตพอดีจอ", fontSize = 12.sp) }
             }
