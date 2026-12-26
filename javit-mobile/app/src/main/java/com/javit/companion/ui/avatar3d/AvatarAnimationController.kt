@@ -64,9 +64,12 @@ class AvatarAnimationController(private val animator: Animator) {
     private var currentTimeSec: Float = 0f
     private var previousTimeSec: Float = 0f
     private var blendElapsedSec: Float = 0f
-    private val blendDurationSec: Float = 0.25f
+    private val blendDurationSec: Float = 0.45f
+    private var stateDwellSec: Float = 0f
+    private val minDwellSec: Float = 0.65f
 
     private var currentState: AvatarAnimState = AvatarAnimState.IDLE
+    private var pendingState: AvatarAnimState? = null
 
     val animationCount: Int = animator.animationCount
     val hasEmbeddedClips: Boolean = animationCount > 0
@@ -105,41 +108,73 @@ class AvatarAnimationController(private val animator: Animator) {
     }
 
     fun setState(target: AvatarAnimState) {
-        if (target == currentState) return
+        if (target == currentState) {
+            pendingState = null
+            return
+        }
+        // Urgent transitions (SPEAKING / ALERT) switch immediately; others respect minDwellSec to prevent twitching
+        val urgent = target == AvatarAnimState.SPEAKING || target == AvatarAnimState.ALERT
+        if (!urgent && stateDwellSec < minDwellSec) {
+            pendingState = target
+            return
+        }
+        applyTransition(target)
+    }
+
+    private fun applyTransition(target: AvatarAnimState) {
+        pendingState = null
         currentState = target
+        stateDwellSec = 0f
         val nextIdx = findClipIndex(target)
         if (nextIdx < 0 || nextIdx == currentIndex) return
         previousIndex = currentIndex
         previousTimeSec = currentTimeSec
         currentIndex = nextIdx
+        // Preserve continuous phase slightly or start cleanly without harsh snap
         currentTimeSec = 0f
         blendElapsedSec = 0f
     }
 
     fun tick(deltaSec: Float) {
         if (animator.animationCount == 0 || currentIndex < 0) return
-        // Single-clip models modulate speed slightly by state so they respond visibly to voice!
+        val rawDt = deltaSec.coerceIn(0f, 0.1f)
+        stateDwellSec += rawDt
+        val pending = pendingState
+        if (pending != null && stateDwellSec >= minDwellSec) {
+            applyTransition(pending)
+        }
+
+        // Smooth speed tuning: calm down Mixamo LISTENING ("Listening To Music") so it sways gently instead of twitching!
         val speed = if (!hasMultiClips) {
             when (currentState) {
-                AvatarAnimState.SPEAKING, AvatarAnimState.HAPPY, AvatarAnimState.WAVING -> 1.35f
-                AvatarAnimState.LISTENING, AvatarAnimState.CURIOUS -> 1.15f
-                AvatarAnimState.ALERT, AvatarAnimState.SURPRISED -> 1.55f
+                AvatarAnimState.SPEAKING, AvatarAnimState.HAPPY, AvatarAnimState.WAVING -> 1.25f
+                AvatarAnimState.LISTENING, AvatarAnimState.CURIOUS -> 0.95f
+                AvatarAnimState.ALERT, AvatarAnimState.SURPRISED -> 1.40f
                 AvatarAnimState.THINKING -> 0.70f
                 AvatarAnimState.IDLE -> 0.85f
             }
-        } else 1.0f
+        } else {
+            when (currentState) {
+                AvatarAnimState.LISTENING -> 0.72f
+                AvatarAnimState.THINKING, AvatarAnimState.CURIOUS -> 0.85f
+                else -> 1.0f
+            }
+        }
 
-        val dt = deltaSec.coerceIn(0f, 0.1f) * speed
+        val dt = rawDt * speed
         val dur = animator.getAnimationDuration(currentIndex).coerceAtLeast(0.05f)
         currentTimeSec = (currentTimeSec + dt) % dur
 
         animator.applyAnimation(currentIndex, currentTimeSec)
 
         if (previousIndex >= 0 && blendElapsedSec < blendDurationSec) {
-            blendElapsedSec += deltaSec.coerceIn(0f, 0.1f)
+            blendElapsedSec += rawDt
             val prevDur = animator.getAnimationDuration(previousIndex).coerceAtLeast(0.05f)
-            previousTimeSec = (previousTimeSec + deltaSec.coerceIn(0f, 0.1f)) % prevDur
-            val alpha = (1f - (blendElapsedSec / blendDurationSec)).coerceIn(0f, 1f)
+            previousTimeSec = (previousTimeSec + rawDt) % prevDur
+            // Smoothstep easing for silky cross-fade
+            val t = (blendElapsedSec / blendDurationSec).coerceIn(0f, 1f)
+            val smooth = t * t * (3f - 2f * t)
+            val alpha = (1f - smooth).coerceIn(0f, 1f)
             if (alpha > 0.01f) {
                 animator.applyCrossFade(previousIndex, previousTimeSec, alpha)
             } else {

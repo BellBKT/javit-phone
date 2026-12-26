@@ -28,7 +28,14 @@ import com.javit.companion.core.ai.LiveConnectionState
 import com.javit.companion.core.ai.LiveToolCall
 import com.javit.companion.core.backup.BkBackupManager
 import com.javit.companion.core.camera.BkCameraEngine
+import com.javit.companion.core.flasher.BkEspFlasher
+import com.javit.companion.core.flasher.DetectedUsbBoard
+import com.javit.companion.core.flasher.FirmwareCatalogItem
+import com.javit.companion.core.flasher.FlashProgress
 import com.javit.companion.core.hardware.BkIrBlaster
+import com.javit.companion.core.hardware.BkIrStore
+import com.javit.companion.core.hardware.CustomIrButton
+import com.javit.companion.core.hardware.CustomIrRemote
 import com.javit.companion.core.hardware.BkProximitySensor
 import com.javit.companion.core.location.BkLocationProvider
 import com.javit.companion.core.log.BkEventLog
@@ -100,7 +107,13 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     val sfx = BkSfxEngine().apply { enabled = _settings.value.sfxEnabled }
     val locationProvider = BkLocationProvider(application)
-    val irBlaster = BkIrBlaster(application, eventLog)
+    val irStore = BkIrStore(AtomicFileStore(File(application.filesDir, "ir_remotes.json")))
+    val irBlaster = BkIrBlaster(application, eventLog, irStore)
+    val espFlasher = BkEspFlasher(application)
+    private val _usbBoards = MutableStateFlow<List<DetectedUsbBoard>>(emptyList())
+    val usbBoards = _usbBoards.asStateFlow()
+    private val _flashProgress = MutableStateFlow(FlashProgress("พร้อมใช้งาน", 0))
+    val flashProgress = _flashProgress.asStateFlow()
     val backupManager = BkBackupManager(application.filesDir)
     val avatarCatalog = BkAvatarCatalog(
         internalAvatarsDir = File(application.filesDir, "avatars"),
@@ -687,6 +700,118 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 _notice.value = "ส่งสัญญาณ IR: ${r.getOrThrow()}"
             } else {
                 _notice.value = r.exceptionOrNull()?.message ?: "ส่ง IR ไม่สำเร็จ"
+            }
+        }
+    }
+
+    fun sendIrSignal(protocol: String, payload: String, freqHz: Int = 38_000, label: String = protocol) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = irBlaster.transmitSignal(protocol, payload, freqHz, label)
+            if (r.isSuccess) {
+                sfx.play(BkSfxKind.IR_SEND)
+                _notice.value = "ยิง IR แล้ว: ${r.getOrThrow()}"
+            } else {
+                _notice.value = r.exceptionOrNull()?.message ?: "ส่ง IR ไม่สำเร็จ"
+            }
+        }
+    }
+
+    fun sendCustomIrButton(remoteName: String, btn: CustomIrButton) {
+        sendIrSignal(btn.protocol, btn.payload, btn.freqHz, "$remoteName · ${btn.name}")
+    }
+
+    fun addCustomIrRemote(name: String, category: String): CustomIrRemote {
+        val r = irStore.addRemote(name, category)
+        _notice.value = "สร้างรีโมท '${r.name}' แล้ว"
+        return r
+    }
+
+    fun deleteCustomIrRemote(remoteId: String) {
+        irStore.deleteRemote(remoteId)
+        _notice.value = "ลบรีโมทแล้ว"
+    }
+
+    fun saveCustomIrButton(remoteId: String, btn: CustomIrButton) {
+        irStore.addOrUpdateButton(remoteId, btn)
+        _notice.value = "บันทึกปุ่ม '${btn.name}' แล้ว (สั่งงานด้วยเสียงได้ทันที)"
+    }
+
+    fun deleteCustomIrButton(remoteId: String, buttonId: String) {
+        irStore.deleteButton(remoteId, buttonId)
+    }
+
+    // ---- In-App ESP32 USB-OTG & Wi-Fi OTA Firmware Flasher ----
+    fun refreshUsbBoards() {
+        _usbBoards.value = espFlasher.listUsbBoards()
+    }
+
+    fun downloadAndFlashCatalogUsb(item: FirmwareCatalogItem) {
+        if (_flashProgress.value.running) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var file = espFlasher.cachedFirmwareFile(item)
+            if (file == null) {
+                val dl = espFlasher.downloadFirmware(item) { _flashProgress.value = it }
+                file = dl.getOrNull() ?: return@launch
+            }
+            val bytes = runCatching { file.readBytes() }.getOrElse {
+                _flashProgress.value = FlashProgress("อ่านไฟล์ไม่ได้", 0, error = it.message ?: "IO error")
+                return@launch
+            }
+            val res = espFlasher.flashViaUsbOtg(bytes, item.flashOffset) { _flashProgress.value = it }
+            if (res.isSuccess) {
+                sfx.play(BkSfxKind.TOOL_OK)
+                _notice.value = res.getOrThrow()
+            } else {
+                _notice.value = res.exceptionOrNull()?.message ?: "แฟลชไม่สำเร็จ"
+            }
+        }
+    }
+
+    fun downloadFirmwareOnly(item: FirmwareCatalogItem) {
+        if (_flashProgress.value.running) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = espFlasher.downloadFirmware(item) { _flashProgress.value = it }
+            _notice.value = if (res.isSuccess) "โหลด ${item.fileName} พร้อมแฟลชแล้ว"
+            else res.exceptionOrNull()?.message ?: "ดาวน์โหลดไม่สำเร็จ"
+        }
+    }
+
+    fun flashCustomBinUsb(uri: Uri, flashOffset: Long) {
+        if (_flashProgress.value.running) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = runCatching {
+                getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("เปิดไฟล์ .bin ไม่ได้")
+            }.getOrElse {
+                _flashProgress.value = FlashProgress("อ่านไฟล์ไม่ได้", 0, error = it.message ?: "Error")
+                return@launch
+            }
+            val res = espFlasher.flashViaUsbOtg(bytes, flashOffset) { _flashProgress.value = it }
+            if (res.isSuccess) {
+                sfx.play(BkSfxKind.TOOL_OK)
+                _notice.value = res.getOrThrow()
+            } else {
+                _notice.value = res.exceptionOrNull()?.message ?: "แฟลชไม่สำเร็จ"
+            }
+        }
+    }
+
+    fun flashCustomBinWifiOta(boardIp: String, uri: Uri) {
+        if (_flashProgress.value.running) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val bytes = runCatching {
+                getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("เปิดไฟล์ .bin ไม่ได้")
+            }.getOrElse {
+                _flashProgress.value = FlashProgress("อ่านไฟล์ไม่ได้", 0, error = it.message ?: "Error")
+                return@launch
+            }
+            val res = espFlasher.flashViaWifiOta(boardIp, bytes) { _flashProgress.value = it }
+            if (res.isSuccess) {
+                sfx.play(BkSfxKind.TOOL_OK)
+                _notice.value = res.getOrThrow()
+            } else {
+                _notice.value = res.exceptionOrNull()?.message ?: "อัปเดต OTA ไม่สำเร็จ"
             }
         }
     }

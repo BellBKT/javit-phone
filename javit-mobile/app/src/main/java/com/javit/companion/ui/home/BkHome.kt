@@ -205,10 +205,25 @@ fun BkHome(
         }
     }
 
+    // Anti-twitch listening hold: hold LISTENING smoothly for 1.8s after speech detected
+    // instead of rapidly flipping IDLE <-> LISTENING on every 30ms micRms noise frame!
+    var stableListening by remember { mutableStateOf(false) }
+    val micSpeechActive = effectiveListening && micRms > 0.18f
+    LaunchedEffect(effectiveListening, micSpeechActive) {
+        if (!effectiveListening) {
+            stableListening = false
+        } else if (micSpeechActive) {
+            stableListening = true
+        } else if (stableListening) {
+            delay(1800L)
+            stableListening = false
+        }
+    }
+
     val anim = when {
         liveSpeaking -> AvatarAnimState.SPEAKING
         busy || isLiveConnecting -> AvatarAnimState.THINKING
-        effectiveListening && micRms > 0.12f -> AvatarAnimState.LISTENING
+        stableListening -> AvatarAnimState.LISTENING
         transientPose != null -> transientPose!!
         else -> AvatarAnimState.from(device, boardTalking, boardSpeaking)
     }

@@ -1,10 +1,22 @@
-# เครดิต / Credits
+# 🙏 Credits & Acknowledgments
 
-| ส่วน | เจ้าของ | สัญญาอนุญาต |
-|---|---|---|
-| `firmware/` ซอร์สโค้ด ESP32-S3 | [skyliner2008/PersonalAIBot-ESP32-Code](https://github.com/skyliner2008/PersonalAIBot-ESP32-Code) | MIT (`firmware/LICENSE`) |
-| เฟิร์มแวร์สำเร็จรูป `.bin` แอป และคู่มือ (ลิงก์เท่านั้น ไม่ได้คัดลอกไฟล์) | [skyliner2008/PersonalAIBot-ESP32](https://github.com/skyliner2008/PersonalAIBot-ESP32/releases) | ตามที่เจ้าของกำหนด |
-| โมเดลคำปลุก ESP-SR `firmware/models/` | Espressif | `firmware/models/LICENSE-esp-sr.txt` |
-| ชุดหุ่นยนต์ `es3c28p-robot/` | ใช้กับ [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) | xiaozhi-esp32 เป็น MIT |
+**BK Phone Main (javit-phone)** builds upon and integrates inspiration, protocols, and open-source tools from the following projects and communities:
 
-ขอบคุณ skyliner2008 ที่แบ่งปันโค้ด
+## Hardware, Firmware & Reference Architectures
+- **[PersonalAIBot-ESP32](https://github.com/skyliner2008/PersonalAIBot-ESP32)** (`skyliner2008`) — Reference hardware pinouts for the **ES3C28P** (ESP32-S3-N16R8 + ILI9341 + FT6336G + ES8311 + FM8002E), proven ES8311 anti-mute register initialization (`T208`), and inspiration for in-app Android USB-OTG/Wi-Fi ESP32 firmware flashing.
+- **[javit-robot-es3c28p](https://github.com/BellBKT/javit-robot-es3c28p)** (`BellBKT`) — Original ES3C28P AI robot firmware, **JAVIT Satellite** (`ESP32-S3 Super Mini` + `INMP441` + `MAX98357A` + `SSD1306`) UDP `:47810` / `:47811` voice protocol (`SatelliteProtocol.h`), and original companion app foundation.
+- **[Espressif Systems](https://github.com/espressif/esptool)** — ESP32-S3 ROM Bootloader SLIP serial flashing specification (`esptool`).
+- **[pioarduino / platform-espressif32](https://github.com/pioarduino/platform-espressif32)** — Arduino-ESP32 3.3.x / ESP-IDF 5.5 PlatformIO build toolchain.
+- **[LovyanGFX](https://github.com/lovyan03/LovyanGFX)** (`lovyan03`) — High-speed SPI display driver for the ES3C28P 2.8" ILI9341 LCD.
+
+## Android App, AI, 3D & Cloud Services
+- **Google Gemini Live API** — Real-time 24kHz multimodal audio + live camera vision + tool calling.
+- **[Google Filament](https://github.com/google/filament)** — Real-time physically-based 3D glTF/GLB renderer for Android (`filament-android`, `gltfio-android`).
+- **Adobe Mixamo** — Skeletal rigging and humanoid animation clips for `.glb` robot avatars.
+- **FBX2glTF & glTF-Transform** — Pipeline for converting & merging multi-clip Mixamo `.fbx` animations into normalized `.glb` files.
+- **Android Jetpack Compose, Material 3, OkHttp, AndroidX DataStore & Android Keystore**.
+- **Tuya IoT Cloud OpenAPI** — Smart home lighting & switch control.
+- **Open-Meteo, Bangchak Oil API, GoldTraders / Thai Gold API, Wikipedia & Google News RSS** — Real-time local weather, fuel, gold, and web knowledge tools.
+
+## License
+See [LICENSE](LICENSE) for full repository licensing terms.

@@ -1,16 +1,8 @@
-name: Build JAVIT Mobile Companion APK
+name: Build BK Phone Companion APK & ES3C28P Satellite Firmware
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "เวอร์ชันแอป เช่น 0.1.0 (เว้นว่าง = build อย่างเดียว โหลดได้จาก Artifacts)"
-        required: false
-        default: ""
   push:
-    paths:
-      - "javit-mobile/**"
-      - ".github/workflows/android-companion.yml"
 
 permissions:
   contents: write
@@ -30,7 +22,6 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      # runs without secrets, so compile errors show up before signing is set up
       - name: Unit tests and compile
         working-directory: javit-mobile
         run: |
@@ -56,41 +47,102 @@ jobs:
           JAVIT_KEY_PASSWORD: ${{ secrets.JAVIT_KEY_PASSWORD }}
         run: |
           for v in KEYSTORE_B64 JAVIT_KEYSTORE_PASSWORD JAVIT_KEY_ALIAS JAVIT_KEY_PASSWORD; do
-            if [ -z "${!v}" ]; then echo "::notice::No signing secrets, building a debug APK"; exit 0; fi
+            if [ -z "${!v}" ]; then echo "::notice::Using persistent debug.keystore for in-place updates"; exit 0; fi
           done
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/javit-release.jks"
           echo "JAVIT_KEYSTORE_FILE=$RUNNER_TEMP/javit-release.jks" >> "$GITHUB_ENV"
 
-      - name: Release APK
+      - name: Build APK
         working-directory: javit-mobile
         env:
           JAVIT_KEYSTORE_PASSWORD: ${{ secrets.JAVIT_KEYSTORE_PASSWORD }}
           JAVIT_KEY_ALIAS: ${{ secrets.JAVIT_KEY_ALIAS }}
           JAVIT_KEY_PASSWORD: ${{ secrets.JAVIT_KEY_PASSWORD }}
         run: |
-          # without the signing secrets fall back to a debug build: installable, but not updatable in place
           if [ -n "$JAVIT_KEYSTORE_FILE" ]; then gradle assembleRelease --no-daemon; else gradle assembleDebug --no-daemon; fi
 
-      - name: Rename APK
+      - name: Prepare APK artifact
         run: |
           mkdir -p dist-apk
           f=javit-mobile/app/build/outputs/apk/release/app-release.apk
-          name=BK.apk
           if [ ! -f "$f" ]; then f=javit-mobile/app/build/outputs/apk/debug/app-debug.apk; fi
-          cp "$f" "dist-apk/$name"
-          cd dist-apk && sha256sum *.apk > SHA256SUMS.txt && ls -lh
+          cp "$f" "dist-apk/BK.apk"
+          ls -lh dist-apk/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: javit-mobile-companion-apk
+          name: bk-apk
           path: dist-apk/*
           if-no-files-found: error
 
-      - name: Publish download link
+  build-es3c28p-satellite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install platformio esptool
+
+      - name: Build ES3C28P 2.8" Satellite Firmware
+        working-directory: firmware/es3c28p-satellite
+        run: |
+          set -e
+          pio run -e es3c28p_satellite
+          B=.pio/build/es3c28p_satellite
+          BOOT_APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)
+          mkdir -p dist-fw
+          python -m esptool --chip esp32s3 merge-bin -o "dist-fw/BK-ES3C28P-Satellite-factory.bin" \
+            --flash-mode qio --flash-size 16MB \
+            0x0 "$B/bootloader.bin" \
+            0x8000 "$B/partitions.bin" \
+            0xe000 "$BOOT_APP0" \
+            0x10000 "$B/firmware.bin"
+          cp "$B/firmware.bin" "dist-fw/BK-ES3C28P-Satellite-app.bin"
+          ls -lh dist-fw/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bk-es3c28p-satellite-fw
+          path: firmware/es3c28p-satellite/dist-fw/*
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-apk, build-es3c28p-satellite]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bk-apk
+          path: dist-all
+      - uses: actions/download-artifact@v4
+        with:
+          name: bk-es3c28p-satellite-fw
+          path: dist-all
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist-all
+          sha256sum BK.apk BK-ES3C28P-Satellite-factory.bin BK-ES3C28P-Satellite-app.bin > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish bk-latest rolling release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: bk-latest
           target_commitish: ${{ github.sha }}
-          name: BK latest
+          name: BK Latest (Android APK + ES3C28P Satellite Firmware)
           prerelease: true
-          files: dist-apk/*
+          body_path: docs/RELEASE_NOTES_v1.4.0.md
+          files: dist-all/*
+
+      - name: Publish official versioned release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "BK ${{ github.ref_name }} — Phone Main AI Companion + ES3C28P Satellite"
+          make_latest: "true"
+          prerelease: false
+          body_path: docs/RELEASE_NOTES_v1.4.0.md
+          files: dist-all/*

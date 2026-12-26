@@ -38,7 +38,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.javit.companion.core.flasher.BkEspFlasher
 import com.javit.companion.core.hardware.BkIrBlaster
+import com.javit.companion.core.hardware.BkIrStore
+import com.javit.companion.core.hardware.CustomIrButton
 import com.javit.companion.data.model.ConnectionStatus
 import com.javit.companion.data.model.DeviceState
 import com.javit.companion.data.model.DiscoveredBoard
@@ -67,8 +70,9 @@ private enum class SettingsPage(
     HUD_CAMERA("ธีม HUD · นาฬิกา · กล้อง AI", Icons.Default.Palette),
     TUYA("Tuya Smart Home (ไฟบ้าน)", Icons.Default.Lightbulb),
     ROUTINES("Routines · ตั้งเวลาอัตโนมัติ", Icons.Default.AutoAwesome),
-    IR_BLASTER("รีโมตอินฟราเรด (IR Blaster)", Icons.Default.SettingsRemote),
+    IR_BLASTER("รีโมตอินฟราเรด · สร้างรีโมตเอง", Icons.Default.SettingsRemote),
     SATELLITE("บอร์ดรอง ESP32 · บอร์ดเดิม", Icons.Default.Sensors),
+    ESP_FLASHER("แฟลชเฟิร์มแวร์ ESP32 (USB / Wi-Fi)", Icons.Default.SystemUpdate),
     WEB_BACKUP("Web Studio · สำรองข้อมูล ZIP", Icons.Default.Computer),
     DATA_LOG("Data Log ระบบ (bk_log.jsonl)", Icons.Default.Terminal)
 }
@@ -107,6 +111,8 @@ fun SystemControlCenter(
     val routines by vm.routineStore.routines.collectAsState()
     val studioRunning by vm.webStudioRunning.collectAsState()
     val studioUrl by vm.webStudioUrl.collectAsState()
+    val customRemotes by vm.irStore.remotes.collectAsState()
+    val usbBoards by vm.usbBoards.collectAsState()
     val hasIr = remember { vm.irBlaster.hasIrEmitter() }
     val isLauncher = remember { isDefaultHomeLauncher(context) }
 
@@ -253,7 +259,7 @@ fun SystemControlCenter(
                     icon = SettingsPage.IR_BLASTER.icon,
                     tint = BkColors.Cyan,
                     title = SettingsPage.IR_BLASTER.titleTh,
-                    subtitle = if (hasIr) "พบหลอด IR ในตัวเครื่องพร้อมยิงรีโมต" else "อุปกรณ์นี้ไม่มีหลอด IR",
+                    subtitle = if (hasIr) "รีโมตของฉัน ${customRemotes.size} ชุด · สแกนหารหัสยี่ห้อทั่วไป" else "อุปกรณ์นี้ไม่มีหลอด IR",
                     active = hasIr,
                     onClick = { activePage = SettingsPage.IR_BLASTER }
                 )
@@ -266,6 +272,19 @@ fun SystemControlCenter(
                     else "ปิดอยู่ · อุปกรณ์เสริม: ${status.labelTh}",
                     active = satRunning && onlineSats > 0,
                     onClick = { activePage = SettingsPage.SATELLITE }
+                )
+
+                SettingsHubRow(
+                    icon = SettingsPage.ESP_FLASHER.icon,
+                    tint = BkColors.Emerald,
+                    title = SettingsPage.ESP_FLASHER.titleTh,
+                    subtitle = if (usbBoards.isNotEmpty()) "พบ USB-OTG ${usbBoards.size} บอร์ด · พร้อมแฟลช"
+                    else "แฟลช ES3C28P Satellite & S3 Super Mini ผ่านมือถือ",
+                    active = usbBoards.isNotEmpty(),
+                    onClick = {
+                        vm.refreshUsbBoards()
+                        activePage = SettingsPage.ESP_FLASHER
+                    }
                 )
 
                 SettingsHubRow(
@@ -372,6 +391,7 @@ fun SystemControlCenter(
                             boards = boards,
                             scanning = scanning
                         )
+                        SettingsPage.ESP_FLASHER -> EspFlasherSettingsPage(vm = vm)
                         SettingsPage.WEB_BACKUP -> WebBackupSettingsPage(
                             vm = vm,
                             context = context,
@@ -1201,52 +1221,550 @@ private fun RoutinesSettingsPage(vm: JavitViewModel) {
 }
 
 // =========================================================================
-// PAGE 7: XIAOMI 11T PRO IR BLASTER
+// PAGE 7: PRO CUSTOM IR REMOTE STUDIO + GENERIC AUTO-SCAN FINDER (C2 PRO)
 // =========================================================================
 @Composable
 private fun IrBlasterSettingsPage(vm: JavitViewModel, hasIr: Boolean) {
-    var rawNecInput by remember { mutableStateOf("") }
-    BkHudCard(active = hasIr, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(Icons.Default.SettingsRemote, "รีโมตอินฟราเรดในตัวเครื่อง (IR Blaster C2)", BkColors.Cyan)
-            Text(
-                if (hasIr) "พบหลอดส่ง IR Blaster บนหัวเครื่องพร้อมใช้งาน — หันหัวเครื่องไปที่ทีวี/พัดลม/แอร์"
-                else "ไม่พบฮาร์ดแวร์ IR Blaster บนอุปกรณ์นี้",
-                fontSize = 12.sp,
-                color = if (hasIr) BkColors.Emerald else BkColors.Amber
+    val remotes by vm.irStore.remotes.collectAsState()
+    val notice by vm.notice.collectAsState()
+    var irTab by remember { mutableIntStateOf(0) } // 0=My Remotes, 1=Auto-Scan Generic, 2=Guide
+    var selectedRemoteId by remember(remotes) { mutableStateOf(remotes.firstOrNull()?.id ?: "") }
+    val selectedRemote = remotes.firstOrNull { it.id == selectedRemoteId } ?: remotes.firstOrNull()
+
+    // Add Remote inline state
+    var newRemoteName by remember { mutableStateOf("") }
+    var newRemoteCat by remember { mutableStateOf("fan") }
+
+    // Add Button inline state
+    var showAddBtn by remember { mutableStateOf(false) }
+    var btnName by remember { mutableStateOf("") }
+    var btnProto by remember { mutableStateOf("nec") }
+    var btnPayload by remember { mutableStateOf("") }
+    var btnFreq by remember { mutableStateOf("38000") }
+
+    // Auto-Scan Finder state
+    var scanCat by remember { mutableStateOf("fan") }
+    val scanPool = remember(scanCat) { BkIrStore.GENERIC_SCAN_BANK.filter { it.category == scanCat } }
+    var scanIdx by remember(scanCat) { mutableIntStateOf(0) }
+    val curCandidate = scanPool.getOrNull(scanIdx.coerceIn(0, (scanPool.size - 1).coerceAtLeast(0)))
+    var saveBtnLabel by remember(curCandidate) { mutableStateOf(curCandidate?.suggestedBtnName ?: "เปิด/ปิด") }
+
+    // Mode tabs
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0 to "รีโมตของฉัน (${remotes.size})", 1 to "สแกนยี่ห้อทั่วไป", 2 to "วิธีหารหัส").forEach { (idx, lbl) ->
+            FilterChip(
+                selected = irTab == idx,
+                onClick = { irTab = idx },
+                label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                modifier = Modifier.weight(1f)
             )
-            listOf(
-                listOf("tv_samsung_power", "tv_lg_power", "tv_sony_power"),
-                listOf("tv_tcl_power", "fan_hatari_power", "fan_hatari_speed")
-            ).forEach { rowIds ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    rowIds.forEach { pid ->
-                        val preset = BkIrBlaster.PRESETS.firstOrNull { it.id == pid }
-                        if (preset != null) {
-                            OutlinedButton(
-                                onClick = { vm.sendIrPreset(preset.id) },
-                                enabled = hasIr,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(preset.labelTh.replace(" เปิด/ปิด", ""), fontSize = 11.sp, maxLines = 1)
+        }
+    }
+
+    if (!hasIr) {
+        BkHudCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "ไม่พบหลอดส่ง IR Blaster บนอุปกรณ์นี้ (Xiaomi 11T Pro มีหลอดส่ง IR อยู่ด้านบนหัวเครื่อง)",
+                color = BkColors.Amber,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(14.dp)
+            )
+        }
+    }
+    if (notice.isNotEmpty()) {
+        Text(notice, fontSize = 12.sp, color = BkColors.Emerald, modifier = Modifier.padding(horizontal = 4.dp))
+    }
+
+    when (irTab) {
+        0 -> {
+            // ---- TAB 0: MY CUSTOM REMOTES & CUSTOM BUTTONS ----
+            BkHudCard(active = remotes.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(Icons.Default.SettingsRemote, "รีโมตที่คุณสร้างเอง (สั่งด้วยเสียงได้ทุกปุ่ม!)", BkColors.Cyan)
+                    if (remotes.isEmpty()) {
+                        Text(
+                            "ยังไม่มีรีโมตที่สร้างเอง — สร้างรีโมตด้านล่าง หรือกดแท็บ \"สแกนยี่ห้อทั่วไป\" เพื่อลองยิงหารหัสพัดลม/ทีวี/ไฟ LED ได้เลย",
+                            fontSize = 12.sp,
+                            color = BkColors.TextSecondary
+                        )
+                    } else {
+                        // Remote selector strip
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            remotes.take(4).forEach { rem ->
+                                FilterChip(
+                                    selected = selectedRemote?.id == rem.id,
+                                    onClick = { selectedRemoteId = rem.id },
+                                    label = { Text("${rem.name} (${rem.buttons.size})", fontSize = 11.sp, maxLines = 1) }
+                                )
+                            }
+                        }
+                        if (remotes.size > 4) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                remotes.drop(4).forEach { rem ->
+                                    FilterChip(
+                                        selected = selectedRemote?.id == rem.id,
+                                        onClick = { selectedRemoteId = rem.id },
+                                        label = { Text("${rem.name} (${rem.buttons.size})", fontSize = 11.sp, maxLines = 1) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedRemote != null) {
+                        HorizontalDivider(color = BkColors.Border)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("ปุ่มใน \"${selectedRemote.name}\":", fontWeight = FontWeight.Bold, color = BkColors.TextPrimary, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(onClick = { showAddBtn = !showAddBtn }) {
+                                    Text(if (showAddBtn) "ปิดฟอร์ม" else "+ เพิ่มปุ่มเอง", fontSize = 11.sp)
+                                }
+                                IconButton(
+                                    onClick = { vm.deleteCustomIrRemote(selectedRemote.id) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "ลบรีโมต", tint = BkColors.Crimson, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        if (selectedRemote.buttons.isEmpty()) {
+                            Text("ยังไม่มีปุ่มในรีโมตนี้ กด \"+ เพิ่มปุ่มเอง\" หรือไปแท็บ \"สแกนยี่ห้อทั่วไป\" แล้วกดบันทึกเข้ามาได้เลย", fontSize = 11.sp, color = BkColors.TextSecondary)
+                        } else {
+                            selectedRemote.buttons.chunked(2).forEach { pair ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    pair.forEach { btn ->
+                                        Surface(
+                                            color = Color(0xFF071B36),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f).clickable(enabled = hasIr) {
+                                                vm.sendCustomIrButton(selectedRemote.name, btn)
+                                            }
+                                        ) {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(btn.name, color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                                                    Text("${btn.protocol.uppercase()} · ${btn.payload.take(14)}", color = BkColors.TextSecondary, fontSize = 9.sp, maxLines = 1)
+                                                }
+                                                IconButton(
+                                                    onClick = { vm.deleteCustomIrButton(selectedRemote.id, btn.id) },
+                                                    modifier = Modifier.size(22.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "ลบปุ่ม", tint = BkColors.TextSecondary, modifier = Modifier.size(14.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        if (showAddBtn) {
+                            HorizontalDivider(color = BkColors.Border)
+                            Text("เพิ่มปุ่มใหม่ใน \"${selectedRemote.name}\":", fontSize = 12.sp, color = BkColors.Emerald, fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(
+                                value = btnName,
+                                onValueChange = { btnName = it },
+                                label = { Text("ชื่อปุ่ม (เช่น เปิด/ปิด, ส่าย, เบอร์ 2, เพิ่มเสียง)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text("รูปแบบรหัสสัญญาณ:", fontSize = 11.sp, color = BkColors.TextSecondary)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("nec" to "NEC Hex", "nec_addr_cmd" to "Addr:Cmd", "pronto" to "Pronto", "raw" to "Raw µs").forEach { (pid, plbl) ->
+                                    FilterChip(
+                                        selected = btnProto == pid,
+                                        onClick = { btnProto = pid },
+                                        label = { Text(plbl, fontSize = 10.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            val hint = when (btnProto) {
+                                "nec" -> "เช่น 0x00FF807F"
+                                "nec_addr_cmd" -> "เช่น 00:45 (Address:Command)"
+                                "pronto" -> "วางรหัส 0000 006D ... จากเว็บ IRDB"
+                                else -> "เช่น 9000,4500,562,1687,562"
+                            }
+                            OutlinedTextField(
+                                value = btnPayload,
+                                onValueChange = { btnPayload = it },
+                                label = { Text("รหัส IR ($hint)") },
+                                singleLine = btnProto != "pronto" && btnProto != "raw",
+                                maxLines = 3,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = btnFreq,
+                                onValueChange = { btnFreq = it },
+                                label = { Text("ความถี่พาหะ Hz (มาตรฐาน 38000)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.sendIrSignal(btnProto, btnPayload, btnFreq.toIntOrNull() ?: 38_000, btnName.ifBlank { "ทดสอบ" })
+                                    },
+                                    enabled = hasIr && btnPayload.isNotBlank(),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("ยิงทดสอบ", fontSize = 12.sp) }
+                                Button(
+                                    onClick = {
+                                        vm.saveCustomIrButton(
+                                            selectedRemote.id,
+                                            CustomIrButton(
+                                                name = btnName.trim().ifBlank { "ปุ่มใหม่" },
+                                                protocol = btnProto,
+                                                payload = btnPayload.trim(),
+                                                freqHz = btnFreq.toIntOrNull() ?: 38_000
+                                            )
+                                        )
+                                        btnName = ""; btnPayload = ""; showAddBtn = false
+                                    },
+                                    enabled = btnName.isNotBlank() && btnPayload.isNotBlank(),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("บันทึกปุ่มนี้", fontSize = 12.sp) }
                             }
                         }
                     }
                 }
             }
+
+            // Create New Remote Card
+            BkHudCard(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(Icons.Default.AddCircleOutline, "สร้างชุดรีโมตใหม่", BkColors.Emerald)
+                    OutlinedTextField(
+                        value = newRemoteName,
+                        onValueChange = { newRemoteName = it },
+                        label = { Text("ชื่อรีโมต (เช่น พัดลมห้องนอน, ทีวีห้องรับแขก, ไฟเส้น)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        BkIrStore.CATEGORIES.take(4).forEach { (cid, clbl) ->
+                            FilterChip(
+                                selected = newRemoteCat == cid,
+                                onClick = { newRemoteCat = cid },
+                                label = { Text(clbl.replace("ทั่วไป", ""), fontSize = 10.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val created = vm.addCustomIrRemote(newRemoteName, newRemoteCat)
+                            selectedRemoteId = created.id
+                            newRemoteName = ""
+                            showAddBtn = true
+                        },
+                        enabled = newRemoteName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("+ สร้างรีโมตนี้") }
+                }
+            }
+        }
+
+        1 -> {
+            // ---- TAB 1: AUTO-SCAN CODE FINDER FOR GENERIC / UNBRANDED APPLIANCES ----
+            BkHudCard(active = hasIr, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeader(Icons.Default.Radar, "ตัวช่วยสแกนหารหัสยี่ห้อทั่วไป / โนเนม", BkColors.Emerald)
+                    Text(
+                        "หันหัวเครื่องไปที่พัดลม/ทีวี/ไฟ LED แล้วกด \"ยิงลองรหัสนี้\" ไล่ทีละชุด พอเครื่องตอบสนอง (เปิด/ปิด/มีเสียงติ๊ด) กด \"ใช้ได้! บันทึกเป็นปุ่มนี้\" ได้ทันที",
+                        fontSize = 11.sp,
+                        color = BkColors.TextSecondary
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("fan" to "พัดลม", "tv" to "ทีวี", "led" to "ไฟ LED", "box" to "กล่อง PSI", "ac" to "แอร์").forEach { (cid, clbl) ->
+                            FilterChip(
+                                selected = scanCat == cid,
+                                onClick = { scanCat = cid; scanIdx = 0 },
+                                label = { Text(clbl, fontSize = 10.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    if (curCandidate != null) {
+                        Surface(color = Color(0xFF06162E), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("รหัสที่ ${scanIdx + 1} / ${scanPool.size}", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text(curCandidate.labelTh, color = BkColors.TextPrimary, fontSize = 12.sp)
+                                Text("${curCandidate.protocol.uppercase()} · ${curCandidate.payload} · ${curCandidate.freqHz}Hz", color = BkColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { scanIdx = if (scanIdx > 0) scanIdx - 1 else scanPool.lastIndex },
+                                modifier = Modifier.weight(0.8f)
+                            ) { Text("◀ ก่อนหน้า", fontSize = 11.sp) }
+                            Button(
+                                onClick = {
+                                    vm.sendIrSignal(curCandidate.protocol, curCandidate.payload, curCandidate.freqHz, curCandidate.labelTh)
+                                },
+                                enabled = hasIr,
+                                modifier = Modifier.weight(1.4f)
+                            ) { Text("ยิงลองรหัสนี้!", fontSize = 12.sp) }
+                            OutlinedButton(
+                                onClick = { scanIdx = (scanIdx + 1) % scanPool.size },
+                                modifier = Modifier.weight(0.8f)
+                            ) { Text("ถัดไป ▶", fontSize = 11.sp) }
+                        }
+
+                        HorizontalDivider(color = BkColors.Border)
+                        OutlinedTextField(
+                            value = saveBtnLabel,
+                            onValueChange = { saveBtnLabel = it },
+                            label = { Text("ตั้งชื่อปุ่มที่จะบันทึก (เช่น เปิด/ปิด, ส่าย, เบอร์ 1)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                val target = selectedRemote ?: vm.addCustomIrRemote(
+                                    BkIrStore.CATEGORIES.firstOrNull { it.first == scanCat }?.second ?: "รีโมตของฉัน",
+                                    scanCat
+                                ).also { selectedRemoteId = it.id }
+                                vm.saveCustomIrButton(
+                                    target.id,
+                                    CustomIrButton(
+                                        name = saveBtnLabel.trim().ifBlank { curCandidate.suggestedBtnName },
+                                        protocol = curCandidate.protocol,
+                                        payload = curCandidate.payload,
+                                        freqHz = curCandidate.freqHz
+                                    )
+                                )
+                                irTab = 0
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ใช้ได้! บันทึกเข้า \"${selectedRemote?.name ?: "รีโมตใหม่"}\"", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> {
+            // ---- TAB 2: HARDWARE HONESTY + HOW TO FIND CODES ----
+            BkHudCard(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeader(Icons.Default.Info, "ทำไมมือถือเรียนรู้จากรีโมตจริงโดยตรงไม่ได้ & วิธีหารหัสยี่ห้อทั่วไป", BkColors.Amber)
+                    Text(
+                        "• ฮาร์ดแวร์ Xiaomi 11T Pro มีเฉพาะ \"หลอดส่ง IR (Transmitter)\" ไม่มีตัวรับแสงอินฟราเรด (IR Receiver) ในตัวเครื่อง จึงไม่สามารถจ่อรีโมตจริงใส่หัวมือถือเพื่อก๊อปปี้สัญญาณได้โดยตรง (เป็นข้อจำกัดทางฮาร์ดแวร์ของมือถือทุกรุ่น)\n\n" +
+                            "• วิธีแก้ที่ใช้งานได้จริงทันที:\n" +
+                            "  1) ใช้แท็บ \"สแกนยี่ห้อทั่วไป\" ในหน้านี้ ไล่ยิงรหัสมาตรฐาน NEC ของพัดลม/ทีวี/ไฟ LED/กล่อง PSI ไทย-จีน พอติดกดบันทึกเป็นปุ่มตั้งชื่อเองได้ทันที\n" +
+                            "  2) ก๊อปรหัส Pronto Hex หรือ NEC Address:Command จากฐานข้อมูลฟรีเช่น Flipper-IRDB / RemoteCentral มาวางในแท็บ \"รีโมตของฉัน\" → กด \"ยิงทดสอบ\" → บันทึก\n" +
+                            "  3) หากอยากก๊อปปี้รีโมตจริงทุกปุ่ม สามารถต่อเซ็นเซอร์รับ IR ราคา 15 บาท (VS1838B) เข้ากับบอร์ด ESP32 เพื่ออ่านรหัส NEC Hex แล้วนำมากรอกลง BK ได้ 100%\n\n" +
+                            "• ทุกปุ่มที่คุณบันทึกใน \"รีโมตของฉัน\" สามารถสั่งงานด้วยเสียงได้ทันที เช่น \"เปิดพัดลมห้องนอน\" หรือ \"กดปุ่มส่าย\"!",
+                        fontSize = 12.sp,
+                        color = BkColors.TextPrimary,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// PAGE 11: IN-APP ESP32 USB-OTG & WI-FI OTA FIRMWARE FLASHER
+// =========================================================================
+@Composable
+private fun EspFlasherSettingsPage(vm: JavitViewModel) {
+    val usbBoards by vm.usbBoards.collectAsState()
+    val progress by vm.flashProgress.collectAsState()
+    val satPeers by vm.satellitePeers.collectAsState()
+    val notice by vm.notice.collectAsState()
+
+    var customOffsetFactory by remember { mutableStateOf(true) }
+    var otaIpInput by remember(satPeers) {
+        mutableStateOf(satPeers.firstOrNull { it.isOnline() }?.ip ?: "")
+    }
+    var showGuide by remember { mutableStateOf(false) }
+
+    val usbBinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.flashCustomBinUsb(uri, if (customOffsetFactory) 0x0L else 0x10000L)
+    }
+    val otaBinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.flashCustomBinWifiOta(otaIpInput, uri)
+    }
+
+    // 1. Live USB-OTG Board Detection + Progress
+    BkHudCard(active = usbBoards.isNotEmpty() || progress.running, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                SectionHeader(Icons.Default.Usb, "แฟลชบอร์ด ESP32 ผ่านสาย USB-OTG", BkColors.Emerald)
+                OutlinedButton(
+                    onClick = { vm.refreshUsbBoards() },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) { Text("สแกน USB", fontSize = 11.sp) }
+            }
+
+            if (usbBoards.isEmpty()) {
+                Text(
+                    "ยังไม่พบบอร์ด ESP32 บนพอร์ต USB-OTG\nเสียบสาย USB-C ↔ USB-C (หรือหัวแปลง OTG) จากมือถือไปที่บอร์ด ES3C28P หรือ ESP32-S3 Super Mini แล้วกด \"สแกน USB\"",
+                    fontSize = 11.sp,
+                    color = BkColors.Amber,
+                    lineHeight = 16.sp
+                )
+            } else {
+                usbBoards.forEach { b ->
+                    Text("🟢 ${b.labelTh}", fontSize = 12.sp, color = BkColors.Emerald, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // Progress bar
+            if (progress.running || progress.percent > 0 || progress.error.isNotEmpty()) {
+                HorizontalDivider(color = BkColors.Border)
+                Text(
+                    progress.stage,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = when {
+                        progress.error.isNotEmpty() -> BkColors.Crimson
+                        progress.done -> BkColors.Emerald
+                        else -> BkColors.Cyan
+                    }
+                )
+                if (progress.detail.isNotEmpty()) {
+                    Text(progress.detail, fontSize = 11.sp, color = BkColors.TextSecondary, fontFamily = FontFamily.Monospace)
+                }
+                if (progress.error.isNotEmpty()) {
+                    Text("❌ ${progress.error}", fontSize = 11.sp, color = BkColors.Crimson)
+                }
+                LinearProgressIndicator(
+                    progress = { (progress.percent / 100f).coerceIn(0f, 1f) },
+                    color = if (progress.done) BkColors.Emerald else BkColors.Cyan,
+                    trackColor = Color(0xFF0E223D),
+                    modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))
+                )
+            }
+            if (notice.isNotEmpty()) Text(notice, fontSize = 11.sp, color = BkColors.Amber)
+        }
+    }
+
+    // 2. Built-in Firmware Catalog (1-Tap Download & Flash!)
+    BkHudCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeader(Icons.Default.Memory, "คลังเฟิร์มแวร์พร้อมแฟลช (4 รุ่น)", BkColors.Cyan)
+            BkEspFlasher.FIRMWARE_CATALOG.forEach { item ->
+                val cached = remember(progress.done, item.id) { vm.espFlasher.cachedFirmwareFile(item) }
+                Surface(color = Color(0xFF06162E), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(item.titleTh, color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(item.boardTh, color = BkColors.TextPrimary, fontSize = 11.sp)
+                        Text(item.descriptionTh, color = BkColors.TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+                        Text(
+                            if (cached != null) "✅ โหลดเก็บในเครื่องแล้ว (${cached.length() / 1024} KB) · Offset 0x${item.flashOffset.toString(16)}"
+                            else "☁️ พร้อมดาวน์โหลดจาก GitHub · Offset 0x${item.flashOffset.toString(16)}",
+                            color = if (cached != null) BkColors.Emerald else BkColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.downloadFirmwareOnly(item) },
+                                enabled = !progress.running,
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (cached != null) "โหลดใหม่" else "ดาวน์โหลดเก็บไว้", fontSize = 11.sp) }
+                            Button(
+                                onClick = { vm.downloadAndFlashCatalogUsb(item) },
+                                enabled = !progress.running,
+                                modifier = Modifier.weight(1.2f)
+                            ) { Text("⚡ แฟลช USB-OTG", fontSize = 11.sp) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Flash Custom .bin via USB-OTG or Wi-Fi OTA
+    BkHudCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeader(Icons.Default.UploadFile, "เลือกไฟล์ .bin เอง (USB-OTG & Wi-Fi OTA)", BkColors.Sky)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = customOffsetFactory,
+                    onClick = { customOffsetFactory = true },
+                    label = { Text("Factory 0x0 (แนะนำ)", fontSize = 11.sp) },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = !customOffsetFactory,
+                    onClick = { customOffsetFactory = false },
+                    label = { Text("App 0x10000", fontSize = 11.sp) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Button(
+                onClick = { usbBinPicker.launch(arrayOf("*/*")) },
+                enabled = !progress.running,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("เลือกไฟล์ .bin แฟลชผ่านสาย USB-OTG") }
+
+            HorizontalDivider(color = BkColors.Border)
+            Text("อัปเดตไร้สายผ่าน Wi-Fi OTA (ใช้ไฟล์ -app.bin):", fontSize = 12.sp, color = BkColors.TextSecondary)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = rawNecInput,
-                    onValueChange = { rawNecInput = it },
-                    label = { Text("ส่งรหัส NEC Hex เอง (เช่น 0x20DF10EF)") },
+                    value = otaIpInput,
+                    onValueChange = { otaIpInput = it },
+                    label = { Text("IP บอร์ด (เช่น 192.168.1.50)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 Button(
-                    onClick = { vm.sendIrRawNec(rawNecInput) },
-                    enabled = hasIr && rawNecInput.isNotBlank()
-                ) { Text("ยิง IR") }
+                    onClick = { otaBinPicker.launch(arrayOf("*/*")) },
+                    enabled = !progress.running && otaIpInput.isNotBlank()
+                ) { Text("ส่ง OTA") }
+            }
+        }
+    }
+
+    // 4. Built-in Thai Flashing & Wiring Guide
+    BkHudCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().clickable { showGuide = !showGuide },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeader(Icons.Default.MenuBook, "คู่มือการแฟลชและการต่อสายบอร์ดรอง", BkColors.Amber)
+                Icon(
+                    if (showGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = BkColors.TextSecondary
+                )
+            }
+            if (showGuide) {
+                Text(
+                    "1) วิธีแฟลชผ่านมือถือ (USB-OTG):\n" +
+                        "  • ใช้สาย USB-C ↔ USB-C (หรือหัวแปลง OTG) ต่อมือถือเข้าบอร์ด ESP32-S3\n" +
+                        "  • กด \"สแกน USB\" จนขึ้น 🟢 Espressif ESP32-S3 Native USB\n" +
+                        "  • เลือกเฟิร์มแวร์ที่ต้องการแล้วกด \"⚡ แฟลช USB-OTG\"\n" +
+                        "  • หากขึ้นไม่พบ Bootloader: ให้กดปุ่ม BOOT (GPIO 0) บนบอร์ดค้างไว้ขณะเสียบสาย USB แล้วปล่อยปุ่ม จากนั้นกดแฟลชใหม่\n\n" +
+                        "2) ตั้งค่าบอร์ด ES3C28P หลังแฟลชเป็น Satellite:\n" +
+                        "  • บอร์ดจะปล่อย Wi-Fi ชื่อ \"BK-ES3C28P-Setup\" ให้เชื่อมแล้วเปิด http://192.168.4.1 เพื่อใส่ชื่อ Wi-Fi บ้าน\n" +
+                        "  • บอร์ดจะค้นหามือถือ BK อัตโนมัติผ่าน UDP :47810 แตะหน้าจอ 2.8\" หรือกดปุ่ม BOOT เพื่อพูดคุยได้ทันที!\n\n" +
+                        "3) ตารางต่อสาย ESP32-S3 Super Mini (บอร์ดรอง):\n" +
+                        "  • ไมค์ INMP441: SCK→GPIO4, WS→GPIO5, SD→GPIO6, L/R→GND, VDD→3.3V\n" +
+                        "  • แอมป์ MAX98357A: BCLK→GPIO7, LRC→GPIO8, DIN→GPIO9, VIN→5V\n" +
+                        "  • จอ OLED 0.96\" SSD1306: SDA→GPIO1, SCL→GPIO2, VCC→3.3V\n" +
+                        "  • ปุ่มกดพูด PTT: GPIO10 ↔ GND",
+                    fontSize = 11.sp,
+                    color = BkColors.TextPrimary,
+                    lineHeight = 17.sp
+                )
             }
         }
     }
