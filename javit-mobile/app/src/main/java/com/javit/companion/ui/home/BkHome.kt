@@ -50,6 +50,7 @@ import com.javit.companion.launcher.openApp
 import com.javit.companion.launcher.openHomeLauncherSettings
 import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.ui.avatar3d.AvatarAnimState
+import com.javit.companion.ui.avatar3d.BkAvatarCatalog
 import com.javit.companion.ui.avatar3d.BkCloseUpVisorFace
 import com.javit.companion.ui.avatar3d.FilamentAvatarView
 import com.javit.companion.ui.nav.BkScreen
@@ -108,6 +109,18 @@ fun BkHome(
     val smartState by vm.smartHome.state.collectAsState()
     val favoritePkgs by vm.favoritePackages.collectAsState()
     val reloadKey by vm.modelReloadKey.collectAsState()
+    val avatars by vm.avatars.collectAsState()
+    val selectedAvatarId by vm.selectedAvatarId.collectAsState()
+    val avatarTuning by vm.selectedAvatarTuning.collectAsState()
+    val loadedAnimCount by vm.loadedAnimCount.collectAsState()
+    val transientPose by vm.transientPose.collectAsState()
+    val selectedAvatar = remember(avatars, selectedAvatarId) {
+        avatars.firstOrNull { it.id == selectedAvatarId } ?: BkAvatarCatalog.BUILT_IN.first()
+    }
+    var showAvatarSheet by remember { mutableStateOf(false) }
+    val glbPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importCustomGlb(uri)
+    }
     val device by vm.deviceState.collectAsState()
     val boardTalking by vm.mobileTalking.collectAsState()
     val boardSpeaking by vm.mobileSpeaking.collectAsState()
@@ -196,6 +209,7 @@ fun BkHome(
         liveSpeaking -> AvatarAnimState.SPEAKING
         busy || isLiveConnecting -> AvatarAnimState.THINKING
         effectiveListening && micRms > 0.12f -> AvatarAnimState.LISTENING
+        transientPose != null -> transientPose!!
         else -> AvatarAnimState.from(device, boardTalking, boardSpeaking)
     }
 
@@ -391,6 +405,15 @@ fun BkHome(
                 }
                 item {
                     HudPill(
+                        text = "หุ่น: ${selectedAvatar.displayName.take(16)} (${avatars.size})",
+                        icon = Icons.Default.SmartToy,
+                        accent = pal.primary,
+                        active = true,
+                        onClick = { showAvatarSheet = true }
+                    )
+                }
+                item {
+                    HudPill(
                         text = if (settings.avatarFaceMode) "โหมด: หน้า BK ใกล้" else "โหมด: หุ่น 3D",
                         icon = Icons.Default.Visibility,
                         accent = BkColors.Amber,
@@ -458,9 +481,14 @@ fun BkHome(
                     )
                 } else {
                     FilamentAvatarView(
+                        avatar = selectedAvatar,
+                        tuning = avatarTuning,
                         targetState = anim,
+                        voiceRms = voiceRms,
                         modelReloadKey = reloadKey,
                         active = visible && !settings.avatarFaceMode,
+                        onTapAvatar = { vm.onTapAvatar3d() },
+                        onAvatarLoaded = { vm.onAvatarLoaded(it) },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -653,12 +681,161 @@ fun BkHome(
             }
 
             Text(
-                "⌃ ปัดขึ้นเพื่อเปิดแอปทั้งหมด",
+                "⌃ ปัดขึ้นเพื่อเปิดแอปทั้งหมด · แตะหุ่นเพื่อทักทาย",
                 color = BkColors.TextSecondary.copy(alpha = 0.65f),
                 fontSize = 10.sp
             )
         }
+
+        if (showAvatarSheet) {
+            AvatarGalleryDialog(
+                avatars = avatars,
+                selectedId = selectedAvatar.id,
+                tuning = avatarTuning,
+                loadedAnimCount = loadedAnimCount,
+                onSelect = { vm.selectAvatar(it) },
+                onImport = { glbPicker.launch(arrayOf("*/*")) },
+                onRefresh = { vm.refreshAvatarCatalog() },
+                onDelete = { vm.deleteAvatar(it) },
+                onUpdateTuning = { vm.updateAvatarTuning(it) },
+                onResetTuning = { vm.resetAvatarTuning() },
+                onTestPose = { vm.triggerAvatarPose(it, 2600L) },
+                onDismiss = { showAvatarSheet = false }
+            )
+        }
     }
+}
+
+@Composable
+private fun AvatarGalleryDialog(
+    avatars: List<com.javit.companion.ui.avatar3d.BkAvatarEntry>,
+    selectedId: String,
+    tuning: com.javit.companion.ui.avatar3d.AvatarTuning,
+    loadedAnimCount: Int,
+    onSelect: (String) -> Unit,
+    onImport: () -> Unit,
+    onRefresh: () -> Unit,
+    onDelete: (String) -> Unit,
+    onUpdateTuning: ((com.javit.companion.ui.avatar3d.AvatarTuning) -> com.javit.companion.ui.avatar3d.AvatarTuning) -> Unit,
+    onResetTuning: () -> Unit,
+    onTestPose: (AvatarAnimState) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xF006142A),
+        titleContentColor = Color.White,
+        textContentColor = BkColors.TextPrimary,
+        title = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("คลังตัวละคร 3D (${avatars.size} ตัว)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        when {
+                            loadedAnimCount >= 2 -> "โมเดลนี้มีแอนิเมชันเต็มตัว $loadedAnimCount ท่า"
+                            loadedAnimCount == 1 -> "มีแอนิเมชัน 1 ท่า + โมชัน AI อัตโนมัติ"
+                            else -> "โมเดลนิ่ง → เปิดโมชัน AI อัตโนมัติแล้ว (ขยับตามเสียง)"
+                        },
+                        color = BkColors.Emerald,
+                        fontSize = 11.sp
+                    )
+                }
+                IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "รีเฟรชรายการ", tint = BkColors.Cyan)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Avatar selection list
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(avatars, key = { it.id }) { av ->
+                        val isSel = av.id == selectedId
+                        FilterChip(
+                            selected = isSel,
+                            onClick = { onSelect(av.id) },
+                            label = {
+                                Column(Modifier.padding(vertical = 2.dp)) {
+                                    Text(av.displayName, fontSize = 12.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal)
+                                    Text(av.subtitle, fontSize = 9.sp, color = BkColors.TextSecondary)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onImport, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("เพิ่มไฟล์ .glb", fontSize = 12.sp)
+                    }
+                    val selEntry = avatars.firstOrNull { it.id == selectedId }
+                    if (selEntry != null && !selEntry.isBuiltIn) {
+                        OutlinedButton(onClick = { onDelete(selEntry.id) }) {
+                            Text("ลบตัวนี้", fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = BkColors.Border)
+
+                // Per-avatar Auto-Fit fine-tune controls
+                Text("ปรับขนาดและตำแหน่งให้พอดีจอ (บันทึกแยกแต่ละตัว):", fontSize = 11.sp, color = BkColors.Cyan)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("ขนาด: ${(tuning.scaleMultiplier * 100).toInt()}%", fontSize = 11.sp)
+                    Text("สูง/ต่ำ: ${String.format(Locale.US, "%+.2f", tuning.yOffset)}", fontSize = 11.sp)
+                }
+                Slider(
+                    value = tuning.scaleMultiplier,
+                    onValueChange = { v -> onUpdateTuning { it.copy(scaleMultiplier = v) } },
+                    valueRange = 0.45f..1.85f
+                )
+                Slider(
+                    value = tuning.yOffset,
+                    onValueChange = { v -> onUpdateTuning { it.copy(yOffset = v) } },
+                    valueRange = -0.8f..0.8f
+                )
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = { onUpdateTuning { it.copy(yawDeg = (it.yawDeg + 90f) % 360f) } },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("หมุน 90° (${tuning.yawDeg.toInt()}°)", fontSize = 11.sp) }
+                    OutlinedButton(
+                        onClick = onResetTuning,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Auto-Fit เดิม", fontSize = 11.sp) }
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("ขยับท่าทางอัตโนมัติ (Living Motion)", fontSize = 12.sp)
+                    Switch(
+                        checked = tuning.proceduralMotion,
+                        onCheckedChange = { on -> onUpdateTuning { it.copy(proceduralMotion = on) } }
+                    )
+                }
+
+                // Test all 9 poses right away!
+                Text("ทดสอบท่าทาง:", fontSize = 11.sp, color = BkColors.TextSecondary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(AvatarAnimState.entries) { st ->
+                        AssistChip(
+                            onClick = { onTestPose(st) },
+                            label = { Text(st.labelTh, fontSize = 10.sp) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("เสร็จสิ้น") }
+        }
+    )
 }
 
 @Composable

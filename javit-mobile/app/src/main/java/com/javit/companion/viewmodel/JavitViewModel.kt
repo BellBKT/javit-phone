@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -65,8 +66,14 @@ import com.javit.companion.service.BkRoutineReceiver
 import com.javit.companion.service.JavitBackgroundService
 import com.javit.companion.smarthome.SmartHomeController
 import com.javit.companion.storage.AtomicFileStore
+import com.javit.companion.ui.avatar3d.AvatarAnimState
+import com.javit.companion.ui.avatar3d.AvatarTuning
+import com.javit.companion.ui.avatar3d.BkAvatarCatalog
+import com.javit.companion.ui.avatar3d.BkAvatarEntry
 import com.javit.companion.ui.nav.BkScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -95,6 +102,15 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val locationProvider = BkLocationProvider(application)
     val irBlaster = BkIrBlaster(application, eventLog)
     val backupManager = BkBackupManager(application.filesDir)
+    val avatarCatalog = BkAvatarCatalog(
+        internalAvatarsDir = File(application.filesDir, "avatars"),
+        externalAvatarsDir = application.getExternalFilesDir("avatars"),
+        legacyCustomFile = File(application.filesDir, "custom_avatar.glb"),
+        store = AtomicFileStore(File(application.filesDir, "avatar_catalog.json"))
+    )
+    val avatars = avatarCatalog.avatars
+    val selectedAvatarId = avatarCatalog.selectedId
+    val selectedAvatarTuning = avatarCatalog.selectedTuning
     val memoryStore = BkMemoryStore(AtomicFileStore(File(application.filesDir, "ltm.jsonl")))
     val tasksStore = BkTasksStore(
         store = AtomicFileStore(File(application.filesDir, "tasks.json")),
@@ -163,6 +179,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         },
         onSentryMotion = { file ->
             sfx.play(BkSfxKind.SATELLITE)
+            triggerAvatarPose(AvatarAnimState.ALERT, 3200L)
             _liveCard.value = LiveHudCard(
                 kind = "SENTRY",
                 tag = "SENTRY MOTION ALERT",
@@ -325,7 +342,13 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _modelReloadKey = MutableStateFlow(0)
     val modelReloadKey = _modelReloadKey.asStateFlow()
-    private val _usingCustomModel = MutableStateFlow(File(application.filesDir, "custom_avatar.glb").exists())
+    private val _loadedAnimCount = MutableStateFlow(9)
+    val loadedAnimCount = _loadedAnimCount.asStateFlow()
+    private val _transientPose = MutableStateFlow<AvatarAnimState?>(null)
+    val transientPose = _transientPose.asStateFlow()
+    private var transientPoseJob: Job? = null
+    private var tapPoseIdx = 0
+    private val _usingCustomModel = MutableStateFlow(avatarCatalog.selectedId.value != BkAvatarCatalog.DEFAULT_ID)
     val usingCustomModel = _usingCustomModel.asStateFlow()
     private val _host = MutableStateFlow("")
     val host = _host.asStateFlow()
@@ -494,6 +517,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         liveClient.sendToolResponses(replies)
                         sfx.play(BkSfxKind.TOOL_OK)
+                        triggerAvatarPose(AvatarAnimState.HAPPY, 2500L)
                         _busy.value = false
                     }
                 }
@@ -1100,7 +1124,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         if (initCfg.webStudioEnabled) webStudio.start()
         routineStore.rescheduleAllEnabled()
 
-        eventLog.info("SYSTEM", "BK v1.1.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme}")
+        eventLog.info("SYSTEM", "BK v1.2.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()
@@ -1167,27 +1191,100 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         client.connect(cleanIp, 47820, cleanKey)
     }
 
+    fun triggerAvatarPose(pose: AvatarAnimState, durationMs: Long = 2600L) {
+        transientPoseJob?.cancel()
+        _transientPose.value = pose
+        if (pose != AvatarAnimState.IDLE && durationMs > 0L) {
+            transientPoseJob = viewModelScope.launch {
+                delay(durationMs)
+                if (_transientPose.value == pose) _transientPose.value = null
+            }
+        }
+    }
+
+    fun onTapAvatar3d() {
+        val poses = listOf(
+            AvatarAnimState.WAVING,
+            AvatarAnimState.HAPPY,
+            AvatarAnimState.CURIOUS,
+            AvatarAnimState.SURPRISED
+        )
+        val next = poses[tapPoseIdx % poses.size]
+        tapPoseIdx++
+        sfx.play(BkSfxKind.TOOL_OK)
+        triggerAvatarPose(next, 2400L)
+    }
+
+    fun onAvatarLoaded(animCount: Int) {
+        _loadedAnimCount.value = animCount
+    }
+
+    fun selectAvatar(id: String) {
+        val entry = avatarCatalog.select(id)
+        _usingCustomModel.value = entry.id != BkAvatarCatalog.DEFAULT_ID
+        _modelReloadKey.value = _modelReloadKey.value + 1
+        triggerAvatarPose(AvatarAnimState.WAVING, 2200L)
+        _notice.value = "เปลี่ยนตัวละครเป็น ${entry.displayName}"
+    }
+
+    fun cycleNextAvatar() {
+        val entry = avatarCatalog.cycleNext()
+        _usingCustomModel.value = entry.id != BkAvatarCatalog.DEFAULT_ID
+        _modelReloadKey.value = _modelReloadKey.value + 1
+        triggerAvatarPose(AvatarAnimState.WAVING, 2000L)
+        _notice.value = "สลับตัวละคร: ${entry.displayName}"
+    }
+
+    fun updateAvatarTuning(transform: (AvatarTuning) -> AvatarTuning) {
+        avatarCatalog.updateTuning(transform = transform)
+    }
+
+    fun resetAvatarTuning() {
+        avatarCatalog.resetTuning()
+    }
+
+    fun refreshAvatarCatalog() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = avatarCatalog.refresh()
+            _notice.value = "พบโมเดล 3D ทั้งหมด ${list.size} ตัว"
+        }
+    }
+
+    fun deleteAvatar(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (avatarCatalog.deleteAvatar(id)) {
+                _usingCustomModel.value = avatarCatalog.selectedId.value != BkAvatarCatalog.DEFAULT_ID
+                _modelReloadKey.value = _modelReloadKey.value + 1
+            }
+        }
+    }
+
     fun importCustomGlb(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val app = getApplication<Application>()
-                val dst = File(app.filesDir, "custom_avatar.glb")
-                app.contentResolver.openInputStream(uri)?.use { input ->
-                    dst.outputStream().use { output -> input.copyTo(output) }
-                }
-                _usingCustomModel.value = dst.exists()
+                val displayName = resolveUriDisplayName(app, uri) ?: "avatar_${System.currentTimeMillis()}.glb"
+                val entry = app.contentResolver.openInputStream(uri)?.use { input ->
+                    avatarCatalog.importGlb(displayName, input)
+                } ?: throw IllegalArgumentException("เปิดไฟล์ .glb ไม่ได้")
+                _usingCustomModel.value = true
                 _modelReloadKey.value = _modelReloadKey.value + 1
-            } catch (_: Exception) {}
+                triggerAvatarPose(AvatarAnimState.WAVING, 2200L)
+                _notice.value = "เพิ่มตัวละคร '${entry.displayName}' แล้ว (ปรับขนาดอัตโนมัติ)"
+            } catch (e: Exception) {
+                _notice.value = e.message ?: "นำเข้าไฟล์ .glb ไม่สำเร็จ"
+            }
         }
     }
 
+    private fun resolveUriDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: uri.lastPathSegment
+    }.getOrNull()
+
     fun resetDefaultGlb() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val dst = File(getApplication<Application>().filesDir, "custom_avatar.glb")
-            if (dst.exists()) dst.delete()
-            _usingCustomModel.value = false
-            _modelReloadKey.value = _modelReloadKey.value + 1
-        }
+        selectAvatar(BkAvatarCatalog.DEFAULT_ID)
     }
 
     fun clearLocalHistory() {

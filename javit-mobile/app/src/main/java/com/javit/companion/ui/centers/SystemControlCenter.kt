@@ -686,15 +686,46 @@ fun SystemControlCenter(
 
                     HorizontalDivider(color = BkColors.Border)
 
-                    Text("ตัวละคร BK 3D (.glb): ${if (customModel) "โมเดลที่เลือกเอง" else "BK เริ่มต้น"}", fontSize = 12.sp, color = BkColors.TextSecondary)
+                    val allAvatars by vm.avatars.collectAsState()
+                    val selAvatarId by vm.selectedAvatarId.collectAsState()
+                    val curAv = allAvatars.firstOrNull { it.id == selAvatarId }
+                    Text(
+                        "ตัวละคร 3D (${allAvatars.size} ตัว): ${curAv?.displayName ?: "BK"}",
+                        fontSize = 12.sp,
+                        color = BkColors.Cyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        allAvatars.forEach { av ->
+                            val picked = av.id == selAvatarId
+                            Row(
+                                Modifier.fillMaxWidth().clickable { vm.selectAvatar(av.id) }.padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${if (picked) "▶ " else ""}${av.displayName}",
+                                        color = if (picked) BkColors.Emerald else BkColors.TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                    Text(av.subtitle, color = BkColors.TextSecondary, fontSize = 10.sp)
+                                }
+                                if (!av.isBuiltIn) {
+                                    IconButton(onClick = { vm.deleteAvatar(av.id) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "ลบโมเดล", tint = BkColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { glbPicker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) {
-                            Text("เปลี่ยนโมเดล .glb", fontSize = 12.sp)
+                            Text("+ เพิ่มไฟล์ .glb", fontSize = 12.sp)
                         }
-                        if (customModel) {
-                            OutlinedButton(onClick = { vm.resetDefaultGlb() }, modifier = Modifier.weight(1f)) {
-                                Text("ใช้ค่าเริ่มต้น", fontSize = 12.sp)
-                            }
+                        OutlinedButton(onClick = { vm.refreshAvatarCatalog() }, modifier = Modifier.weight(1f)) {
+                            Text("รีเฟรชคลัง", fontSize = 12.sp)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
