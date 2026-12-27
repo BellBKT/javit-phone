@@ -105,14 +105,20 @@ class BkIrAndFlasherTest {
         assertEquals(0, com.javit.companion.core.satellite.SatelliteRemoteClient.compareSemver("v1.5.0", "1.5.0"))
         assertTrue(com.javit.companion.core.satellite.SatelliteRemoteClient.compareSemver("1.5.1", "1.5.0") > 0)
 
-        // Parse ES3C28P v1.5.0 JSON status
-        val es3cJson = """{"board":"ES3C28P","fw":"1.5.0","name":"ES3C28P ห้องนอน","ota":true,"wake":"jarvis","wthr":0.55,"vol":85,"mic":5,"rot":1,"brt":75,"inv":1}"""
+        // Parse ES3C28P v1.6.0 JSON status (including idle clock timer & night dimming schedule)
+        val es3cJson = """{"board":"ES3C28P","fw":"1.6.0","name":"ES3C28P ห้องนอน","ota":true,"wake":"jarvis","wthr":0.55,"vol":85,"mic":5,"rot":1,"brt":75,"inv":1,"idle":45,"nauto":1,"nstart":21,"nend":6,"nbrt":12,"city":"Sichon"}"""
         val parsedEs3c = com.javit.companion.core.satellite.SatelliteRemoteClient.parseStatusJson("192.168.1.40", es3cJson)
         assertEquals("ES3C28P", parsedEs3c.boardType)
-        assertEquals("1.5.0", parsedEs3c.firmwareVersion)
+        assertEquals("1.6.0", parsedEs3c.firmwareVersion)
         assertEquals("ES3C28P ห้องนอน", parsedEs3c.name)
         assertEquals(1, parsedEs3c.rotation)
         assertEquals(75, parsedEs3c.brightness)
+        assertEquals(45, parsedEs3c.idleSec)
+        assertEquals(21, parsedEs3c.nightStart)
+        assertEquals(6, parsedEs3c.nightEnd)
+        assertEquals(12, parsedEs3c.nightBright)
+        assertEquals("Sichon", parsedEs3c.city)
+        assertTrue(parsedEs3c.nightAuto)
         assertTrue(parsedEs3c.otaSupported)
 
         // Parse S3 Super Mini v0.5.2 JSON status

@@ -122,7 +122,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val boardConfigs = _boardConfigs.asStateFlow()
     private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
         mapOf(
-            SatelliteBoardConfig.BOARD_ES3C28P to "1.5.0",
+            SatelliteBoardConfig.BOARD_ES3C28P to "1.6.0",
             SatelliteBoardConfig.BOARD_S3_MINI to "0.5.2"
         )
     )
@@ -926,9 +926,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun saveSatelliteConfig(cfg: SatelliteBoardConfig) {
         viewModelScope.launch(Dispatchers.IO) {
             _boardConfigBusy.value = true
-            val res = satelliteRemote.saveBoardConfig(cfg)
+            // Auto-attach phone's real GPS lat/lon for ES3C28P live weather clock!
+            val enriched = if (cfg.boardType == SatelliteBoardConfig.BOARD_ES3C28P) {
+                val gps = runCatching { locationProvider.resolveCurrentFix() }.getOrNull()
+                if (gps != null) cfg.copy(lat = gps.lat, lon = gps.lon) else cfg
+            } else cfg
+            val res = satelliteRemote.saveBoardConfig(enriched)
             if (res.isSuccess) {
-                _boardConfigs.value = _boardConfigs.value + (cfg.ip to cfg)
+                _boardConfigs.value = _boardConfigs.value + (enriched.ip to enriched)
                 sfx.play(BkSfxKind.TOOL_OK)
                 _notice.value = res.getOrThrow()
             } else {

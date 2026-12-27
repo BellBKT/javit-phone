@@ -43,10 +43,14 @@ data class SatelliteBoardConfig(
     val ledBrightness: Int = 80,          // S3 Mini RGB LED 0..100%
     val invert: Boolean = true,           // ES3C28P IPS panel invert
     val hasOled: Boolean = false,         // S3 Mini SSD1306
-    val nightAuto: Boolean = true,        // S3 Mini auto night dim
+    val idleSec: Int = 30,                // ES3C28P screensaver clock+weather delay (0 = off)
+    val nightAuto: Boolean = true,        // Auto night dim (ES3C28P v1.6.0+ & S3 Mini v0.5.2)
     val nightStart: Int = 22,
     val nightEnd: Int = 6,
-    val nightBright: Int = 10,
+    val nightBright: Int = 15,
+    val city: String = "Sichon",          // ES3C28P weather city label
+    val lat: Double? = null,              // Optional GPS lat sync from BK Phone
+    val lon: Double? = null,              // Optional GPS lon sync from BK Phone
     val host: String = "",
     val key: String = ""
 ) {
@@ -139,6 +143,16 @@ class SatelliteRemoteClient {
                 form.add("rot", (cfg.rotation and 3).toString())
                 form.add("brt", cfg.brightness.coerceIn(10, 100).toString())
                 form.add("inv", if (cfg.invert) "1" else "0")
+                form.add("idle", cfg.idleSec.coerceIn(0, 600).toString())
+                form.add("nauto", if (cfg.nightAuto) "1" else "0")
+                form.add("nstart", cfg.nightStart.coerceIn(0, 23).toString())
+                form.add("nend", cfg.nightEnd.coerceIn(0, 23).toString())
+                form.add("nbrt", cfg.nightBright.coerceIn(5, 100).toString())
+                if (cfg.city.isNotBlank()) form.add("city", cfg.city.trim())
+                if (cfg.lat != null && cfg.lon != null) {
+                    form.add("lat", String.format(Locale.US, "%.4f", cfg.lat))
+                    form.add("lon", String.format(Locale.US, "%.4f", cfg.lon))
+                }
             } else {
                 // ESP32-S3 Super Mini v0.5.2 field names!
                 form.add("oflip", if (cfg.rotation == 2 || cfg.rotation == 1) "1" else "0")
@@ -357,10 +371,12 @@ class SatelliteRemoteClient {
                 ledBrightness = j.optInt("lbrt", 80).coerceIn(0, 100),
                 invert = j.optInt("inv", 1) != 0,
                 hasOled = j.optBoolean("oled", false),
+                idleSec = j.optInt("idle", 30).coerceIn(0, 600),
                 nightAuto = j.optInt("nauto", 1) != 0,
                 nightStart = j.optInt("nstart", 22).coerceIn(0, 23),
                 nightEnd = j.optInt("nend", 6).coerceIn(0, 23),
-                nightBright = j.optInt("nbrt", 10).coerceIn(0, 100),
+                nightBright = j.optInt("nbrt", if (isEs3c) 15 else 10).coerceIn(5, 100),
+                city = j.optString("city", "Sichon").ifBlank { "Sichon" },
                 host = j.optString("host", ""),
                 key = j.optString("key", "")
             )

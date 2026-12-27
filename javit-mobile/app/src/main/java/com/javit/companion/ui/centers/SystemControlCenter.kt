@@ -2564,7 +2564,7 @@ private fun SatelliteRemoteConfigEditor(
             )
 
             if (!isEs3c) {
-                // S3 Super Mini LED brightness + Night Auto Dim
+                // S3 Super Mini LED brightness
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("ความสว่างไฟ LED สถานะ", fontSize = 11.sp, color = BkColors.TextSecondary)
                     Text("${draft.ledBrightness}%", fontSize = 11.sp, color = BkColors.Cyan, fontWeight = FontWeight.Bold)
@@ -2574,14 +2574,26 @@ private fun SatelliteRemoteConfigEditor(
                     onValueChange = { draft = draft.copy(ledBrightness = it.roundToInt()) },
                     valueRange = 0f..100f
                 )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("หรี่แสงอัตโนมัติกลางคืน (${draft.nightStart}:00-${draft.nightEnd}:00 → ${draft.nightBright}%)", fontSize = 11.sp, color = BkColors.TextPrimary, modifier = Modifier.weight(1f))
-                    Switch(
-                        checked = draft.nightAuto,
-                        onCheckedChange = { draft = draft.copy(nightAuto = it) }
-                    )
-                }
             } else {
+                // ES3C28P Screensaver Clock+Weather Timer
+                Text("โหมดพักจอเป็น นาฬิกา + วันที่ + สภาพอากาศ:", fontSize = 11.sp, color = BkColors.TextSecondary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(0 to "ปิด", 15 to "15 วิ", 30 to "30 วิ", 60 to "1 นาที", 120 to "2 นาที").forEach { (sec, slbl) ->
+                        FilterChip(
+                            selected = draft.idleSec == sec,
+                            onClick = { draft = draft.copy(idleSec = sec) },
+                            label = { Text(slbl, fontSize = 9.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = draft.city,
+                    onValueChange = { draft = draft.copy(city = it.take(28)) },
+                    label = { Text("ชื่อเมืองแสดงสภาพอากาศ (อังกฤษ เช่น Sichon)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 // ES3C28P IPS Invert + Mic Gain
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("กลับสีหน้าจอ IPS (พื้นดำแท้)", fontSize = 11.sp, color = BkColors.TextPrimary)
@@ -2599,6 +2611,73 @@ private fun SatelliteRemoteConfigEditor(
                     onValueChange = { draft = draft.copy(micGain = it.roundToInt()) },
                     valueRange = 0f..7f,
                     steps = 6
+                )
+            }
+
+            // Shared Auto Night Dimming Schedule (BOTH ES3C28P v1.6.0+ & S3 Super Mini v0.5.2!)
+            HorizontalDivider(color = BkColors.Border)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("หรี่แสงหน้าจออัตโนมัติตอนกลางคืน", fontSize = 12.sp, color = BkColors.Amber, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (draft.nightAuto) "ทำงาน ${"%02d".format(draft.nightStart)}:00 – ${"%02d".format(draft.nightEnd)}:00 น. (ความสว่าง ${draft.nightBright}%)"
+                        else "ปิดอยู่",
+                        fontSize = 10.sp,
+                        color = BkColors.TextSecondary
+                    )
+                }
+                Switch(
+                    checked = draft.nightAuto,
+                    onCheckedChange = { draft = draft.copy(nightAuto = it) }
+                )
+            }
+            if (draft.nightAuto) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(color = Color(0xFF071A34), shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { draft = draft.copy(nightStart = (draft.nightStart + 23) % 24) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Remove, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp))
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("เริ่มกลางคืน", fontSize = 9.sp, color = BkColors.TextSecondary)
+                                Text("${"%02d".format(draft.nightStart)}:00", fontSize = 12.sp, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                            IconButton(onClick = { draft = draft.copy(nightStart = (draft.nightStart + 1) % 24) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Add, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    Surface(color = Color(0xFF071A34), shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { draft = draft.copy(nightEnd = (draft.nightEnd + 23) % 24) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Remove, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp))
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("สิ้นสุดกลางคืน", fontSize = 9.sp, color = BkColors.TextSecondary)
+                                Text("${"%02d".format(draft.nightEnd)}:00", fontSize = 12.sp, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                            IconButton(onClick = { draft = draft.copy(nightEnd = (draft.nightEnd + 1) % 24) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Add, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("ความสว่างตอนกลางคืน", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    Text("${draft.nightBright}%", fontSize = 11.sp, color = BkColors.Amber, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = draft.nightBright.toFloat(),
+                    onValueChange = { draft = draft.copy(nightBright = it.roundToInt()) },
+                    valueRange = 5f..60f
                 )
             }
 

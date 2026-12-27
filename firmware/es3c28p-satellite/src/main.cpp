@@ -1,17 +1,17 @@
 /**
- * BK ES3C28P 2.8" Classic Satellite Firmware v1.5.0 (NO SD CARD NEEDED!)
- * - Exact proven LGFX_ES3C28P display config (SPI2_HOST, 240x320 Portrait + 0/90/180/270 live rotation, 5kHz BL PWM ch 0)
- * - Classic Mode LineArt Robot Face (lineart.565, 65KB) embedded directly in internal Flash — ZERO SD card required!
- * - Animated blinking eyes, voice-reactive moving jaw, pulsing/spinning Arc Reactor (Portrait & Landscape layouts)
- * - Offline ESP-SR WakeNet9 ("Jarvis" / "Hi ESP" / "Alexa") + 2-tone wake chime
- * - Big on-screen Touch Talk Button + GPIO 21 external button + BOOT (GPIO 0) fallback
+ * BK ES3C28P 2.8" Classic Satellite Firmware v1.6.0 (NO SD CARD NEEDED!)
+ * - Clean TALK button (no bottom clutter), 0/90/180/270° live rotation
+ * - Idle Screensaver HUD: Giant 7-segment Clock + Date + Live Open-Meteo Weather with Vector Icons
+ * - Auto Night Dimming with configurable schedule (nauto / nstart / nend / nbrt) via NTP (UTC+7)
+ * - Classic Mode LineArt Robot Face (embedded lineart.565, 65KB) + ESP-SR WakeNet9 ("Jarvis"/"Hi ESP"/"Alexa")
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "1.5.0";
+constexpr const char* kFwVersion = "1.6.0";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
+#include <HTTPClient.h>
 #include <LovyanGFX.hpp>
 #include <Preferences.h>
 #include <Update.h>
@@ -22,6 +22,7 @@ constexpr const char* kFwVersion = "1.5.0";
 #include <driver/i2s.h>
 #include <esp_heap_caps.h>
 #include <math.h>
+#include <time.h>
 
 #include "LineArtFx.h"
 #include "SatWakeWord.h"
@@ -113,20 +114,38 @@ static SemaphoreHandle_t udpMtx = nullptr;
 
 // ---- Config & Runtime State ----
 struct SatConfig {
-    char boardName[24] = "ES3C28P";
-    char ssid[64]      = "";
-    char pass[64]      = "";
-    char host[32]      = "";
-    char key[48]       = "";
-    char wake[24]      = "jarvis"; // jarvis | hiesp | alexa | off
-    float wakeThresh   = 0.55f;
-    uint8_t volume     = 85;
-    uint8_t micGain    = 5;
-    uint8_t rotation   = 0;        // 0=0°, 1=90°, 2=180°, 3=270°
-    uint8_t brightness = 92;       // 10..100%
-    bool invert        = true;     // IPS panel true black
+    char boardName[24]  = "ES3C28P";
+    char ssid[64]       = "";
+    char pass[64]       = "";
+    char host[32]       = "";
+    char key[48]        = "";
+    char wake[24]       = "jarvis"; // jarvis | hiesp | alexa | off
+    float wakeThresh    = 0.55f;
+    uint8_t volume      = 85;
+    uint8_t micGain     = 5;
+    uint8_t rotation    = 0;        // 0=0°, 1=90°, 2=180°, 3=270°
+    uint8_t brightness  = 92;       // 10..100% (daytime)
+    bool invert         = true;     // IPS panel true black
+    uint16_t idleSec    = 30;       // Screensaver delay in seconds (0 = always robot)
+    bool nightAuto      = true;     // Auto night dimming enabled
+    uint8_t nightStart  = 22;       // Night start hour (0..23)
+    uint8_t nightEnd    = 6;        // Night end hour (0..23)
+    uint8_t nightBright = 15;       // Night brightness (5..100%)
+    char city[32]       = "Sichon";
+    float lat           = 8.983f;   // Sichon, Nakhon Si Thammarat default
+    float lon           = 99.888f;
 };
 static SatConfig cfg;
+
+struct WeatherData {
+    bool valid = false;
+    float tempC = 0.0f;
+    int humidity = 0;
+    int wmoCode = 0;
+    uint32_t updatedMs = 0;
+};
+static WeatherData wx;
+static SemaphoreHandle_t wxMtx = nullptr;
 
 enum class SatState : uint8_t { SetupAp, ConnectingWifi, SearchingBk, Idle, Talking, Speaking };
 static volatile SatState state = SatState::SetupAp;
@@ -136,7 +155,11 @@ static volatile bool     paActive = false;
 static volatile bool     spkEndHint = false;
 static volatile bool     otaInProgress = false;
 static volatile bool     displayReconfigPending = false;
+static volatile bool     weatherRefreshNow = false;
+static volatile bool     ntpStarted = false;
 static volatile uint32_t rebootAtMs = 0;
+static volatile uint32_t lastActivityMs = 0;
+static uint8_t           appliedPwm = 255;
 static volatile uint32_t lastSpkRxMs = 0;
 static volatile uint32_t lastMainSeenMs = 0;
 static volatile float    micLevel = 0.0f;
@@ -329,6 +352,7 @@ static void sendCtrl(CtrlCode code) {
 
 static void startTalking(bool playChime = false) {
     if (mainIp == IPAddress(0, 0, 0, 0)) return;
+    lastActivityMs = millis();
     if (state == SatState::Speaking) {
         spkRing.clear();
         sendCtrl(CTRL_INTERRUPT);
@@ -346,6 +370,7 @@ static void startTalking(bool playChime = false) {
 
 static void stopTalking() {
     if (!micStreaming) return;
+    lastActivityMs = millis();
     micStreaming = false;
     state = SatState::Idle;
     wakeWord.reset();
@@ -402,6 +427,7 @@ static void udpRxTask(void*) {
                 mainIp = remote;
                 state = SatState::Speaking;
                 lastSpkRxMs = now;
+                lastActivityMs = now;
                 spkEndHint = false;
                 spkRing.write(payload, h.len);
             } else if (h.type == MSG_CTRL && h.len >= 1) {
@@ -411,8 +437,10 @@ static void udpRxTask(void*) {
                     spkEndHint = false;
                     state = SatState::Speaking;
                     lastSpkRxMs = now;
+                    lastActivityMs = now;
                 } else if (code == CTRL_SPEAK_END) {
                     spkEndHint = true;
+                    lastActivityMs = now;
                     if (spkRing.count == 0 && !paActive) state = SatState::Idle;
                 } else if (code == CTRL_ERROR) {
                     micStreaming = false;
@@ -548,6 +576,115 @@ static void micTask(void*) {
     }
 }
 
+// ---- Time (NTP UTC+7), Night Schedule & Live Weather Background Task ----
+static bool getLocalClock(struct tm& ti) {
+    time_t now = time(nullptr);
+    if (now < 1700000000L) return false;
+    localtime_r(&now, &ti);
+    return true;
+}
+
+static bool isNightNow() {
+    if (!cfg.nightAuto) return false;
+    struct tm ti;
+    if (!getLocalClock(ti)) return false;
+    int h = ti.tm_hour;
+    int s = cfg.nightStart;
+    int e = cfg.nightEnd;
+    if (s == e) return false;
+    return (s < e) ? (h >= s && h < e) : (h >= s || h < e);
+}
+
+static bool isScreensaverActive() {
+    if (cfg.idleSec == 0) return false;
+    if (state != SatState::Idle && state != SatState::SearchingBk) return false;
+    if (micStreaming || paActive) return false;
+    return (millis() - lastActivityMs) >= ((uint32_t)cfg.idleSec * 1000UL);
+}
+
+static uint8_t computeEffectiveBrightnessPct() {
+    if (!isNightNow()) return cfg.brightness;
+    if (isScreensaverActive()) return cfg.nightBright;
+    // Active conversation at night: gentle readable boost without glare
+    uint8_t activeMin = min<uint8_t>(cfg.brightness, 45);
+    return max<uint8_t>(cfg.nightBright, activeMin);
+}
+
+static void updateDynamicBrightness(bool force = false) {
+    static uint32_t lastChkMs = 0;
+    uint32_t now = millis();
+    if (!force && now - lastChkMs < 1000) return;
+    lastChkMs = now;
+    uint8_t pct = computeEffectiveBrightnessPct();
+    uint8_t pwm = (uint8_t)constrain((int)pct * 255 / 100, 10, 255);
+    if (force || pwm != appliedPwm) {
+        appliedPwm = pwm;
+        lcd.setBrightness(pwm);
+    }
+}
+
+static float extractJsonFloat(const String& body, const char* key, float fallback) {
+    int p = body.indexOf(key);
+    if (p < 0) return fallback;
+    p += strlen(key);
+    while (p < (int)body.length() && (body[p] == ' ' || body[p] == ':')) p++;
+    return body.substring(p, min<int>(p + 12, body.length())).toFloat();
+}
+
+static int extractJsonInt(const String& body, const char* key, int fallback) {
+    int p = body.indexOf(key);
+    if (p < 0) return fallback;
+    p += strlen(key);
+    while (p < (int)body.length() && (body[p] == ' ' || body[p] == ':')) p++;
+    return body.substring(p, min<int>(p + 10, body.length())).toInt();
+}
+
+static void weatherTask(void*) {
+    uint32_t lastFetchMs = 0;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        if (otaInProgress || WiFi.status() != WL_CONNECTED) continue;
+        if (micStreaming || paActive || state == SatState::Talking || state == SatState::Speaking) continue;
+        uint32_t now = millis();
+        bool due = weatherRefreshNow || !wx.valid || (now - lastFetchMs >= 900000UL); // every 15 min
+        if (!due) continue;
+        weatherRefreshNow = false;
+        lastFetchMs = now;
+
+        char url[192];
+        snprintf(url, sizeof(url),
+                 "http://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f&current=temperature_2m,relative_humidity_2m,weather_code&timezone=Asia%%2FBangkok",
+                 cfg.lat, cfg.lon);
+        HTTPClient http;
+        http.setConnectTimeout(4000);
+        http.setTimeout(5000);
+        if (http.begin(url)) {
+            int code = http.GET();
+            if (code == 200) {
+                String body = http.getString();
+                int curPos = body.indexOf("\"current\":");
+                if (curPos >= 0) {
+                    String sub = body.substring(curPos);
+                    float temp = extractJsonFloat(sub, "\"temperature_2m\":", NAN);
+                    int rh     = extractJsonInt(sub, "\"relative_humidity_2m\":", 0);
+                    int wmo    = extractJsonInt(sub, "\"weather_code\":", 0);
+                    if (!isnan(temp)) {
+                        xSemaphoreTake(wxMtx, portMAX_DELAY);
+                        wx.valid = true;
+                        wx.tempC = temp;
+                        wx.humidity = rh;
+                        wx.wmoCode = wmo;
+                        wx.updatedMs = millis();
+                        xSemaphoreGive(wxMtx);
+                        Serial.printf("[WX] %s: %.1fC RH=%d%% WMO=%d\n", cfg.city, temp, rh, wmo);
+                    }
+                }
+            }
+            http.end();
+        }
+    }
+}
+
 // ---- Web Setup, Unified Remote Config API & Crash-Safe Wi-Fi OTA ----
 static void saveConfig() {
     prefs.begin("bksat", false);
@@ -563,6 +700,14 @@ static void saveConfig() {
     prefs.putUChar("rot",   cfg.rotation);
     prefs.putUChar("brt",   cfg.brightness);
     prefs.putBool("inv",    cfg.invert);
+    prefs.putUShort("idle", cfg.idleSec);
+    prefs.putBool("nauto",  cfg.nightAuto);
+    prefs.putUChar("nstart", cfg.nightStart);
+    prefs.putUChar("nend",   cfg.nightEnd);
+    prefs.putUChar("nbrt",   cfg.nightBright);
+    prefs.putString("city",  cfg.city);
+    prefs.putFloat("lat",    cfg.lat);
+    prefs.putFloat("lon",    cfg.lon);
     prefs.end();
 }
 
@@ -575,20 +720,28 @@ static void loadConfig() {
     strlcpy(cfg.host, prefs.getString("host", "").c_str(), sizeof(cfg.host));
     strlcpy(cfg.key,  prefs.getString("key", "").c_str(),  sizeof(cfg.key));
     strlcpy(cfg.wake, prefs.getString("wake", "jarvis").c_str(), sizeof(cfg.wake));
-    cfg.wakeThresh = prefs.getFloat("wthr", 0.55f);
-    cfg.volume     = prefs.getUChar("vol", 85);
-    cfg.micGain    = prefs.getUChar("mic", 5);
-    cfg.rotation   = prefs.getUChar("rot", 0) & 3;
-    cfg.brightness = constrain((int)prefs.getUChar("brt", 92), 10, 100);
-    cfg.invert     = prefs.getBool("inv", true);
+    cfg.wakeThresh  = prefs.getFloat("wthr", 0.55f);
+    cfg.volume      = prefs.getUChar("vol", 85);
+    cfg.micGain     = prefs.getUChar("mic", 5);
+    cfg.rotation    = prefs.getUChar("rot", 0) & 3;
+    cfg.brightness  = constrain((int)prefs.getUChar("brt", 92), 10, 100);
+    cfg.invert      = prefs.getBool("inv", true);
+    cfg.idleSec     = prefs.getUShort("idle", 30);
+    cfg.nightAuto   = prefs.getBool("nauto", true);
+    cfg.nightStart  = constrain((int)prefs.getUChar("nstart", 22), 0, 23);
+    cfg.nightEnd    = constrain((int)prefs.getUChar("nend", 6), 0, 23);
+    cfg.nightBright = constrain((int)prefs.getUChar("nbrt", 15), 5, 100);
+    strlcpy(cfg.city, prefs.getString("city", "Sichon").c_str(), sizeof(cfg.city));
+    if (cfg.city[0] == '\0') strlcpy(cfg.city, "Sichon", sizeof(cfg.city));
+    cfg.lat         = prefs.getFloat("lat", 8.983f);
+    cfg.lon         = prefs.getFloat("lon", 99.888f);
     prefs.end();
 }
 
 static void applyDisplayConfig() {
     lcd.setRotation(cfg.rotation & 3);
     lcd.invertDisplay(cfg.invert);
-    uint8_t pwm = (uint8_t)constrain((int)cfg.brightness * 255 / 100, 18, 255);
-    lcd.setBrightness(pwm);
+    updateDynamicBrightness(true);
     int w = lcd.width();
     int h = lcd.height();
     if (canvas.width() != w || canvas.height() != h) {
@@ -598,7 +751,9 @@ static void applyDisplayConfig() {
         canvas.createSprite(w, h);
     }
     lcd.fillScreen(0x0000);
-    Serial.printf("[LCD] Applied rot=%u (%dx%d) brt=%u%% inv=%d\n", cfg.rotation, w, h, cfg.brightness, cfg.invert);
+    Serial.printf("[LCD] Applied rot=%u (%dx%d) brt=%u%% inv=%d idle=%us night=%d(%02u-%02u@%u%%)\n",
+                  cfg.rotation, w, h, cfg.brightness, cfg.invert, cfg.idleSec,
+                  cfg.nightAuto, cfg.nightStart, cfg.nightEnd, cfg.nightBright);
 }
 
 static String jsonEscape(const String& s) {
@@ -638,6 +793,13 @@ static String buildStatusJson() {
     j += "\"rot\":" + String(cfg.rotation) + ",";
     j += "\"brt\":" + String(cfg.brightness) + ",";
     j += "\"inv\":" + String(cfg.invert ? "1" : "0") + ",";
+    j += "\"idle\":" + String(cfg.idleSec) + ",";
+    j += "\"nauto\":" + String(cfg.nightAuto ? "1" : "0") + ",";
+    j += "\"nstart\":" + String(cfg.nightStart) + ",";
+    j += "\"nend\":" + String(cfg.nightEnd) + ",";
+    j += "\"nbrt\":" + String(cfg.nightBright) + ",";
+    j += "\"is_night\":" + String(isNightNow() ? "true" : "false") + ",";
+    j += "\"city\":\"" + jsonEscape(cfg.city) + "\",";
     j += "\"host\":\"" + jsonEscape(cfg.host) + "\",";
     j += "\"key\":\"" + jsonEscape(cfg.key) + "\"";
     j += "}";
@@ -709,7 +871,42 @@ static void handleApiSave(bool returnJson) {
         bool inv = (iv == "1" || iv == "true" || iv == "on");
         if (inv != cfg.invert) { cfg.invert = inv; dispChanged = true; }
     }
+    if (web.hasArg("idle")) {
+        int sec = constrain(web.arg("idle").toInt(), 0, 600);
+        cfg.idleSec = (uint16_t)sec;
+    }
+    if (web.hasArg("nauto")) {
+        String na = web.arg("nauto");
+        cfg.nightAuto = (na == "1" || na == "true" || na == "on");
+        dispChanged = true;
+    }
+    if (web.hasArg("nstart")) {
+        cfg.nightStart = (uint8_t)constrain(web.arg("nstart").toInt(), 0, 23);
+        dispChanged = true;
+    }
+    if (web.hasArg("nend")) {
+        cfg.nightEnd = (uint8_t)constrain(web.arg("nend").toInt(), 0, 23);
+        dispChanged = true;
+    }
+    if (web.hasArg("nbrt")) {
+        cfg.nightBright = (uint8_t)constrain(web.arg("nbrt").toInt(), 5, 100);
+        dispChanged = true;
+    }
+    if (web.hasArg("city")) {
+        String c = web.arg("city"); c.trim();
+        if (c.length() > 0) strlcpy(cfg.city, c.c_str(), sizeof(cfg.city));
+    }
+    if (web.hasArg("lat") && web.hasArg("lon")) {
+        float la = web.arg("lat").toFloat();
+        float lo = web.arg("lon").toFloat();
+        if (fabsf(la) > 0.01f && fabsf(lo) > 0.01f) {
+            cfg.lat = la;
+            cfg.lon = lo;
+            weatherRefreshNow = true;
+        }
+    }
     saveConfig();
+    lastActivityMs = millis();
     if (dispChanged) displayReconfigPending = true;
 
     const bool needReboot = wifiChanged || (!returnJson && state == SatState::SetupAp);
@@ -820,6 +1017,13 @@ static void setupWebServer() {
             "<label>หมุนหน้าจอ</label><select name='rot'>" +
             rotOpt(0, "0° แนวตั้งปกติ") + rotOpt(1, "90° แนวนอนซ้าย") + rotOpt(2, "180° แนวตั้งกลับหัว") + rotOpt(3, "270° แนวนอนขวา") + "</select>"
             "<label>ความสว่างหน้าจอ (10-100%)</label><input name='brt' type='number' min='10' max='100' value='" + String(cfg.brightness) + "'>"
+            "<label>พักจอเป็นนาฬิกา+อากาศ (วินาที, 0=ปิด)</label><input name='idle' type='number' min='0' max='600' value='" + String(cfg.idleSec) + "'>"
+            "<label>หรี่แสงกลางคืนอัตโนมัติ (1=เปิด, 0=ปิด)</label><input name='nauto' type='number' min='0' max='1' value='" + String(cfg.nightAuto ? 1 : 0) + "'>"
+            "<label>เริ่มกลางคืน (0-23 น.) / สิ้นสุด (0-23 น.) / แสงกลางคืน (%)</label>"
+            "<div style='display:flex;gap:6px'><input name='nstart' type='number' min='0' max='23' value='" + String(cfg.nightStart) + "'>"
+            "<input name='nend' type='number' min='0' max='23' value='" + String(cfg.nightEnd) + "'>"
+            "<input name='nbrt' type='number' min='5' max='100' value='" + String(cfg.nightBright) + "'></div>"
+            "<label>ชื่อเมืองสภาพอากาศ</label><input name='city' value='" + String(cfg.city) + "'>"
             "<label>Volume (0-100)</label><input name='vol' type='number' min='0' max='100' value='" + String(cfg.volume) + "'>"
             "<label>Mic Gain (0-7)</label><input name='mic' type='number' min='0' max='7' value='" + String(cfg.micGain) + "'>"
             "<button type='submit'>บันทึกการตั้งค่า</button></form></div>"
@@ -886,20 +1090,278 @@ static void setupWebServer() {
     web.begin();
 }
 
+// ---- Sleek Iron Man HUD Screensaver: Giant Clock + Date + Live Weather Vector Icons ----
+static const char* wmoToLabel(int code) {
+    if (code == 0) return "Clear Sky";
+    if (code <= 2) return "Partly Cloudy";
+    if (code == 3) return "Overcast";
+    if (code == 45 || code == 48) return "Foggy";
+    if (code >= 51 && code <= 57) return "Drizzle";
+    if (code >= 61 && code <= 67) return "Rain";
+    if (code >= 80 && code <= 82) return "Showers";
+    if (code >= 95) return "Thunderstorm";
+    return "Cloudy";
+}
+
+static void drawWeatherVectorIcon(int cx, int cy, int wmo, bool night) {
+    if (wmo == 0) {
+        if (night) {
+            // Crescent moon + twinkling stars
+            canvas.fillCircle(cx, cy, 15, 0xFDE047);
+            canvas.fillCircle(cx + 6, cy - 4, 13, 0x051326);
+            canvas.fillCircle(cx - 14, cy - 12, 2, 0x93C5FD);
+            canvas.fillCircle(cx + 15, cy - 10, 1, 0xE2F4FF);
+            canvas.fillCircle(cx + 12, cy + 12, 2, 0x38BDF8);
+        } else {
+            // Golden Sun + 8 rays
+            canvas.fillCircle(cx, cy, 11, 0xFBBF24);
+            canvas.fillCircle(cx, cy, 7, 0xFEF08A);
+            for (int i = 0; i < 8; i++) {
+                float a = i * (float)M_PI / 4.0f;
+                int x1 = cx + (int)(cosf(a) * 14.0f);
+                int y1 = cy + (int)(sinf(a) * 14.0f);
+                int x2 = cx + (int)(cosf(a) * 19.0f);
+                int y2 = cy + (int)(sinf(a) * 19.0f);
+                canvas.drawLine(x1, y1, x2, y2, 0xF59E0B);
+            }
+        }
+        return;
+    }
+    if (wmo <= 2) {
+        // Sun/Moon peeking behind cloud
+        if (night) {
+            canvas.fillCircle(cx - 8, cy - 8, 9, 0xFDE047);
+            canvas.fillCircle(cx - 4, cy - 10, 8, 0x051326);
+        } else {
+            canvas.fillCircle(cx - 9, cy - 8, 9, 0xFBBF24);
+        }
+        canvas.fillCircle(cx - 4, cy + 4, 10, 0xCBD5E1);
+        canvas.fillCircle(cx + 8, cy + 2, 11, 0xE2F4FF);
+        canvas.fillRoundRect(cx - 14, cy + 4, 32, 11, 5, 0xE2F4FF);
+        return;
+    }
+    // Cloud base (Overcast / Rain / Storm)
+    uint32_t cloudCol = (wmo >= 95) ? 0x94A3B8 : 0xCBD5E1;
+    canvas.fillCircle(cx - 9, cy - 1, 10, cloudCol);
+    canvas.fillCircle(cx + 3, cy - 5, 12, 0xE2F4FF);
+    canvas.fillCircle(cx + 12, cy, 9, cloudCol);
+    canvas.fillRoundRect(cx - 17, cy, 36, 10, 5, 0xE2F4FF);
+
+    if (wmo >= 95) {
+        // Lightning bolt
+        canvas.fillTriangle(cx + 1, cy + 9, cx - 6, cy + 19, cx + 1, cy + 19, 0xFACC15);
+        canvas.fillTriangle(cx - 1, cy + 17, cx + 6, cy + 17, cx - 3, cy + 27, 0xFACC15);
+    } else if (wmo >= 51) {
+        // Diagonal cyan rain drops
+        for (int dx = -10; dx <= 10; dx += 10) {
+            canvas.drawLine(cx + dx, cy + 13, cx + dx - 3, cy + 21, 0x38BDF8);
+            canvas.drawLine(cx + dx + 1, cy + 13, cx + dx - 2, cy + 21, 0x00E5FF);
+        }
+    }
+}
+
+static void drawClockWeatherHud(int W, int H, bool landscape) {
+    const bool night = isNightNow();
+    const uint32_t primary = night ? 0x38BDF8 : 0x00E5FF;
+    const uint32_t cardBg  = 0x051326;
+    const uint32_t cardBdr = night ? 0x1E3A5F : 0x0EA5E9;
+
+    // Subtle Stark HUD corner reticles
+    const int cl = 14;
+    canvas.drawFastHLine(4, 4, cl, cardBdr); canvas.drawFastVLine(4, 4, cl, cardBdr);
+    canvas.drawFastHLine(W - 4 - cl, 4, cl, cardBdr); canvas.drawFastVLine(W - 5, 4, cl, cardBdr);
+    canvas.drawFastHLine(4, H - 5, cl, cardBdr); canvas.drawFastVLine(4, H - 4 - cl, cl, cardBdr);
+    canvas.drawFastHLine(W - 4 - cl, H - 5, cl, cardBdr); canvas.drawFastVLine(W - 5, H - 4 - cl, cl, cardBdr);
+
+    // Top subtle status bar
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextSize(1);
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextColor(primary);
+    canvas.drawString(cfg.boardName, 12, 10);
+    canvas.setTextDatum(TR_DATUM);
+    if (night) {
+        canvas.setTextColor(0xF59E0B);
+        canvas.drawString("NIGHT DIM", W - 12, 10);
+    } else {
+        char sig[20];
+        snprintf(sig, sizeof(sig), "ONLINE %ddBm", WiFi.RSSI());
+        canvas.setTextColor(0x10B981);
+        canvas.drawString(sig, W - 12, 10);
+    }
+
+    // Read local NTP clock
+    struct tm ti;
+    bool hasTime = getLocalClock(ti);
+    char hmStr[8] = "--:--";
+    char secStr[6] = "";
+    char dateStr[32] = "SYNCING TIME...";
+    if (hasTime) {
+        bool blinkColon = ((millis() / 1000) % 2) == 0;
+        snprintf(hmStr, sizeof(hmStr), "%02d%c%02d", ti.tm_hour, blinkColon ? ':' : ' ', ti.tm_min);
+        snprintf(secStr, sizeof(secStr), ":%02d", ti.tm_sec);
+        static const char* kDays[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+        static const char* kMons[12] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
+        snprintf(dateStr, sizeof(dateStr), "%s  %02d %s %04d",
+                 kDays[ti.tm_wday % 7], ti.tm_mday, kMons[ti.tm_mon % 12], ti.tm_year + 1900);
+    }
+
+    // Snapshot weather thread-safely
+    WeatherData w;
+    xSemaphoreTake(wxMtx, portMAX_DELAY);
+    w = wx;
+    xSemaphoreGive(wxMtx);
+
+    if (!landscape) {
+        // ---- PORTRAIT 240x320 SLEEK DESK CLOCK + WEATHER ----
+        // Giant 7-segment Clock
+        canvas.setFont(&fonts::Font7);
+        canvas.setTextSize(1);
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(night ? 0xBAE6FD : 0xFFFFFF);
+        canvas.drawString(hmStr, W / 2 - 10, 74);
+
+        canvas.setFont(&fonts::Font2);
+        canvas.setTextDatum(BL_DATUM);
+        canvas.setTextColor(primary);
+        canvas.drawString(secStr, W - 36, 98);
+
+        // Glowing divider + Date pill
+        canvas.drawFastHLine(24, 114, W - 48, cardBdr);
+        canvas.setFont(&fonts::Font2);
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(0x93C5FD);
+        canvas.drawString(dateStr, W / 2, 134);
+
+        // Hero Weather Glass Card (y=158..274)
+        canvas.fillRoundRect(14, 158, W - 28, 116, 16, cardBg);
+        canvas.drawRoundRect(14, 158, W - 28, 116, 16, cardBdr);
+        if (w.valid) {
+            drawWeatherVectorIcon(54, 212, w.wmoCode, night);
+            char tempBuf[16];
+            snprintf(tempBuf, sizeof(tempBuf), "%.1f", w.tempC);
+            canvas.setFont(&fonts::Font4);
+            canvas.setTextDatum(TL_DATUM);
+            canvas.setTextColor(0xFFFFFF);
+            canvas.drawString(tempBuf, 98, 174);
+            int tw = canvas.textWidth(tempBuf);
+            canvas.drawCircle(98 + tw + 6, 178, 3, primary);
+            canvas.setFont(&fonts::Font2);
+            canvas.setTextColor(primary);
+            canvas.drawString("C", 98 + tw + 12, 176);
+
+            canvas.setFont(&fonts::Font2);
+            canvas.setTextColor(0xE2F4FF);
+            canvas.drawString(wmoToLabel(w.wmoCode), 98, 210);
+
+            char subBuf[40];
+            snprintf(subBuf, sizeof(subBuf), "%s  |  RH %d%%", cfg.city, w.humidity);
+            canvas.setFont(&fonts::Font0);
+            canvas.setTextColor(0x94A3B8);
+            canvas.drawString(subBuf, 98, 240);
+        } else {
+            canvas.setFont(&fonts::Font2);
+            canvas.setTextDatum(MC_DATUM);
+            canvas.setTextColor(0x64748B);
+            canvas.drawString("Loading weather...", W / 2, 214);
+        }
+
+        // Subtle wake footer
+        canvas.setFont(&fonts::Font0);
+        canvas.setTextDatum(BC_DATUM);
+        canvas.setTextColor(0x475569);
+        char foot[40];
+        if (wakeWord.ready() && strcasecmp(cfg.wake, "off") != 0) {
+            snprintf(foot, sizeof(foot), "Say \"%s\" or Tap to Talk", SatWakeWord::modelToLabel(wakeWord.model()));
+        } else {
+            snprintf(foot, sizeof(foot), "Tap Screen or Button to Talk");
+        }
+        canvas.drawString(foot, W / 2, H - 14);
+    } else {
+        // ---- LANDSCAPE 320x240 SLEEK DESK CLOCK + WEATHER ----
+        canvas.setFont(&fonts::Font7);
+        canvas.setTextSize(1);
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(night ? 0xBAE6FD : 0xFFFFFF);
+        canvas.drawString(hmStr, W / 2 - 14, 62);
+
+        canvas.setFont(&fonts::Font2);
+        canvas.setTextDatum(BL_DATUM);
+        canvas.setTextColor(primary);
+        canvas.drawString(secStr, W / 2 + 78, 86);
+
+        canvas.setFont(&fonts::Font2);
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(0x93C5FD);
+        canvas.drawString(dateStr, W / 2, 108);
+
+        // Wide Weather Card (y=128..214)
+        canvas.fillRoundRect(16, 128, W - 32, 86, 14, cardBg);
+        canvas.drawRoundRect(16, 128, W - 32, 86, 14, cardBdr);
+        if (w.valid) {
+            drawWeatherVectorIcon(56, 170, w.wmoCode, night);
+            char tempBuf[16];
+            snprintf(tempBuf, sizeof(tempBuf), "%.1f", w.tempC);
+            canvas.setFont(&fonts::Font4);
+            canvas.setTextDatum(TL_DATUM);
+            canvas.setTextColor(0xFFFFFF);
+            canvas.drawString(tempBuf, 98, 144);
+            int tw = canvas.textWidth(tempBuf);
+            canvas.drawCircle(98 + tw + 6, 148, 3, primary);
+            canvas.setFont(&fonts::Font2);
+            canvas.setTextColor(primary);
+            canvas.drawString("C", 98 + tw + 12, 146);
+
+            canvas.setFont(&fonts::Font2);
+            canvas.setTextColor(0xE2F4FF);
+            canvas.drawString(wmoToLabel(w.wmoCode), 98, 178);
+
+            canvas.setFont(&fonts::Font0);
+            canvas.setTextDatum(TR_DATUM);
+            canvas.setTextColor(0x94A3B8);
+            canvas.drawString(cfg.city, W - 28, 152);
+            char rhBuf[16];
+            snprintf(rhBuf, sizeof(rhBuf), "RH %d%%", w.humidity);
+            canvas.drawString(rhBuf, W - 28, 172);
+        } else {
+            canvas.setFont(&fonts::Font2);
+            canvas.setTextDatum(MC_DATUM);
+            canvas.setTextColor(0x64748B);
+            canvas.drawString("Loading weather...", W / 2, 170);
+        }
+
+        canvas.setFont(&fonts::Font0);
+        canvas.setTextDatum(BC_DATUM);
+        canvas.setTextColor(0x475569);
+        canvas.drawString("Tap or Say Wake Word", W / 2, H - 8);
+    }
+
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextSize(1);
+    canvas.pushSprite(0, 0);
+}
+
 // ---- Adaptive Portrait (240x320) & Landscape (320x240) Classic Mode Renderer ----
 static void drawClassicHud() {
     if (otaInProgress) return;
     static uint32_t lastDrawMs = 0;
     uint32_t now = millis();
-    uint32_t minGap = (state == SatState::Speaking) ? 90 : 55;
+    const bool screensaver = isScreensaverActive();
+    uint32_t minGap = screensaver ? 350 : ((state == SatState::Speaking) ? 90 : 55);
     if (now - lastDrawMs < minGap) return;
     lastDrawMs = now;
 
     const int W = canvas.width();
     const int H = canvas.height();
     const bool landscape = (W > H);
-    const float t = now / 1000.0f;
     canvas.fillScreen(0x0000);
+
+    if (screensaver) {
+        drawClockWeatherHud(W, H, landscape);
+        return;
+    }
+
+    const float t = now / 1000.0f;
 
     // 1. Compute Classic LineArt animation params (blinking eyes, moving jaw, pulsing/spinning reactor)
     lineart::Params p;
@@ -947,7 +1409,7 @@ static void drawClassicHud() {
         }
     }
 
-    // Status accent & labels
+    // Status accent & clean TALK button labels (no bottom sub-text!)
     uint32_t accent = 0x00E5FF;
     const char* badge = "READY";
     switch (state) {
@@ -960,15 +1422,15 @@ static void drawClassicHud() {
     }
     uint32_t btnFill = 0x062038;
     uint32_t btnBorder = accent;
-    const char* btnLabel = "TAP / BOOT TO TALK";
+    const char* btnLabel = "TALK";
     if (state == SatState::SetupAp) {
-        btnFill = 0x2A1B04; btnLabel = "CONNECT SETUP";
+        btnFill = 0x2A1B04; btnLabel = "SETUP";
     } else if (state == SatState::Talking) {
         btnFill = 0x064E3B; btnBorder = 0x10B981; btnLabel = "LISTENING";
     } else if (state == SatState::Speaking) {
         btnFill = 0x3B0764; btnBorder = 0xC084FC; btnLabel = "SPEAKING";
     } else if (state == SatState::Idle) {
-        btnFill = 0x082F49; btnBorder = 0x00E5FF; btnLabel = "[ TALK ]";
+        btnFill = 0x082F49; btnBorder = 0x00E5FF; btnLabel = "TALK";
     }
 
     char line1[48], line2[48];
@@ -990,6 +1452,7 @@ static void drawClassicHud() {
     // Top Header
     char hdr[40];
     snprintf(hdr, sizeof(hdr), "%s v%s", cfg.boardName, kFwVersion);
+    canvas.setFont(&fonts::Font0);
     canvas.setTextSize(1);
     canvas.setTextDatum(TL_DATUM);
     canvas.setTextColor(0x00E5FF);
@@ -1012,14 +1475,14 @@ static void drawClassicHud() {
         canvas.setTextColor(0x64748B);
         canvas.drawString(line2, W / 2, 228);
 
-        canvas.fillRoundRect(16, 252, W - 32, 56, 14, btnFill);
-        canvas.drawRoundRect(16, 252, W - 32, 56, 14, btnBorder);
-        canvas.drawRoundRect(17, 253, W - 34, 54, 13, btnBorder);
+        // Clean TALK button (no bottom sub-text!)
+        canvas.fillRoundRect(20, 254, W - 40, 52, 16, btnFill);
+        canvas.drawRoundRect(20, 254, W - 40, 52, 16, btnBorder);
+        canvas.drawRoundRect(21, 255, W - 42, 50, 15, btnBorder);
+        canvas.setFont(&fonts::Font4);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(0xFFFFFF);
-        canvas.drawString(btnLabel, W / 2, 274);
-        canvas.setTextColor(0x94A3B8);
-        canvas.drawString("GPIO21 / Touch / BOOT", W / 2, 293);
+        canvas.drawString(btnLabel, W / 2, 281);
     } else {
         // ---- LANDSCAPE 320x240 ----
         if (fb && W >= lineart::kW + 4 && H >= 36 + lineart::kH) {
@@ -1037,16 +1500,18 @@ static void drawClassicHud() {
         snprintf(rssiBuf, sizeof(rssiBuf), "WiFi %ddBm | %u%%", WiFi.RSSI(), cfg.volume);
         canvas.drawString(rssiBuf, rcx, 74);
 
-        canvas.fillRoundRect(rx, 102, rw, 118, 14, btnFill);
-        canvas.drawRoundRect(rx, 102, rw, 118, 14, btnBorder);
-        canvas.drawRoundRect(rx + 1, 103, rw - 2, 116, 13, btnBorder);
+        // Clean TALK button (no bottom sub-text!)
+        canvas.fillRoundRect(rx, 106, rw, 112, 16, btnFill);
+        canvas.drawRoundRect(rx, 106, rw, 112, 16, btnBorder);
+        canvas.drawRoundRect(rx + 1, 107, rw - 2, 110, 15, btnBorder);
+        canvas.setFont(&fonts::Font2);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(0xFFFFFF);
-        canvas.drawString(btnLabel, rcx, 152);
-        canvas.setTextColor(0x94A3B8);
-        canvas.drawString("Touch / GP21", rcx, 174);
+        canvas.drawString(btnLabel, rcx, 162);
     }
 
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextSize(1);
     canvas.pushSprite(0, 0);
 }
 
@@ -1064,9 +1529,11 @@ void setup() {
 
     i2cMtx = xSemaphoreCreateMutex();
     udpMtx = xSemaphoreCreateMutex();
+    wxMtx  = xSemaphoreCreateMutex();
     Wire.begin(kPinI2cSda, kPinI2cScl, 400000);
 
     loadConfig();
+    lastActivityMs = millis();
     lcd.init();
     applyDisplayConfig();
     Serial.println("[LCD] ILI9341 SPI2 initialized!");
@@ -1096,9 +1563,10 @@ void setup() {
 
     setupWebServer();
     udp.begin(kSatPort);
-    xTaskCreatePinnedToCore(udpRxTask, "udprx", 4096, nullptr, 7, nullptr, 0);
-    xTaskCreatePinnedToCore(spkTask,   "spk",   6144, nullptr, 6, nullptr, 0);
-    xTaskCreatePinnedToCore(micTask,   "mic",   6144, nullptr, 5, nullptr, 1);
+    xTaskCreatePinnedToCore(udpRxTask,   "udprx", 4096, nullptr, 7, nullptr, 0);
+    xTaskCreatePinnedToCore(spkTask,     "spk",   6144, nullptr, 6, nullptr, 0);
+    xTaskCreatePinnedToCore(micTask,     "mic",   6144, nullptr, 5, nullptr, 1);
+    xTaskCreatePinnedToCore(weatherTask, "wx",    4096, nullptr, 1, nullptr, 1);
     drawClassicHud();
 }
 
@@ -1120,7 +1588,13 @@ void loop() {
     if (state == SatState::ConnectingWifi) {
         if (WiFi.status() == WL_CONNECTED) {
             state = SatState::SearchingBk;
+            lastActivityMs = now;
             if (cfg.host[0] != '\0') mainIp.fromString(cfg.host);
+            if (!ntpStarted) {
+                ntpStarted = true;
+                configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com", "time.nist.gov");
+            }
+            weatherRefreshNow = true;
             Serial.printf("[WiFi] Connected! IP=%s\n", WiFi.localIP().toString().c_str());
         } else if (now > 18000) {
             state = SatState::SetupAp;
@@ -1165,6 +1639,8 @@ void loop() {
     if (extBtn && !prevExtBtn && (now - lastTapMs > 250)) {
         extDownMs = now;
         lastTapMs = now;
+        lastActivityMs = now;
+        updateDynamicBrightness(true);
         if (mainIp != IPAddress(0, 0, 0, 0)) {
             if (micStreaming) {
                 stopTalking();
@@ -1201,6 +1677,10 @@ void loop() {
         ESP.restart();
     }
     bool triggered = ((!btn && prevBtn && now - btnDownMs < 2000) || (touch && !prevTouch)) && (now - lastTapMs > 450);
+    if (triggered) {
+        lastActivityMs = now;
+        updateDynamicBrightness(true);
+    }
     if (triggered && mainIp != IPAddress(0, 0, 0, 0)) {
         lastTapMs = now;
         if (micStreaming) stopTalking();
@@ -1215,6 +1695,7 @@ void loop() {
     prevBtn = btn;
     prevTouch = touch;
 
+    updateDynamicBrightness();
     drawClassicHud();
     delay(8);
 }
