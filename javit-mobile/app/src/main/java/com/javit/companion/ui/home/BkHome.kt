@@ -54,6 +54,7 @@ import com.javit.companion.launcher.installedApps
 import com.javit.companion.launcher.isDefaultHomeLauncher
 import com.javit.companion.launcher.openApp
 import com.javit.companion.launcher.openHomeLauncherSettings
+import com.javit.companion.launcher.readHardwareVitals
 import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.ui.avatar3d.AvatarAnimState
 import com.javit.companion.ui.avatar3d.BkAvatarCatalog
@@ -574,6 +575,16 @@ fun BkHome(
                 }
                 item {
                     HudPill(
+                        text = "แชทข้อความ",
+                        icon = Icons.Default.Keyboard,
+                        accent = BkColors.Sky,
+                        active = false,
+                        glassAlpha = glassAlpha,
+                        onClick = onChat
+                    )
+                }
+                item {
+                    HudPill(
                         text = "นาฬิกากลางคืน",
                         icon = Icons.Default.NightlightRound,
                         accent = pal.secondary,
@@ -805,53 +816,62 @@ fun BkHome(
                 }
             }
 
-            // Bottom 3-Button Arc-Reactor Mic Row (Y=89%: Keyboard/Chat · Arc-Reactor Live Mic · Settings)
+            // Bottom Row: Left = CPU/GPU/Temp Hardware Gauges (tap opens Chat) · Right = Arc-Reactor Mic + Settings
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = glassBg,
-                    shape = CircleShape,
+                    onClick = onChat,
+                    color = topGlassBg,
+                    shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(1.dp, glassBorder)
                 ) {
-                    Shortcut(Icons.Default.Keyboard, "พิมพ์", onClick = onChat)
+                    BkIsolatedHardwareVitalsRow(godotActive = godotStageActive)
                 }
-                Box(
-                    modifier = Modifier
-                        .size(70.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(accent.copy(alpha = 0.45f), Color.Transparent)
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(accent.copy(alpha = 0.45f), Color.Transparent)
+                                )
                             )
-                        )
-                        .border(2.dp, accent.copy(alpha = 0.92f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    FilledIconButton(
-                        onClick = { requireMic { vm.toggleLiveVoice() } },
-                        enabled = hasKey,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = accent,
-                            contentColor = BkColors.Void
-                        ),
-                        modifier = Modifier.size(56.dp)
+                            .border(2.dp, accent.copy(alpha = 0.92f), CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            if (isLiveReady || isLiveConnecting) Icons.Default.Stop else Icons.Default.Mic,
-                            contentDescription = if (isLiveReady) "หยุดคุยสด" else "เริ่มคุยสด Gemini 4 Live",
-                            modifier = Modifier.size(29.dp)
-                        )
+                        FilledIconButton(
+                            onClick = { requireMic { vm.toggleLiveVoice() } },
+                            enabled = hasKey,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = accent,
+                                contentColor = BkColors.Void
+                            ),
+                            modifier = Modifier.size(54.dp)
+                        ) {
+                            Icon(
+                                if (isLiveReady || isLiveConnecting) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isLiveReady) "หยุดคุยสด" else "เริ่มคุยสด Gemini 4 Live",
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
-                }
-                Surface(
-                    color = glassBg,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, glassBorder)
-                ) {
-                    Shortcut(Icons.Default.Settings, "ตั้งค่า", onClick = onSettings)
+                    Surface(
+                        color = topGlassBg,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, glassBorder)
+                    ) {
+                        Shortcut(Icons.Default.Settings, "ตั้งค่า", onClick = onSettings)
+                    }
                 }
             }
         }
@@ -1196,6 +1216,68 @@ private fun BkIsolatedTelemetryRow(
                 else -> 0.9f
             },
             accent = if (isLiveReady || telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
+        )
+    }
+}
+
+/** Isolated bottom-left Hardware Vitals Gauges (CPU % · GPU % · Temp °C) polled on IO every 3s! */
+@Composable
+private fun BkIsolatedHardwareVitalsRow(godotActive: Boolean) {
+    val context = LocalContext.current
+    val vitals by produceState(
+        remember { readHardwareVitals(context, if (godotActive) BkGodotBridge.liveGpuLoadPct else -1) },
+        godotActive
+    ) {
+        while (true) {
+            value = withContext(Dispatchers.IO) {
+                readHardwareVitals(context, if (godotActive) BkGodotBridge.liveGpuLoadPct else -1)
+            }
+            delay(3_000L)
+        }
+    }
+    val cpuAccent = when {
+        vitals.cpuPct >= 80 -> BkColors.Crimson
+        vitals.cpuPct >= 55 -> BkColors.Amber
+        else -> BkColors.Cyan
+    }
+    val gpuAccent = when {
+        vitals.gpuPct >= 80 -> BkColors.Crimson
+        vitals.gpuPct >= 55 -> BkColors.Amber
+        else -> BkColors.Sky
+    }
+    val tempAccent = when {
+        vitals.tempC >= 43f -> BkColors.Crimson
+        vitals.tempC >= 38f -> BkColors.Amber
+        else -> BkColors.Emerald
+    }
+    val tempText = if (vitals.tempC > 1f) "${vitals.tempC.toInt()}°" else "--"
+    val tempFrac = if (vitals.tempC > 1f) ((vitals.tempC - 20f) / 35f).coerceIn(0.08f, 1f) else 0.1f
+
+    Row(
+        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BkTelemetryGauge(
+            label = "CPU",
+            valueText = "${vitals.cpuPct}%",
+            fraction = vitals.cpuPct / 100f,
+            accent = cpuAccent,
+            ringSizeDp = 36f
+        )
+        BkTelemetryGauge(
+            label = "GPU",
+            valueText = "${vitals.gpuPct}%",
+            fraction = vitals.gpuPct / 100f,
+            accent = gpuAccent,
+            ringSizeDp = 36f
+        )
+        BkTelemetryGauge(
+            label = "TMP",
+            valueText = tempText,
+            fraction = tempFrac,
+            accent = tempAccent,
+            ringSizeDp = 36f
         )
     }
 }

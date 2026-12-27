@@ -66,6 +66,18 @@ object BkGodotBridge {
     @Volatile
     var onStatusLogCallback: ((String) -> Unit)? = null
 
+    /** Latest live 3D render metrics pushed every ~2.5s from Godot 4.4 (`-1` when unavailable). */
+    @Volatile
+    var liveGpuLoadPct: Int = -1
+
+    @Volatile
+    var liveFps: Int = 0
+
+    internal fun handleRenderMetrics(fps: Int, gpuLoadPct: Int) {
+        liveFps = fps.coerceIn(0, 240)
+        liveGpuLoadPct = gpuLoadPct.coerceIn(0, 100)
+    }
+
     fun attachPlugin(p: BkGodotBridgePlugin) {
         synchronized(lock) {
             plugin = p
@@ -387,6 +399,11 @@ class BkGodotBridgePlugin(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun onAvatarLoadError(err: String) {
         BkGodotBridge.handleAvatarLoadError(err)
+    }
+
+    @UsedByGodot
+    fun onRenderMetrics(fps: Int, gpuLoadPct: Int) {
+        BkGodotBridge.handleRenderMetrics(fps, gpuLoadPct)
     }
 
     companion object {

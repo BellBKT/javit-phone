@@ -160,6 +160,8 @@ var cur_time_scale: float = 0.95
 var cam_pos_cur: Vector3 = Vector3(0.0, 1.22, 3.68)
 var cam_look_cur: Vector3 = Vector3(0.0, 1.10, 0.0)
 var last_applied_fps: int = -1
+var metrics_report_accum: float = 0.0
+var render_load_smooth: float = 18.0
 
 
 func _ready() -> void:
@@ -1310,6 +1312,28 @@ func _process(delta: float) -> void:
 	if target_fps != last_applied_fps:
 		last_applied_fps = target_fps
 		Engine.max_fps = target_fps
+
+	# Report lightweight live GPU/3D render load telemetry to Android HUD every ~2.5s
+	metrics_report_accum += clampf(delta, 0.0, 0.25)
+	if metrics_report_accum >= 2.5:
+		metrics_report_accum = 0.0
+		if bridge != null and bridge.has_method("onRenderMetrics"):
+			var cur_fps := int(Engine.get_frames_per_second())
+			var gpu_est := 4
+			if stage_active:
+				var proc_ms := Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+				var draw_calls := Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+				# Combine real frame time ratio + active FPS ratio vs 60Hz baseline + draw call weight
+				var fps_ratio := clampf(float(cur_fps) / 60.0, 0.05, 1.0)
+				var raw_load := clampf((proc_ms / 16.67) * 58.0 + fps_ratio * 28.0 + minf(draw_calls * 0.4, 14.0), 6.0, 99.0)
+				if is_loading_async:
+					raw_load = maxf(raw_load, 72.0)
+				render_load_smooth = lerpf(render_load_smooth, raw_load, 0.45)
+				gpu_est = int(roundf(render_load_smooth))
+			else:
+				render_load_smooth = lerpf(render_load_smooth, 4.0, 0.6)
+				gpu_est = int(roundf(render_load_smooth))
+			bridge.onRenderMetrics(cur_fps, gpu_est)
 
 	if not stage_active:
 		return

@@ -377,19 +377,21 @@ fun BkHoloRing(
     }
 }
 
-/** Compact circular Iron Man arc telemetry gauge (PWR / RAM / WIFI). */
+/** Compact circular Iron Man arc telemetry gauge (PWR / RAM / WIFI / CPU / GPU / TMP). */
 @Composable
 fun BkTelemetryGauge(
     label: String,
     valueText: String,
     fraction: Float,
     accent: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    ringSizeDp: Float = 44f
 ) {
+    val compact = ringSizeDp < 40f
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
-        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(ringSizeDp.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
-                val stroke = 3.2.dp.toPx()
+                val stroke = (if (compact) 2.6f else 3.2f).dp.toPx()
                 val inset = stroke / 2f
                 val sz = Size(size.width - stroke, size.height - stroke)
                 val tl = Offset(inset, inset)
@@ -415,16 +417,16 @@ fun BkTelemetryGauge(
             Text(
                 valueText,
                 color = Color.White,
-                fontSize = 10.sp,
+                fontSize = if (compact) 9.sp else 10.sp,
                 fontWeight = FontWeight.Bold
             )
         }
         Text(
             label,
             color = Color(0xFFD6EEFF),
-            fontSize = 9.sp,
+            fontSize = if (compact) 8.sp else 9.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.8.sp
+            letterSpacing = if (compact) 0.5.sp else 0.8.sp
         )
     }
 }
