@@ -252,10 +252,12 @@ class SatelliteRemoteClient {
 
         fun parseVersionFromHtml(html: String): String {
             if (html.isBlank()) return ""
-            val titleMatch = Regex("""<h2[^>]*>([^<]+)</h2>|<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
-                .find(html)
-            val header = titleMatch?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() } ?: html.take(1500)
-            return normalizeVersion(header)
+            val tagRegex = Regex("""<(?:h1|h2|title)[^>]*>([^<]+)</(?:h1|h2|title)>""", RegexOption.IGNORE_CASE)
+            for (m in tagRegex.findAll(html)) {
+                val ver = normalizeVersion(m.groupValues.getOrNull(1).orEmpty())
+                if (ver.isNotBlank()) return ver
+            }
+            return normalizeVersion(html.take(2000))
         }
 
         fun parseStatusJson(
