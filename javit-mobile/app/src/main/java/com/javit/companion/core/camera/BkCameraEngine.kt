@@ -390,7 +390,7 @@ class BkCameraEngine(
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
             }
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching
             resolver.openOutputStream(uri)?.use { out -> out.write(jpeg) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
@@ -402,8 +402,8 @@ class BkCameraEngine(
 
     private fun rotateAndMirrorJpeg(rawJpeg: ByteArray, rotationDeg: Int, mirrorHorizontal: Boolean, quality: Int): ByteArray? =
         runCatching {
-            if (rotationDeg == 0 && !mirrorHorizontal) return rawJpeg
-            val src = BitmapFactory.decodeByteArray(rawJpeg, 0, rawJpeg.size) ?: return null
+            if (rotationDeg == 0 && !mirrorHorizontal) return@runCatching rawJpeg
+            val src = BitmapFactory.decodeByteArray(rawJpeg, 0, rawJpeg.size) ?: return@runCatching null
             val m = Matrix().apply {
                 if (rotationDeg != 0) postRotate(rotationDeg.toFloat())
                 if (mirrorHorizontal) postScale(-1f, 1f)
