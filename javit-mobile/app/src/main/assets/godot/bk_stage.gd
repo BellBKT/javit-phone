@@ -274,39 +274,45 @@ float matrix_glyph(vec2 cell_uv, float seed) {
 	return step(0.42, bit_val);
 }
 
-// Rich dual-wave Matrix Digital Rain (small crisp characters, lively density, never overpowers robot!)
+// Dense micro-fine 3-wave Matrix Digital Rain (tiny crisp glyphs, abundant streams, never overpowers robot!)
 vec2 matrix_rain_layer(vec2 uv, float cols, float rows, float t) {
 	vec2 scaled = vec2(uv.x * cols, uv.y * rows);
 	vec2 cell_id = floor(scaled);
 	vec2 cell_uv = fract(scaled);
 
 	float col_seed = hash11(cell_id.x + 17.3);
-	float col_speed = 1.65 + col_seed * 2.15;
+	float col_speed = 2.4 + col_seed * 3.4;
 	float col_phase = hash11(cell_id.x * 3.7 + 5.1) * rows * 2.0;
-	float stream_len = 16.0 + hash11(cell_id.x * 9.1) * 16.0;
-	float cycle = rows + stream_len * 0.75;
+	float stream_len = 14.0 + hash11(cell_id.x * 9.1) * 14.0;
+	float cycle = rows + stream_len * 0.65;
 
-	// Two staggered falling streams per column for rich Matrix presence
+	// Three staggered falling streams per column for rich, lively fine Matrix density
 	float h1 = mod(t * col_speed + col_phase, cycle);
-	float h2 = mod(t * col_speed + col_phase + cycle * 0.52, cycle);
+	float h2 = mod(t * col_speed + col_phase + cycle * 0.34, cycle);
+	float h3 = mod(t * col_speed + col_phase + cycle * 0.68, cycle);
 	float d1 = h1 - cell_id.y;
 	float d2 = h2 - cell_id.y;
+	float d3 = h3 - cell_id.y;
 
 	float trail = 0.0;
 	float head = 0.0;
 	if (d1 >= 0.0 && d1 <= stream_len) {
-		trail = max(trail, pow(1.0 - d1 / stream_len, 1.75));
-		head = max(head, smoothstep(1.35, 0.0, d1));
+		trail = max(trail, pow(1.0 - d1 / stream_len, 1.85));
+		head = max(head, smoothstep(1.30, 0.0, d1));
 	}
-	if (d2 >= 0.0 && d2 <= stream_len * 0.82) {
-		trail = max(trail, pow(1.0 - d2 / (stream_len * 0.82), 1.9) * 0.78);
-		head = max(head, smoothstep(1.25, 0.0, d2) * 0.85);
+	if (d2 >= 0.0 && d2 <= stream_len * 0.85) {
+		trail = max(trail, pow(1.0 - d2 / (stream_len * 0.85), 1.95) * 0.82);
+		head = max(head, smoothstep(1.20, 0.0, d2) * 0.88);
+	}
+	if (d3 >= 0.0 && d3 <= stream_len * 0.72) {
+		trail = max(trail, pow(1.0 - d3 / (stream_len * 0.72), 2.0) * 0.66);
+		head = max(head, smoothstep(1.15, 0.0, d3) * 0.72);
 	}
 	if (trail <= 0.001 && head <= 0.001) {
 		return vec2(0.0);
 	}
 
-	float glyph_tick = floor(t * (3.2 + col_seed * 3.5) + cell_id.y * 0.41);
+	float glyph_tick = floor(t * (4.0 + col_seed * 4.2) + cell_id.y * 0.41);
 	float g = matrix_glyph(cell_uv, hash21(vec2(cell_id.x, cell_id.y + glyph_tick)));
 	return vec2(g * trail, g * head);
 }
@@ -342,15 +348,16 @@ void fragment() {
 	float hex_mask = smoothstep(1.38, 0.14, r);
 	vec3 col = bg + hud_color * hx * hex_mask * 0.085;
 
-	// Fine Matrix Digital Rain (2 rich depth layers, balanced so robot stays the clear hero!)
-	float center_soft = mix(0.56, 1.0, smoothstep(0.16, 0.62, r));
-	float edge_fade = smoothstep(1.62, 0.95, r) * smoothstep(0.01, 0.09, UV.y) * smoothstep(0.99, 0.86, UV.y);
-	vec2 rain_near = matrix_rain_layer(UV, 38.0, 52.0, rain_time);
-	vec2 rain_far = matrix_rain_layer(UV + vec2(0.37, 0.19), 54.0, 74.0, rain_time * 0.68);
+	// Micro-Fine Dense Matrix Digital Rain (2 deep layers, tiny crisp glyphs, gently dimmed under top HUD!)
+	float center_soft = mix(0.54, 1.0, smoothstep(0.14, 0.58, r));
+	float top_hud_fade = smoothstep(0.08, 0.25, UV.y);
+	float edge_fade = smoothstep(1.65, 0.95, r) * top_hud_fade * smoothstep(0.99, 0.86, UV.y);
+	vec2 rain_near = matrix_rain_layer(UV, 92.0, 126.0, rain_time);
+	vec2 rain_far = matrix_rain_layer(UV + vec2(0.37, 0.19), 132.0, 180.0, rain_time * 0.66);
 
-	float rain_trail = (rain_near.x * 0.62 + rain_far.x * 0.34) * center_soft * edge_fade * (1.0 + voice_energy * 0.45 + loading_pulse * 0.65);
-	float rain_head = (rain_near.y * 0.92 + rain_far.y * 0.44) * center_soft * edge_fade * (1.0 + voice_energy * 0.35);
-	col += hud_color * rain_trail + mix(hud_color, vec3(0.88, 1.0, 0.97), 0.62) * rain_head;
+	float rain_trail = (rain_near.x * 0.64 + rain_far.x * 0.38) * center_soft * edge_fade * (1.0 + voice_energy * 0.45 + loading_pulse * 0.65);
+	float rain_head = (rain_near.y * 0.95 + rain_far.y * 0.48) * center_soft * edge_fade * (1.0 + voice_energy * 0.35);
+	col += hud_color * rain_trail + mix(hud_color, vec3(0.90, 1.0, 0.98), 0.65) * rain_head;
 
 	// Giant J.A.R.V.I.S. Rotating Segmented Hologram Rings
 	float spin_mul = 1.0 + loading_pulse * 3.5;

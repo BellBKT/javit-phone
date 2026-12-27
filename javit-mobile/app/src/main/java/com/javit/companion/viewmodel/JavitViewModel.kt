@@ -123,7 +123,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val boardConfigs = _boardConfigs.asStateFlow()
     private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
         mapOf(
-            SatelliteBoardConfig.BOARD_ES3C28P to "2.2.0",
+            SatelliteBoardConfig.BOARD_ES3C28P to "2.2.1",
             SatelliteBoardConfig.BOARD_S3_MINI to "0.5.2"
         )
     )
@@ -384,7 +384,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         backupManager = backupManager,
         statusProvider = {
             JSONObject()
-                .put("version", "2.2.0")
+                .put("version", "2.2.1")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -1126,7 +1126,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun exportBackupZip(uri: Uri) {
         viewModelScope.launch {
             _notice.value = try {
-                val bytes = withContext(Dispatchers.IO) { backupManager.createBackupZipBytes("2.2.0") }
+                val bytes = withContext(Dispatchers.IO) { backupManager.createBackupZipBytes("2.2.1") }
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                         ?: throw IllegalStateException("เปิดปลายทางบันทึกไฟล์ไม่ได้")
@@ -1465,7 +1465,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         if (initCfg.webStudioEnabled) webStudio.start()
         routineStore.rescheduleAllEnabled()
 
-        eventLog.info("SYSTEM", "BK v2.2.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.2.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()

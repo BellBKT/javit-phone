@@ -1,4 +1,4 @@
-# 🤖 BK Phone Main — AI Robot Companion (`v2.2.0`)
+# 🤖 BK Phone Main — AI Robot Companion (`v2.2.1`)
 ### ระบบผู้ช่วยหุ่นยนต์ AI สไตล์ Iron Man J.A.R.V.I.S. (Android Phone Main + Godot 4.4 3D Engine + Multi-Satellite ESP32-S3)
 
 ย้ายสมอง AI หลักทั้งหมดมารันบนสมาร์ตโฟน Android 100% (ออกแบบและทดสอบจริงบน **Xiaomi 11T Pro** Wi-Fi-only แนวตั้ง) ขับเคลื่อนเวทีหุ่นยนต์ 3D ด้วย **Godot Engine 4.4** เต็มรูปแบบ เชื่อมต่อไร้สายกับ **บอร์ดรอง ESP32-S3 หลายตัวพร้อมกัน** (ทั้ง **ES3C28P 2.8"** และ **ESP32-S3 Super Mini + OLED**) ควบคุมบ้านอัจฉริยะ Tuya, รีโมต IR, กล้อง AI, กล้องเฝ้าบ้าน และตั้งค่า/อัปเดต OTA บอร์ดทุกตัวได้จากในแอพเดียว
@@ -7,7 +7,7 @@
 
 ---
 
-## 📱 ภาพรวมหน้าจอและการทำงานของแอพ BK (`v2.2.0`)
+## 📱 ภาพรวมหน้าจอและการทำงานของแอพ BK (`v2.2.1`)
 
 ![BK Phone Main v1.6.3 UI Showcase](docs/images/bk_app_features_guide.jpg)
 
@@ -87,7 +87,7 @@
 
 | บอร์ด | โฟลเดอร์ซอร์สโค้ด | เฟิร์มแวร์ล่าสุด | ไฟล์สำหรับแฟลชครั้งแรก (`0x0`) | ไฟล์อัปเดตเฉพาะแอป (`0x10000`) | วิธีตั้งค่า & อัปเดต |
 |---|---|---|---|---|---|
-| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v2.2.0`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
+| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v2.2.1`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
 | **ESP32-S3 Super Mini + OLED 0.96"** *(Flash 4MB, PSRAM 2MB)* | `firmware/s3-supermini-satellite/` | **`v0.5.2`** | `BK-S3-SuperMini-v0.5.2-factory.bin` | `BK-S3-SuperMini-v0.5.2-app.bin` | ตั้งค่าผ่านแอพ BK ได้ทันที + **แฟลช USB-OTG จากมือถือ** (ดึงจาก Release เดียวกันอัตโนมัติ) |
 
 ### 2) ตารางต่อสายบอร์ดรอง ESP32-S3 Super Mini (`v0.5.2`)

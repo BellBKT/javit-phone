@@ -414,14 +414,14 @@ fun BkTelemetryGauge(
             }
             Text(
                 valueText,
-                color = BkColors.TextPrimary,
+                color = Color.White,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )
         }
         Text(
             label,
-            color = BkColors.TextSecondary,
+            color = Color(0xFFD6EEFF),
             fontSize = 9.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.8.sp

@@ -263,7 +263,8 @@ fun BkHome(
     var dragAccum by remember { mutableFloatStateOf(0f) }
     val glassAlpha = (settings.homeGlassAlphaPct.coerceIn(0, 85) / 100f)
     val glassBg = Color(0xFF040F22).copy(alpha = glassAlpha)
-    val glassBorder = pal.primary.copy(alpha = (0.16f + glassAlpha * 0.62f).coerceIn(0.16f, 0.65f))
+    val topGlassBg = Color(0xFF030B1A).copy(alpha = (glassAlpha + 0.36f).coerceIn(0.64f, 0.92f))
+    val glassBorder = pal.primary.copy(alpha = (0.28f + glassAlpha * 0.60f).coerceIn(0.32f, 0.78f))
     val godotStageActive = settings.useGodot3d && visible && !settings.avatarFaceMode && !visionActive
 
     val showTranscript = !settings.homeTranscriptAutoHide ||
@@ -459,7 +460,23 @@ fun BkHome(
             }
         }
 
-        // ---- LAYER 2: Top Floating Frosted-Glass Overlay (Y≈4% Compact Clock + 3 Arc Gauges · Y≈13% Mode Pills) ----
+        // ---- LAYER 2: Top Subtle Cinema Scrim + High-Contrast Floating HUD (Clock + 3 Arc Gauges + Mode Pills) ----
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(178.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xE6020814),
+                            Color(0xA6020814),
+                            Color(0x40020814),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -473,9 +490,9 @@ fun BkHome(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Compact translucent Clock + Date + GPS Weather badge (X=4%, Y=4%)
+                // High-contrast translucent Clock + Date + GPS Weather badge (X=4%, Y=4%)
                 Surface(
-                    color = glassBg,
+                    color = topGlassBg,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, glassBorder),
                     modifier = Modifier.weight(1f, fill = false)
@@ -491,7 +508,7 @@ fun BkHome(
                             Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
                             Text(
                                 "${settings.agentName.uppercase()} // $stateLabel",
-                                color = accent,
+                                color = Color(0xFF7CEEFF),
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.8.sp,
@@ -505,16 +522,17 @@ fun BkHome(
                         ) {
                             Text(
                                 SimpleDateFormat(if (settings.homeCinemaLayout) "HH:mm" else "HH:mm:ss", Locale.US).format(now),
-                                fontSize = if (settings.homeCinemaLayout) 22.sp else 26.sp,
-                                fontWeight = FontWeight.Light,
+                                fontSize = if (settings.homeCinemaLayout) 23.sp else 26.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 fontFamily = FontFamily.Monospace,
                                 letterSpacing = 1.0.sp,
-                                color = BkColors.TextPrimary
+                                color = Color.White
                             )
                             Text(
                                 SimpleDateFormat("EEE d MMM", Locale("th", "TH")).format(now),
                                 fontSize = 10.sp,
-                                color = BkColors.TextSecondary,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFFE2F1FF),
                                 modifier = Modifier.padding(bottom = 3.dp)
                             )
                         }
@@ -522,7 +540,8 @@ fun BkHome(
                             Text(
                                 homeWeather,
                                 fontSize = 10.sp,
-                                color = BkColors.Emerald,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF42FFB8),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable {
@@ -544,9 +563,9 @@ fun BkHome(
 
                 Spacer(Modifier.width(8.dp))
 
-                // 3 Circular Arc Gauges (PWR / RAM / WIFI) in frosted glass cluster (X=49%, Y=4%)
+                // 3 Circular Arc Gauges (PWR / RAM / WIFI) in high-contrast glass cluster (X=49%, Y=4%)
                 Surface(
-                    color = glassBg,
+                    color = topGlassBg,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, glassBorder)
                 ) {
@@ -1131,24 +1150,31 @@ private fun HudPill(
     glassAlpha: Float = 0.34f,
     onClick: () -> Unit
 ) {
+    val pillBg = if (active) {
+        Color(0xFF041428).copy(alpha = (glassAlpha + 0.44f).coerceIn(0.74f, 0.94f))
+    } else {
+        Color(0xFF030D1E).copy(alpha = (glassAlpha + 0.38f).coerceIn(0.68f, 0.92f))
+    }
+    val borderCol = if (active) accent.copy(alpha = 0.90f) else Color(0x8838BDF8)
+    val iconTint = if (active) accent else Color(0xFF9BE7FF)
+    val textCol = if (active) Color.White else Color(0xFFEAF6FF)
     Surface(
         onClick = onClick,
-        color = if (active) accent.copy(alpha = (0.14f + glassAlpha * 0.25f).coerceIn(0.14f, 0.36f))
-        else Color(0xFF040F22).copy(alpha = glassAlpha.coerceIn(0.08f, 0.85f)),
+        color = pillBg,
         shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.72f) else BkColors.Border.copy(alpha = 0.65f))
+        border = BorderStroke(1.dp, borderCol)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(14.dp))
             Text(
                 text,
-                color = if (active) accent else BkColors.TextSecondary,
+                color = textCol,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.SemiBold
             )
         }
     }
