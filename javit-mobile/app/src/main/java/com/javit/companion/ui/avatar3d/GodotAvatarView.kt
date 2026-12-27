@@ -51,6 +51,7 @@ fun GodotAvatarView(
     val latestLoaded by rememberUpdatedState(onAvatarLoaded)
     val latestActive by rememberUpdatedState(active)
     val lastLoadKey = remember { mutableStateOf("") }
+    val lastSurfaceActive = remember { mutableStateOf<Boolean?>(null) }
 
     DisposableEffect(Unit) {
         BkGodotBridge.onTapCallback = { latestTap() }
@@ -131,7 +132,8 @@ fun GodotAvatarView(
                 val frag = activity.supportFragmentManager.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
                 if (frag == null) {
                     container.post { attachGodotFragmentIfReady(container, activity, active) }
-                } else {
+                } else if (lastSurfaceActive.value != active) {
+                    lastSurfaceActive.value = active
                     configureGodotSurface(frag)
                 }
             }

@@ -71,6 +71,7 @@ import com.javit.companion.ui.theme.LocalBkPalette
 import com.javit.companion.viewmodel.JavitViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -108,8 +109,6 @@ fun BkHome(
     val sentryActive by vm.cameraSentryActive.collectAsState()
     val cameraFrontFacing by vm.cameraFrontFacing.collectAsState()
     val cameraPreview by vm.cameraPreviewJpeg.collectAsState()
-    val micRms by vm.wakeLiveRms.collectAsState()
-    val speakerRms by vm.liveSpeakerRms.collectAsState()
     val transcriptIn by vm.liveTranscriptIn.collectAsState()
     val transcriptOut by vm.liveTranscriptOut.collectAsState()
     val liveCard by vm.liveCard.collectAsState()
@@ -137,21 +136,8 @@ fun BkHome(
     val isLiveReady = liveState == LiveConnectionState.READY
     val isLiveConnecting = liveState == LiveConnectionState.CONNECTING
     val effectiveListening = liveCapturing && isLiveReady && !liveSpeaking
-    val voiceRms = maxOf(micRms, speakerRms)
     val onlineSats = remember(satPeers) { satPeers.count { it.isOnline() } }
 
-    val now by produceState(Date()) {
-        while (true) {
-            value = Date()
-            delay(1_000)
-        }
-    }
-    val telemetry by produceState(readPhoneTelemetry(context)) {
-        while (true) {
-            value = readPhoneTelemetry(context)
-            delay(5_000)
-        }
-    }
     val isLauncher by produceState(isDefaultHomeLauncher(context), visible) {
         value = isDefaultHomeLauncher(context)
     }
@@ -222,18 +208,22 @@ fun BkHome(
         }
     }
 
-    // Anti-twitch listening hold: hold LISTENING smoothly for 1.8s after speech detected
-    // instead of rapidly flipping IDLE <-> LISTENING on every 30ms micRms noise frame!
+    // Anti-twitch listening hold collected directly off-composition -> ZERO 31Hz Compose recompositions!
     var stableListening by remember { mutableStateOf(false) }
-    val micSpeechActive = effectiveListening && micRms > 0.18f
-    LaunchedEffect(effectiveListening, micSpeechActive) {
+    LaunchedEffect(effectiveListening) {
         if (!effectiveListening) {
             stableListening = false
-        } else if (micSpeechActive) {
-            stableListening = true
-        } else if (stableListening) {
-            delay(1800L)
-            stableListening = false
+            return@LaunchedEffect
+        }
+        var lastSpeechMs = 0L
+        vm.wakeLiveRms.collect { rms ->
+            val nowMs = System.currentTimeMillis()
+            if (rms > 0.18f) {
+                lastSpeechMs = nowMs
+                if (!stableListening) stableListening = true
+            } else if (stableListening && nowMs - lastSpeechMs >= 1800L) {
+                stableListening = false
+            }
         }
     }
 
@@ -269,6 +259,14 @@ fun BkHome(
     val useGodotSafe = settings.useGodot3d && BkGodotBridge.canSafelyHostGodot()
     val godotStageActive = useGodotSafe && visible && !settings.avatarFaceMode && !visionActive
 
+    // Stream live voice RMS directly to Godot 4.4 bridge WITHOUT recomposing BkHome 31 times/second!
+    LaunchedEffect(godotStageActive) {
+        if (!godotStageActive) return@LaunchedEffect
+        combine(vm.wakeLiveRms, vm.liveSpeakerRms) { m, s -> maxOf(m, s) }.collect { rms ->
+            BkGodotBridge.updateVoiceRms(rms)
+        }
+    }
+
     val showTranscript = !settings.homeTranscriptAutoHide ||
         !hasKey ||
         liveSpeaking ||
@@ -291,7 +289,7 @@ fun BkHome(
                 avatar = selectedAvatar,
                 tuning = avatarTuning,
                 targetState = anim,
-                voiceRms = voiceRms,
+                voiceRms = 0f,
                 accent = accent,
                 modelReloadKey = reloadKey,
                 active = godotStageActive,
@@ -307,54 +305,29 @@ fun BkHome(
                 }
             )
         } else if (!visionActive && !settings.avatarFaceMode) {
-            Box(
-                modifier = if (settings.homeCinemaLayout) Modifier.fillMaxSize()
-                else Modifier.fillMaxSize().safeDrawingPadding().padding(top = 128.dp, bottom = 216.dp)
-            ) {
-                BkHoloRing(
-                    accent = accent,
-                    fast = liveSpeaking || busy || isLiveConnecting,
-                    rmsLevel = voiceRms,
-                    waveActive = isLiveReady || liveSpeaking || busy,
-                    modifier = Modifier.fillMaxSize()
-                )
-                FilamentAvatarView(
-                    avatar = selectedAvatar,
-                    tuning = avatarTuning,
-                    targetState = anim,
-                    voiceRms = voiceRms,
-                    modelReloadKey = reloadKey,
-                    active = visible && !settings.avatarFaceMode && !visionActive,
-                    onTapAvatar = { vm.onTapAvatar3d() },
-                    onAvatarLoaded = { vm.onAvatarLoaded(it) },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            BkLegacyFilamentStage(
+                vm = vm,
+                avatar = selectedAvatar,
+                tuning = avatarTuning,
+                anim = anim,
+                accent = accent,
+                reloadKey = reloadKey,
+                active = visible && !settings.avatarFaceMode && !visionActive,
+                fast = liveSpeaking || busy || isLiveConnecting,
+                waveActive = isLiveReady || liveSpeaking || busy,
+                cinemaLayout = settings.homeCinemaLayout
+            )
         }
 
         // ---- LAYER 1: Close-Up Visor Face OR Portrait Live AI Camera Viewfinder ----
         if (!visionActive && settings.avatarFaceMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .padding(top = 118.dp, bottom = 104.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                BkHoloRing(
-                    accent = accent,
-                    fast = liveSpeaking || busy || isLiveConnecting,
-                    rmsLevel = voiceRms,
-                    waveActive = isLiveReady || liveSpeaking || busy,
-                    modifier = Modifier.fillMaxSize()
-                )
-                BkCloseUpVisorFace(
-                    animState = anim,
-                    accent = accent,
-                    voiceRms = voiceRms,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            BkLegacyVisorStage(
+                vm = vm,
+                anim = anim,
+                accent = accent,
+                fast = liveSpeaking || busy || isLiveConnecting,
+                waveActive = isLiveReady || liveSpeaking || busy
+            )
         } else if (visionActive) {
             val previewBmp = remember(cameraPreview) {
                 cameraPreview?.let { bytes ->
@@ -519,26 +492,7 @@ fun BkHome(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Text(
-                                SimpleDateFormat(if (settings.homeCinemaLayout) "HH:mm" else "HH:mm:ss", Locale.US).format(now),
-                                fontSize = if (settings.homeCinemaLayout) 23.sp else 26.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 1.0.sp,
-                                color = Color.White
-                            )
-                            Text(
-                                SimpleDateFormat("EEE d MMM", Locale("th", "TH")).format(now),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFFE2F1FF),
-                                modifier = Modifier.padding(bottom = 3.dp)
-                            )
-                        }
+                        BkIsolatedClockRow(cinemaLayout = settings.homeCinemaLayout)
                         if (homeWeather.isNotEmpty()) {
                             Text(
                                 homeWeather,
@@ -566,46 +520,16 @@ fun BkHome(
 
                 Spacer(Modifier.width(8.dp))
 
-                // 3 Circular Arc Gauges (PWR / RAM / WIFI) in high-contrast glass cluster (X=49%, Y=4%)
+                // 3 Circular Arc Gauges (PWR / RAM / WIFI) in isolated IO-polled cluster -> ZERO main-thread Binder stalls!
                 Surface(
                     color = topGlassBg,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, glassBorder)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        BkTelemetryGauge(
-                            label = if (telemetry.charging) "CHG" else "PWR",
-                            valueText = "${telemetry.batteryPct}%",
-                            fraction = telemetry.batteryPct / 100f,
-                            accent = if (telemetry.batteryPct <= 20) BkColors.Crimson else BkColors.Cyan
-                        )
-                        BkTelemetryGauge(
-                            label = "RAM",
-                            valueText = String.format(Locale.US, "%.1fG", telemetry.freeRamGb),
-                            fraction = (telemetry.freeRamGb / telemetry.totalRamGb).coerceIn(0f, 1f),
-                            accent = BkColors.Sky
-                        )
-                        BkTelemetryGauge(
-                            label = if (isLiveReady && liveLatencyMs > 0) "LIVE" else "WIFI",
-                            valueText = when {
-                                isLiveReady && liveLatencyMs in 1..9999 -> "${liveLatencyMs}m"
-                                !telemetry.wifiConnected -> "OFF"
-                                telemetry.wifiPct >= 0 -> "${telemetry.wifiPct}%"
-                                else -> "ON"
-                            },
-                            fraction = when {
-                                isLiveReady -> 1f
-                                !telemetry.wifiConnected -> 0.05f
-                                telemetry.wifiPct >= 0 -> telemetry.wifiPct / 100f
-                                else -> 0.9f
-                            },
-                            accent = if (isLiveReady || telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
-                        )
-                    }
+                    BkIsolatedTelemetryRow(
+                        isLiveReady = isLiveReady,
+                        liveLatencyMs = liveLatencyMs
+                    )
                 }
             }
 
@@ -1192,5 +1116,161 @@ private fun Shortcut(
 ) {
     IconButton(onClick = onClick, modifier = Modifier.size(46.dp)) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** Isolated clock composable so ticking every 10s (HH:mm) or 1s (HH:mm:ss) never recomposes BkHome or Godot! */
+@Composable
+private fun BkIsolatedClockRow(cinemaLayout: Boolean) {
+    val now by produceState(Date(), cinemaLayout) {
+        val periodMs = if (cinemaLayout) 10_000L else 1_000L
+        while (true) {
+            value = Date()
+            delay(periodMs)
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Text(
+            SimpleDateFormat(if (cinemaLayout) "HH:mm" else "HH:mm:ss", Locale.US).format(now),
+            fontSize = if (cinemaLayout) 23.sp else 26.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            letterSpacing = 1.0.sp,
+            color = Color.White
+        )
+        Text(
+            SimpleDateFormat("EEE d MMM", Locale("th", "TH")).format(now),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFFE2F1FF),
+            modifier = Modifier.padding(bottom = 3.dp)
+        )
+    }
+}
+
+/** Isolated telemetry row polled on Dispatchers.IO every 15s (zero Main Thread Binder stalls & zero full-screen recomposition!). */
+@Composable
+private fun BkIsolatedTelemetryRow(
+    isLiveReady: Boolean,
+    liveLatencyMs: Long
+) {
+    val context = LocalContext.current
+    val telemetry by produceState(remember { readPhoneTelemetry(context) }) {
+        while (true) {
+            delay(15_000L)
+            value = withContext(Dispatchers.IO) { readPhoneTelemetry(context) }
+        }
+    }
+    Row(
+        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BkTelemetryGauge(
+            label = if (telemetry.charging) "CHG" else "PWR",
+            valueText = "${telemetry.batteryPct}%",
+            fraction = telemetry.batteryPct / 100f,
+            accent = if (telemetry.batteryPct <= 20) BkColors.Crimson else BkColors.Cyan
+        )
+        BkTelemetryGauge(
+            label = "RAM",
+            valueText = String.format(Locale.US, "%.1fG", telemetry.freeRamGb),
+            fraction = (telemetry.freeRamGb / telemetry.totalRamGb).coerceIn(0f, 1f),
+            accent = BkColors.Sky
+        )
+        BkTelemetryGauge(
+            label = if (isLiveReady && liveLatencyMs > 0) "LIVE" else "WIFI",
+            valueText = when {
+                isLiveReady && liveLatencyMs in 1..9999 -> "${liveLatencyMs}m"
+                !telemetry.wifiConnected -> "OFF"
+                telemetry.wifiPct >= 0 -> "${telemetry.wifiPct}%"
+                else -> "ON"
+            },
+            fraction = when {
+                isLiveReady -> 1f
+                !telemetry.wifiConnected -> 0.05f
+                telemetry.wifiPct >= 0 -> telemetry.wifiPct / 100f
+                else -> 0.9f
+            },
+            accent = if (isLiveReady || telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
+        )
+    }
+}
+
+@Composable
+private fun BkLegacyFilamentStage(
+    vm: JavitViewModel,
+    avatar: com.javit.companion.ui.avatar3d.BkAvatarEntry,
+    tuning: com.javit.companion.ui.avatar3d.AvatarTuning,
+    anim: AvatarAnimState,
+    accent: Color,
+    reloadKey: Int,
+    active: Boolean,
+    fast: Boolean,
+    waveActive: Boolean,
+    cinemaLayout: Boolean
+) {
+    val micRms by vm.wakeLiveRms.collectAsState()
+    val spkRms by vm.liveSpeakerRms.collectAsState()
+    val rms = maxOf(micRms, spkRms)
+    Box(
+        modifier = if (cinemaLayout) Modifier.fillMaxSize()
+        else Modifier.fillMaxSize().safeDrawingPadding().padding(top = 128.dp, bottom = 216.dp)
+    ) {
+        BkHoloRing(
+            accent = accent,
+            fast = fast,
+            rmsLevel = rms,
+            waveActive = waveActive,
+            modifier = Modifier.fillMaxSize()
+        )
+        FilamentAvatarView(
+            avatar = avatar,
+            tuning = tuning,
+            targetState = anim,
+            voiceRms = rms,
+            modelReloadKey = reloadKey,
+            active = active,
+            onTapAvatar = { vm.onTapAvatar3d() },
+            onAvatarLoaded = { vm.onAvatarLoaded(it) },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun BkLegacyVisorStage(
+    vm: JavitViewModel,
+    anim: AvatarAnimState,
+    accent: Color,
+    fast: Boolean,
+    waveActive: Boolean
+) {
+    val micRms by vm.wakeLiveRms.collectAsState()
+    val spkRms by vm.liveSpeakerRms.collectAsState()
+    val rms = maxOf(micRms, spkRms)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+            .padding(top = 118.dp, bottom = 104.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        BkHoloRing(
+            accent = accent,
+            fast = fast,
+            rmsLevel = rms,
+            waveActive = waveActive,
+            modifier = Modifier.fillMaxSize()
+        )
+        BkCloseUpVisorFace(
+            animState = anim,
+            accent = accent,
+            voiceRms = rms,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
