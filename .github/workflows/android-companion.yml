@@ -110,6 +110,7 @@ jobs:
 
   publish-release:
     needs: [build-apk, build-es3c28p-satellite]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,22 +129,50 @@ jobs:
           sha256sum BK.apk BK-ES3C28P-Satellite-factory.bin BK-ES3C28P-Satellite-app.bin > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Publish bk-latest rolling release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: bk-latest
-          target_commitish: ${{ github.sha }}
-          name: BK Latest (Android APK + ES3C28P Satellite Firmware)
-          prerelease: true
-          body_path: docs/RELEASE_NOTES_v1.4.0.md
-          files: dist-all/*
-
-      - name: Publish official versioned release (on v* tag)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish single latest official release (on v* tag)
         uses: softprops/action-gh-release@v2
         with:
           name: "BK ${{ github.ref_name }} — Phone Main AI Companion + ES3C28P Satellite"
           make_latest: "true"
           prerelease: false
-          body_path: docs/RELEASE_NOTES_v1.4.0.md
+          body_path: docs/RELEASE_NOTES_v1.6.3.md
           files: dist-all/*
+
+      - name: Prune older releases and tags (keep only latest release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          keep = os.environ["KEEP_TAG"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "bk-release-cleaner"
+          }
+
+          def api(method, path):
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}{path}", method=method, headers=headers)
+              try:
+                  with urllib.request.urlopen(req) as resp:
+                      body = resp.read().decode("utf-8")
+                      return resp.status, json.loads(body) if body else None
+              except urllib.error.HTTPError as e:
+                  return e.code, None
+
+          _, rels = api("GET", "/releases?per_page=100")
+          for r in (rels or []):
+              tag = r.get("tag_name", "")
+              rid = r.get("id")
+              if tag == keep:
+                  print(f"KEEP release {tag} (id={rid})")
+                  continue
+              code, _ = api("DELETE", f"/releases/{rid}")
+              print(f"DELETE release {tag} (id={rid}) -> HTTP {code}")
+              tcode, _ = api("DELETE", f"/git/refs/tags/{tag}")
+              print(f"DELETE tag {tag} -> HTTP {tcode}")
+          PY

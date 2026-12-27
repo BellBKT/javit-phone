@@ -2161,13 +2161,13 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
                         "  • เลือกเฟิร์มแวร์ที่ต้องการแล้วกด \"⚡ แฟลช USB-OTG\"\n" +
                         "  • หากขึ้นไม่พบ Bootloader: ให้กดปุ่ม BOOT (GPIO 0) บนบอร์ดค้างไว้ขณะเสียบสาย USB แล้วปล่อยปุ่ม จากนั้นกดแฟลชใหม่\n\n" +
                         "2) ตั้งค่าบอร์ด ES3C28P หลังแฟลชเป็น Satellite:\n" +
-                        "  • บอร์ดจะปล่อย Wi-Fi ชื่อ \"BK-ES3C28P-Setup\" ให้เชื่อมแล้วเปิด http://192.168.4.1 เพื่อใส่ชื่อ Wi-Fi บ้าน\n" +
-                        "  • บอร์ดจะค้นหามือถือ BK อัตโนมัติผ่าน UDP :47810 แตะหน้าจอ 2.8\" หรือกดปุ่ม BOOT เพื่อพูดคุยได้ทันที!\n\n" +
-                        "3) ตารางต่อสาย ESP32-S3 Super Mini (บอร์ดรอง):\n" +
-                        "  • ไมค์ INMP441: SCK→GPIO4, WS→GPIO5, SD→GPIO6, L/R→GND, VDD→3.3V\n" +
-                        "  • แอมป์ MAX98357A: BCLK→GPIO7, LRC→GPIO8, DIN→GPIO9, VIN→5V\n" +
-                        "  • จอ OLED 0.96\" SSD1306: SDA→GPIO1, SCL→GPIO2, VCC→3.3V\n" +
-                        "  • ปุ่มกดพูด PTT: GPIO10 ↔ GND",
+                        "  • บอร์ดจะปล่อย Wi-Fi ชื่อ \"BK-ES3C28P-Setup\" ให้เชื่อมแล้วเปิด http://192.168.4.1 เพื่อเลือก Wi-Fi บ้าน\n" +
+                        "  • บอร์ดจะค้นหามือถือ BK อัตโนมัติผ่าน UDP :47810 แตะหน้าจอ 2.8\" กดปุ่ม GPIO 21↔GND หรือปุ่ม BOOT เพื่อพูดคุยได้ทันที!\n\n" +
+                        "3) ตารางต่อสาย ESP32-S3 Super Mini (บอร์ดรอง v0.5.2):\n" +
+                        "  • ไมค์ INMP441: SCK→GP4, WS→GP5, SD→GP6, L/R→GND, VDD→3.3V\n" +
+                        "  • แอมป์ MAX98357A: BCLK→GP7, LRC→GP8, DIN→GP9, SD→GP10, VIN→5V\n" +
+                        "  • จอ OLED 0.96\" SSD1306: SDA→GP11, SCL→GP12, VCC→3.3V\n" +
+                        "  • ปุ่มกดพูด PTT: GP1 ↔ GND · LED สถานะ: GP48 (บนบอร์ด)",
                     fontSize = 11.sp,
                     color = BkColors.TextPrimary,
                     lineHeight = 17.sp
