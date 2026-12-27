@@ -124,7 +124,7 @@ class BkCameraEngine(
     private val log: BkEventLog? = null,
     private val onVisionJpeg: (ByteArray) -> Unit = {},
     private val onSentryMotion: (File) -> Unit = {},
-    private val onFaceDetected: (Float, Float) -> Unit = {}
+    private val onFaceDetected: (Float, Float) -> Unit = { _, _ -> }
 ) {
     private val _visionActive = MutableStateFlow(false)
     val visionActive: StateFlow<Boolean> = _visionActive.asStateFlow()
