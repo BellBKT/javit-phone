@@ -93,7 +93,7 @@ jobs:
           BOOT_APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)
           mkdir -p dist-fw
           python -m esptool --chip esp32s3 merge-bin -o "dist-fw/BK-ES3C28P-Satellite-factory.bin" \
-            --flash-mode qio --flash-size 16MB \
+            --flash-mode dio --flash-freq 80m --flash-size 16MB \
             0x0 "$B/bootloader.bin" \
             0x8000 "$B/partitions.bin" \
             0xe000 "$BOOT_APP0" \
