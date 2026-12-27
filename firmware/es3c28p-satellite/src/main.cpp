@@ -81,7 +81,7 @@ public:
             cfg.dummy_read_pixel = 8;
             cfg.dummy_read_bits  = 1;
             cfg.readable         = true;
-            cfg.invert           = false;
+            cfg.invert           = true;   // IPS panel on this ES3C28P needs invert=true for true black background!
             cfg.rgb_order        = false;
             cfg.dlen_16bit       = false;
             cfg.bus_shared       = false;
@@ -474,7 +474,52 @@ static void loadConfig() {
     prefs.end();
 }
 
+static String jsonEscape(const String& s) {
+    String o;
+    o.reserve(s.length() + 8);
+    for (size_t i = 0; i < s.length(); i++) {
+        char c = s[i];
+        if (c == '"' || c == '\\') { o += '\\'; o += c; }
+        else if (c >= 0x20) o += c;
+    }
+    return o;
+}
+
 static void setupWebServer() {
+    web.on("/scan", HTTP_GET, []() {
+        int n = WiFi.scanNetworks(false, false);
+        // Deduplicate by SSID keeping strongest RSSI
+        struct Net { String ssid; int rssi; bool sec; };
+        Net nets[24];
+        int cnt = 0;
+        for (int i = 0; i < n; i++) {
+            String s = WiFi.SSID(i);
+            if (s.length() == 0) continue;
+            int r = WiFi.RSSI(i);
+            bool sec = (WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+            int dup = -1;
+            for (int j = 0; j < cnt; j++) if (nets[j].ssid == s) { dup = j; break; }
+            if (dup >= 0) {
+                if (r > nets[dup].rssi) nets[dup].rssi = r;
+            } else if (cnt < 24) {
+                nets[cnt++] = { s, r, sec };
+            }
+        }
+        WiFi.scanDelete();
+        for (int i = 0; i < cnt; i++) {
+            for (int j = i + 1; j < cnt; j++) {
+                if (nets[j].rssi > nets[i].rssi) { Net tmp = nets[i]; nets[i] = nets[j]; nets[j] = tmp; }
+            }
+        }
+        String json = "[";
+        for (int i = 0; i < cnt; i++) {
+            if (i > 0) json += ",";
+            json += "{\"ssid\":\"" + jsonEscape(nets[i].ssid) + "\",\"rssi\":" + String(nets[i].rssi) + ",\"sec\":" + (nets[i].sec ? "true" : "false") + "}";
+        }
+        json += "]";
+        web.send(200, "application/json", json);
+    });
+
     web.on("/", HTTP_GET, []() {
         auto opt = [](const char* val, const char* lbl) -> String {
             bool sel = (strcasecmp(cfg.wake, val) == 0);
@@ -484,16 +529,24 @@ static void setupWebServer() {
             "<title>BK ES3C28P Classic Satellite</title>"
             "<style>body{background:#040d1d;color:#e2f4ff;font-family:sans-serif;padding:18px;max-width:460px;margin:auto}"
             "input,select,button{width:100%;padding:10px;margin:6px 0;border-radius:8px;border:1px solid #0ea5e9;background:#091d38;color:#fff;box-sizing:border-box}"
-            "button{background:#0284c7;font-weight:bold;cursor:pointer}.card{border:1px solid #164e63;padding:14px;border-radius:12px;margin:12px 0}</style></head><body>"
-            "<h2>🤖 BK ES3C28P Classic Satellite v1.4.2</h2>"
+            "button{background:#0284c7;font-weight:bold;cursor:pointer}.btn2{background:#0f2942;border:1px solid #38bdf8}"
+            ".card{border:1px solid #164e63;padding:14px;border-radius:12px;margin:12px 0}"
+            ".net{display:flex;justify-content:space-between;align-items:center;padding:9px 11px;margin:5px 0;border-radius:8px;background:#0a223e;border:1px solid #1e4d78;cursor:pointer}"
+            ".net:active{background:#0284c7}.rssi{font-size:12px;color:#38bdf8}</style></head><body>"
+            "<h2>🤖 BK ES3C28P Classic Satellite v1.4.3</h2>"
+            "<div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px'>"
+            "<b>เลือก Wi-Fi ใกล้เคียง (2.4GHz)</b>"
+            "<button type='button' class='btn2' style='width:auto;padding:6px 12px;margin:0' onclick='scanWifi()'>🔍 สแกนใหม่</button></div>"
+            "<div id='wlist' style='font-size:13px;color:#94a3b8'>กำลังสแกนหา Wi-Fi...</div></div>"
             "<div class='card'><form method='POST' action='/save'>"
-            "<label>Wi-Fi SSID</label><input name='ssid' value='" + String(cfg.ssid) + "'>"
-            "<label>Wi-Fi Password</label><input name='pass' type='password' value='" + String(cfg.pass) + "'>"
+            "<label>Wi-Fi SSID</label><input id='ssid' name='ssid' value='" + String(cfg.ssid) + "'>"
+            "<label>Wi-Fi Password</label><input id='pass' name='pass' type='password' value='" + String(cfg.pass) + "'>"
+            "<label style='font-size:12px;display:flex;align-items:center;gap:6px'><input type='checkbox' style='width:auto' onclick=\"document.getElementById('pass').type=this.checked?'text':'password'\"> แสดงรหัสผ่าน</label>"
             "<label>BK Phone IP (เว้นว่าง=ค้นหาอัตโนมัติ)</label><input name='host' value='" + String(cfg.host) + "'>"
             "<label>HMAC Key (เว้นว่างได้)</label><input name='key' value='" + String(cfg.key) + "'>"
             "<label>คำปลุกออฟไลน์ (ESP-SR WakeNet9)</label><select name='wake'>" +
             opt("jarvis", "Jarvis (จาวิส)") + opt("hiesp", "Hi ESP (ไฮ อีเอสพี)") +
-            opt("alexa", "Alexa (อเล็กซ่า)") + opt("off", "ปิดคำปลุก (ใช้ปุ่มกดจอ/BOOT)") + "</select>"
+            opt("alexa", "Alexa (อเล็กซ่า)") + opt("off", "ปิดคำปลุก (ใช้ปุ่มกดจอ/GPIO21)") + "</select>"
             "<label>ความไวคำปลุก (0.45 ไวสุด - 0.85 ยากสุด)</label><input name='wthr' type='number' step='0.05' min='0.45' max='0.85' value='" + String(cfg.wakeThresh, 2) + "'>"
             "<label>Volume (0-100)</label><input name='vol' type='number' min='0' max='100' value='" + String(cfg.volume) + "'>"
             "<label>Mic Gain (0-7)</label><input name='mic' type='number' min='0' max='7' value='" + String(cfg.micGain) + "'>"
@@ -501,6 +554,12 @@ static void setupWebServer() {
             "<div class='card'><h3>Wi-Fi OTA Firmware Update</h3>"
             "<form method='POST' action='/ota' enctype='multipart/form-data'>"
             "<input type='file' name='firmware' accept='.bin'><button type='submit'>อัปเดตเฟิร์มแวร์ (.bin)</button></form></div>"
+            "<script>async function scanWifi(){const el=document.getElementById('wlist');el.innerHTML='กำลังสแกน Wi-Fi...';"
+            "try{const r=await fetch('/scan');const arr=await r.json();if(!arr.length){el.innerHTML='ไม่พบ Wi-Fi 2.4GHz กดสแกนใหม่';return;}"
+            "el.innerHTML='';arr.forEach(w=>{const d=document.createElement('div');d.className='net';"
+            "d.innerHTML='<span>'+(w.sec?'🔒 ':'🔓 ')+w.ssid.replace(/</g,'&lt;')+'</span><span class=\"rssi\">'+w.rssi+' dBm</span>';"
+            "d.onclick=()=>{document.getElementById('ssid').value=w.ssid;document.getElementById('pass').focus();};el.appendChild(d);});"
+            "}catch(e){el.innerHTML='สแกนไม่สำเร็จ ลองกดสแกนใหม่';}} scanWifi();</script>"
             "</body></html>";
         web.send(200, "text/html", html);
     });
@@ -712,7 +771,7 @@ void setup() {
 
     if (cfg.ssid[0] == '\0') {
         state = SatState::SetupAp;
-        WiFi.mode(WIFI_AP);
+        WiFi.mode(WIFI_AP_STA); // AP+STA lets /scan list nearby 2.4GHz Wi-Fi without dropping Setup AP!
         WiFi.softAP("BK-ES3C28P-Setup");
         Serial.println("[WiFi] Setup AP started: BK-ES3C28P-Setup (192.168.4.1)");
     } else {
@@ -739,7 +798,7 @@ void loop() {
             Serial.printf("[WiFi] Connected! IP=%s\n", WiFi.localIP().toString().c_str());
         } else if (now > 18000) {
             state = SatState::SetupAp;
-            WiFi.mode(WIFI_AP);
+            WiFi.mode(WIFI_AP_STA);
             WiFi.softAP("BK-ES3C28P-Setup");
         }
     }
