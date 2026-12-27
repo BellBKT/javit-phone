@@ -1,0 +1,6 @@
+*.jks
+*.keystore
+!javit-mobile/app/debug.keystore
+local.properties
+.gradle/
+build/
