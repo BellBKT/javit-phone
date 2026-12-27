@@ -228,6 +228,7 @@ void SatWakeWord::fetchLoop() {
         }
         afe_fetch_result_t* res = h->fetch_with_delay(_afe, pdMS_TO_TICKS(100));
         xSemaphoreGive(_fetchLock);
+        vTaskDelay(pdMS_TO_TICKS(5)); // yield cleanly so other tasks never starve on _fetchLock
 
         if (res && res->wakeup_state == WAKENET_DETECTED) {
             const uint32_t now = millis();

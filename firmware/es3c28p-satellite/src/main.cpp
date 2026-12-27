@@ -7,7 +7,7 @@
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "1.6.2";
+constexpr const char* kFwVersion = "1.6.3";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
@@ -158,6 +158,7 @@ static volatile bool     otaInProgress = false;
 static volatile bool     displayReconfigPending = false;
 static volatile bool     weatherRefreshNow = false;
 static volatile bool     ntpStarted = false;
+static volatile bool     webStarted = false;
 static volatile bool     forceHudRedraw = false;
 static volatile bool     touchPresent = false;
 static volatile uint32_t rebootAtMs = 0;
@@ -835,6 +836,7 @@ static String buildStatusJson() {
 
 static void handleApiSave(bool returnJson) {
     bool wifiChanged = false;
+    bool wakeModelChanged = false;
     bool dispChanged = false;
     if (web.hasArg("name")) {
         String n = web.arg("name"); n.trim();
@@ -866,10 +868,10 @@ static void handleApiSave(bool returnJson) {
     if (web.hasArg("wake")) {
         String w = web.arg("wake"); w.trim(); w.toLowerCase();
         if (w == "jarvis" || w == "hiesp" || w == "alexa" || w == "off") {
-            strlcpy(cfg.wake, w.c_str(), sizeof(cfg.wake));
-            if (w != "off") {
-                if (!wakeWord.ready()) wakeWord.begin(cfg.wake, cfg.wakeThresh);
-                else wakeWord.select(cfg.wake);
+            if (strcasecmp(cfg.wake, w.c_str()) != 0) {
+                strlcpy(cfg.wake, w.c_str(), sizeof(cfg.wake));
+                // Clean reboot to swap ESP-SR WakeNet9 model safely without AFE lock contention or heap fragmentation!
+                wakeModelChanged = true;
             }
         }
     }
@@ -932,24 +934,31 @@ static void handleApiSave(bool returnJson) {
             weatherRefreshNow = true;
         }
     }
+
+    // ALWAYS persist to NVS BEFORE responding or scheduling display/reboot!
     saveConfig();
     lastActivityMs = millis();
     if (dispChanged) displayReconfigPending = true;
 
-    const bool needReboot = wifiChanged || (!returnJson && state == SatState::SetupAp);
+    const bool needReboot = wifiChanged || wakeModelChanged || (!returnJson && state == SatState::SetupAp);
+    web.sendHeader("Connection", "close");
     if (returnJson) {
+        const char* msg = wifiChanged ? "บันทึก Wi-Fi แล้ว กำลังรีสตาร์ต..."
+                        : wakeModelChanged ? "บันทึกคำปลุกใหม่แล้ว กำลังรีสตาร์ตบอร์ด 2 วินาที..."
+                        : "บันทึกและใช้งานทันทีแล้ว!";
         String resp = String("{\"ok\":true,\"reboot\":") + (needReboot ? "true" : "false") +
-            ",\"msg\":\"" + (needReboot ? "บันทึกแล้ว กำลังรีสตาร์ตเพื่อต่อ Wi-Fi..." : "บันทึกและใช้งานทันทีแล้ว!") + "\"}";
+            ",\"msg\":\"" + msg + "\"}";
         web.send(200, "application/json; charset=utf-8", resp);
     } else {
         web.send(200, "text/plain; charset=utf-8", needReboot ? "Saved! Rebooting..." : "Saved and applied!");
     }
-    if (needReboot) rebootAtMs = millis() + 600;
+    if (needReboot) rebootAtMs = millis() + 500;
 }
 
 static void setupWebServer() {
     auto sendStatus = []() {
         web.sendHeader("Access-Control-Allow-Origin", "*");
+        web.sendHeader("Connection", "close");
         web.send(200, "application/json; charset=utf-8", buildStatusJson());
     };
     web.on("/api/status", HTTP_GET, sendStatus);
@@ -965,11 +974,13 @@ static void setupWebServer() {
     });
     web.on("/api/beep", HTTP_POST, []() {
         web.sendHeader("Access-Control-Allow-Origin", "*");
+        web.sendHeader("Connection", "close");
         chimeRequested = true;
         web.send(200, "application/json", "{\"ok\":true}");
     });
     web.on("/api/reboot", HTTP_POST, []() {
         web.sendHeader("Access-Control-Allow-Origin", "*");
+        web.sendHeader("Connection", "close");
         web.send(200, "application/json", "{\"ok\":true}");
         rebootAtMs = millis() + 400;
     });
@@ -1064,6 +1075,7 @@ static void setupWebServer() {
             "d.onclick=()=>{document.getElementById('ssid').value=w.ssid;document.getElementById('pass').focus();};el.appendChild(d);});"
             "}catch(e){el.innerHTML='สแกนไม่สำเร็จ ลองกดสแกนใหม่';}} scanWifi();</script>"
             "</body></html>";
+        web.sendHeader("Connection", "close");
         web.send(200, "text/html", html);
     });
 
@@ -1071,6 +1083,7 @@ static void setupWebServer() {
 
     auto otaDone = []() {
         web.sendHeader("Access-Control-Allow-Origin", "*");
+        web.sendHeader("Connection", "close");
         bool ok = !Update.hasError();
         if (ok) {
             web.send(200, "text/plain", "OTA OK! Rebooting...");
@@ -1114,7 +1127,23 @@ static void setupWebServer() {
     };
     web.on("/ota", HTTP_POST, otaDone, otaUpload);
     web.on("/update", HTTP_POST, otaDone, otaUpload);
+    web.onNotFound([]() {
+        web.sendHeader("Connection", "close");
+        web.send(404, "text/plain", "Not found");
+    });
     web.begin();
+    webStarted = true;
+    Serial.println("[HTTP] WebServer started on port 80");
+}
+
+// ---- Dedicated HTTP Server Task (Core 0, Priority 3): NEVER starved by WakeNet9 or LCD SPI! ----
+static void webTask(void*) {
+    while (true) {
+        if (webStarted) {
+            web.handleClient();
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
 }
 
 // ---- Sleek Iron Man HUD Screensaver: Giant Clock + Date + Live Weather Vector Icons ----
@@ -1580,6 +1609,7 @@ void setup() {
         WiFi.setSleep(false);
         WiFi.softAP("BK-ES3C28P-Setup");
         Serial.println("[WiFi] Setup AP started: BK-ES3C28P-Setup (192.168.4.1)");
+        setupWebServer();
     } else {
         state = SatState::ConnectingWifi;
         WiFi.mode(WIFI_STA);
@@ -1588,17 +1618,16 @@ void setup() {
         Serial.printf("[WiFi] Connecting to %s...\n", cfg.ssid);
     }
 
-    setupWebServer();
     udp.begin(kSatPort);
     xTaskCreatePinnedToCore(udpRxTask,   "udprx", 4096, nullptr, 7, nullptr, 0);
     xTaskCreatePinnedToCore(spkTask,     "spk",   6144, nullptr, 6, nullptr, 0);
+    xTaskCreatePinnedToCore(webTask,     "http",  8192, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(micTask,     "mic",   6144, nullptr, 5, nullptr, 1);
     xTaskCreatePinnedToCore(weatherTask, "wx",    4096, nullptr, 1, nullptr, 1);
     drawClassicHud();
 }
 
 void loop() {
-    web.handleClient();
     uint32_t now = millis();
     if (rebootAtMs != 0 && (int32_t)(now - rebootAtMs) >= 0) {
         ESP.restart();
@@ -1617,6 +1646,7 @@ void loop() {
             state = SatState::SearchingBk;
             lastActivityMs = now;
             if (cfg.host[0] != '\0') mainIp.fromString(cfg.host);
+            if (!webStarted) setupWebServer();
             if (!ntpStarted) {
                 ntpStarted = true;
                 configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com", "time.nist.gov");
@@ -1627,6 +1657,7 @@ void loop() {
             state = SatState::SetupAp;
             WiFi.mode(WIFI_AP_STA);
             WiFi.softAP("BK-ES3C28P-Setup");
+            if (!webStarted) setupWebServer();
         }
     }
 

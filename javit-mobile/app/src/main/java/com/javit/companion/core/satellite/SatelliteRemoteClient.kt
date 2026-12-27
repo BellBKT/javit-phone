@@ -76,9 +76,10 @@ data class SatelliteBoardConfig(
 class SatelliteRemoteClient {
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .writeTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     suspend fun fetchBoardConfig(ip: String, fallbackLabel: String = "", fallbackVersion: String = ""): Result<SatelliteBoardConfig> =
@@ -87,20 +88,31 @@ class SatelliteRemoteClient {
             if (cleanIp.isBlank()) return@withContext Result.failure(IllegalArgumentException("ไม่มี IP บอร์ด"))
 
             runCatching {
-                // 1. Try unified JSON endpoint `/api/status`
-                val statusReq = Request.Builder().url("http://$cleanIp/api/status").get().build()
-                val statusResp = runCatching {
-                    http.newCall(statusReq).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body?.string().orEmpty() else null
-                    }
-                }.getOrNull()
+                // 1. Try unified JSON endpoint `/api/status` (Connection: close prevents ESP32 single-client Keep-Alive deadlock!)
+                var statusResp: String? = null
+                for (attempt in 1..2) {
+                    val statusReq = Request.Builder()
+                        .url("http://$cleanIp/api/status")
+                        .header("Connection", "close")
+                        .get()
+                        .build()
+                    statusResp = runCatching {
+                        http.newCall(statusReq).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+                        }
+                    }.getOrNull()
+                    if (!statusResp.isNullOrBlank()) break
+                    if (attempt == 1) Thread.sleep(250)
+                }
 
                 if (!statusResp.isNullOrBlank() && statusResp.trimStart().startsWith("{")) {
                     var parsed = parseStatusJson(cleanIp, statusResp, fallbackLabel, fallbackVersion)
                     if (parsed.firmwareVersion.isBlank()) {
                         // S3 Super Mini v0.5.2 omits `fw` from /api/status -> peek HTML `/` title or infer cleanly
                         val html = runCatching {
-                            http.newCall(Request.Builder().url("http://$cleanIp/").get().build()).execute().use { r ->
+                            http.newCall(
+                                Request.Builder().url("http://$cleanIp/").header("Connection", "close").get().build()
+                            ).execute().use { r ->
                                 if (r.isSuccessful) r.body?.string().orEmpty().take(4096) else ""
                             }
                         }.getOrDefault("")
@@ -117,7 +129,9 @@ class SatelliteRemoteClient {
                 }
 
                 // 2. Fallback: older ES3C28P firmware (v1.4.2–v1.4.4) only serves HTML on `/` + `/ota`
-                val html = http.newCall(Request.Builder().url("http://$cleanIp/").get().build()).execute().use { r ->
+                val html = http.newCall(
+                    Request.Builder().url("http://$cleanIp/").header("Connection", "close").get().build()
+                ).execute().use { r ->
                     if (!r.isSuccessful) error("บอร์ดตอบกลับ HTTP ${r.code}")
                     r.body?.string().orEmpty()
                 }
@@ -166,6 +180,7 @@ class SatelliteRemoteClient {
 
             val req = Request.Builder()
                 .url("http://$cleanIp/api/save")
+                .header("Connection", "close")
                 .post(form.build())
                 .build()
             http.newCall(req).execute().use { resp ->
@@ -182,6 +197,7 @@ class SatelliteRemoteClient {
         runCatching {
             val req = Request.Builder()
                 .url("http://$cleanIp/api/beep")
+                .header("Connection", "close")
                 .post(FormBody.Builder().build())
                 .build()
             http.newCall(req).execute().use { resp ->
@@ -196,6 +212,7 @@ class SatelliteRemoteClient {
         runCatching {
             val req = Request.Builder()
                 .url("http://$cleanIp/api/reboot")
+                .header("Connection", "close")
                 .post(FormBody.Builder().build())
                 .build()
             http.newCall(req).execute().use { resp ->

@@ -351,7 +351,7 @@ class BkEspFlasher(private val context: Context?) {
                     .setType(MultipartBody.FORM)
                     .addFormDataPart("firmware", "firmware.bin", streamBody)
                     .build()
-                val req = Request.Builder().url("http://$cleanIp$ep").post(mp).build()
+                val req = Request.Builder().url("http://$cleanIp$ep").header("Connection", "close").post(mp).build()
                 http.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string().orEmpty().take(120)
                     if (!resp.isSuccessful) error("HTTP ${resp.code}: $txt")
@@ -629,7 +629,7 @@ class BkEspFlasher(private val context: Context?) {
                 flashOffset = 0x0L,
                 isFactory = true,
                 boardType = "ES3C28P",
-                latestVersion = "1.6.2",
+                latestVersion = "1.6.3",
                 otaAppFileName = "BK-ES3C28P-Satellite-app.bin",
                 otaAppUrl = "https://github.com/BellBKT/javit-phone/releases/download/bk-latest/BK-ES3C28P-Satellite-app.bin"
             ),
