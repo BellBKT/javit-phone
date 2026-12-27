@@ -1590,7 +1590,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             val all = avatarCatalog.avatars.value
             if (tgt == "next" || tgt.isBlank()) {
                 cycleNextAvatar()
-                val cur = avatarCatalog.selectedAvatar()
+                val cur = avatarCatalog.selectedEntry()
                 return "สลับตัวละครเป็น ${cur.displayName} แล้วครับ"
             }
             val matched = when {

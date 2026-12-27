@@ -275,6 +275,9 @@ class BkAvatarCatalog(
                     .replace('-', ' ')
                     .replace(Regex("\\s+"), " ")
                     .trim()
+                    .split(' ')
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ") { w -> w.replaceFirstChar { c -> if (c.isLowerCase()) c.titlecase(Locale.US) else c.toString() } }
                     .take(28)
             }
         }
