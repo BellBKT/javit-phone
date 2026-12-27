@@ -647,7 +647,7 @@ fun BkHome(
                 // Floating Holographic Data Card (Weather / Oil / Gold / News / Sentry) — auto-dismisses smoothly!
                 var lastShownCard by remember { mutableStateOf<com.javit.companion.core.web.LiveHudCard?>(null) }
                 if (liveCard != null) lastShownCard = liveCard
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = liveCard != null,
                     enter = fadeIn() + slideInVertically { it / 2 },
                     exit = fadeOut() + slideOutVertically { it / 2 },
@@ -656,7 +656,8 @@ fun BkHome(
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
-                    lastShownCard?.let { card ->
+                    val card = lastShownCard
+                    if (card != null) {
                         FloatingHudDataCard(
                             card = card,
                             onDismiss = { vm.dismissLiveCard() },
