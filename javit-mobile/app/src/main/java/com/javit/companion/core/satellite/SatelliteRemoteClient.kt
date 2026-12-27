@@ -9,6 +9,16 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+/** Live GitHub Release metadata & resolved `.bin` asset URLs for a satellite board type. */
+data class RemoteReleaseInfo(
+    val boardType: String,
+    val version: String,
+    val factoryUrl: String? = null,
+    val factoryFileName: String? = null,
+    val otaAppUrl: String? = null,
+    val otaAppFileName: String? = null
+)
+
 /**
  * Unified configuration & status snapshot for ANY BK/JAVIT ESP32 satellite board:
  * - ES3C28P 2.8" Classic Satellite (`v1.4.2+` / full remote API on `v1.5.0+`)
@@ -181,9 +191,9 @@ class SatelliteRemoteClient {
         }
     }
 
-    /** Queries GitHub Releases for latest ES3C28P Satellite & S3 Super Mini versions (best-effort, fast fallback). */
-    suspend fun fetchLatestGithubVersions(): Map<String, String> = withContext(Dispatchers.IO) {
-        val out = mutableMapOf<String, String>()
+    /** Queries GitHub Releases for latest ES3C28P Satellite & S3 Super Mini versions AND live `.bin` asset URLs! */
+    suspend fun fetchLatestGithubReleases(): Map<String, RemoteReleaseInfo> = withContext(Dispatchers.IO) {
+        val out = mutableMapOf<String, RemoteReleaseInfo>()
         // 1. ES3C28P Satellite latest release in BellBKT/javit-phone
         runCatching {
             val req = Request.Builder()
@@ -193,16 +203,17 @@ class SatelliteRemoteClient {
                 .build()
             http.newCall(req).execute().use { r ->
                 if (r.isSuccessful) {
-                    val tag = JSONObject(r.body?.string().orEmpty()).optString("tag_name")
-                    val ver = normalizeVersion(tag)
-                    if (ver.isNotBlank()) out[SatelliteBoardConfig.BOARD_ES3C28P] = ver
+                    val obj = JSONObject(r.body?.string().orEmpty())
+                    parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_ES3C28P, obj)?.let { info ->
+                        out[SatelliteBoardConfig.BOARD_ES3C28P] = info
+                    }
                 }
             }
         }
-        // 2. S3 Super Mini latest satellite release in BellBKT/javit-robot-es3c28p
+        // 2. S3 Super Mini latest `satellite-v*` release in BellBKT/javit-robot-es3c28p
         runCatching {
             val req = Request.Builder()
-                .url("https://api.github.com/repos/BellBKT/javit-robot-es3c28p/releases?per_page=8")
+                .url("https://api.github.com/repos/BellBKT/javit-robot-es3c28p/releases?per_page=10")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "BK-Companion/1.5")
                 .build()
@@ -210,11 +221,12 @@ class SatelliteRemoteClient {
                 if (r.isSuccessful) {
                     val arr = org.json.JSONArray(r.body?.string().orEmpty())
                     for (i in 0 until arr.length()) {
-                        val tag = arr.getJSONObject(i).optString("tag_name")
+                        val obj = arr.getJSONObject(i)
+                        val tag = obj.optString("tag_name")
                         if (tag.startsWith("satellite-v", ignoreCase = true)) {
-                            val ver = normalizeVersion(tag)
-                            if (ver.isNotBlank()) {
-                                out[SatelliteBoardConfig.BOARD_S3_MINI] = ver
+                            val info = parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_S3_MINI, obj)
+                            if (info != null) {
+                                out[SatelliteBoardConfig.BOARD_S3_MINI] = info
                                 break
                             }
                         }
@@ -225,8 +237,45 @@ class SatelliteRemoteClient {
         out
     }
 
+    /** Convenience wrapper returning just boardType -> version string. */
+    suspend fun fetchLatestGithubVersions(): Map<String, String> =
+        fetchLatestGithubReleases().mapValues { it.value.version }
+
     companion object {
         private val VER_REGEX = Regex("""v?(\d+\.\d+\.\d+)""", RegexOption.IGNORE_CASE)
+
+        fun parseGithubReleaseAssets(boardType: String, releaseJson: JSONObject): RemoteReleaseInfo? {
+            val ver = normalizeVersion(releaseJson.optString("tag_name"))
+            if (ver.isBlank()) return null
+            var factoryUrl: String? = null
+            var factoryName: String? = null
+            var appUrl: String? = null
+            var appName: String? = null
+            val assets = releaseJson.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optString("name")
+                    val url = a.optString("browser_download_url")
+                    if (!name.endsWith(".bin", ignoreCase = true) || url.isBlank()) continue
+                    if (name.contains("factory", ignoreCase = true) && factoryUrl == null) {
+                        factoryName = name
+                        factoryUrl = url
+                    } else if (name.contains("app", ignoreCase = true) && appUrl == null) {
+                        appName = name
+                        appUrl = url
+                    }
+                }
+            }
+            return RemoteReleaseInfo(
+                boardType = boardType,
+                version = ver,
+                factoryUrl = factoryUrl,
+                factoryFileName = factoryName,
+                otaAppUrl = appUrl,
+                otaAppFileName = appName
+            )
+        }
 
         fun normalizeVersion(raw: String): String =
             VER_REGEX.find(raw.trim())?.groupValues?.getOrNull(1) ?: ""

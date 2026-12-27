@@ -681,6 +681,25 @@ class BkEspFlasher(private val context: Context?) {
             else -> null
         }
 
+        /** Dynamically updates a catalog entry with live GitHub Release version & `.bin` download URLs (never stuck on old tags!). */
+        fun resolveWithRelease(
+            item: FirmwareCatalogItem,
+            release: com.javit.companion.core.satellite.RemoteReleaseInfo?
+        ): FirmwareCatalogItem {
+            if (release == null || release.boardType != item.boardType) return item
+            // Keep legacy v0.4.2 basic item pinned unless specifically targeting the main OLED/latest entry
+            if (item.id == "s3_supermini_basic") return item
+            val newerOrSame = com.javit.companion.core.satellite.SatelliteRemoteClient.compareSemver(item.latestVersion, release.version) <= 0
+            if (!newerOrSame && item.latestVersion.isNotBlank()) return item
+            return item.copy(
+                latestVersion = release.version.ifBlank { item.latestVersion },
+                fileName = release.factoryFileName ?: item.fileName,
+                downloadUrl = release.factoryUrl ?: item.downloadUrl,
+                otaAppFileName = release.otaAppFileName ?: item.otaAppFileName,
+                otaAppUrl = release.otaAppUrl ?: item.otaAppUrl
+            )
+        }
+
         fun classifyUsbDevice(dev: UsbDevice): DetectedUsbBoard? {
             val vid = dev.vendorId
             val pid = dev.productId

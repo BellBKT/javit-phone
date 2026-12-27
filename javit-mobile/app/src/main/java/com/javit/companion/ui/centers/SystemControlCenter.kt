@@ -1737,6 +1737,7 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
     val satPeers by vm.satellitePeers.collectAsState()
     val boardConfigs by vm.boardConfigs.collectAsState()
     val latestVersions by vm.latestBoardVersions.collectAsState()
+    val latestReleases by vm.latestBoardReleases.collectAsState()
     val boardBusy by vm.boardConfigBusy.collectAsState()
     val notice by vm.notice.collectAsState()
 
@@ -1862,12 +1863,13 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
             } else {
                 SatelliteBoardConfig.BOARD_ES3C28P
             }
-            val matchedCatalog = BkEspFlasher.catalogForBoardType(selType)
+            val rawCatalog = BkEspFlasher.catalogForBoardType(selType)
+            val matchedCatalog = rawCatalog?.let { BkEspFlasher.resolveWithRelease(it, latestReleases[selType]) }
             val canWifiOta = selCfg?.otaSupported ?: (selType == SatelliteBoardConfig.BOARD_ES3C28P)
 
             if (otaIpInput.isNotBlank() && matchedCatalog != null) {
+                val latestV = latestVersions[selType] ?: matchedCatalog.latestVersion
                 if (canWifiOta && matchedCatalog.otaAppUrl != null) {
-                    val latestV = latestVersions[selType] ?: matchedCatalog.latestVersion
                     Button(
                         onClick = { vm.downloadAndFlashCatalogOta(otaIpInput, matchedCatalog) },
                         enabled = !progress.running,
@@ -1875,15 +1877,24 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
                     ) {
                         Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("🚀 อัปเดต OTA v$latestV ให้ ${selCfg?.name ?: selPeer?.label ?: otaIpInput}", fontSize = 12.sp)
+                        Text("🚀 อัปเดต Wi-Fi OTA v$latestV ให้ ${selCfg?.name ?: selPeer?.label ?: otaIpInput}", fontSize = 12.sp)
                     }
                 } else {
                     Text(
-                        "หมายเหตุ: บอร์ด ${selCfg?.boardDisplayName() ?: "ESP32-S3 Super Mini"} (Flash 4MB + คำปลุกออฟไลน์) ไม่รองรับ Dual-OTA ทาง Wi-Fi — แนะนำอัปเดตผ่านสาย USB-OTG ด้านล่างครับ (ตั้งค่าคำปลุก/หมุนจอ/แสงผ่านแอพได้เลยไม่ต้องแฟลชใหม่!)",
+                        "บอร์ด ${selCfg?.boardDisplayName() ?: "ESP32-S3 Super Mini"} (Flash 4MB + คำปลุก 3 คำ) อัปเดตผ่านสาย USB-OTG บนมือถือได้ทันทีโดยไม่ต้องต่อคอม (ระบบดึงไฟล์ v$latestV ล่าสุดจาก GitHub อัตโนมัติแล้ว!)",
                         fontSize = 11.sp,
                         color = BkColors.Amber,
                         lineHeight = 16.sp
                     )
+                    Button(
+                        onClick = { vm.downloadAndFlashCatalogUsb(matchedCatalog) },
+                        enabled = !progress.running,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("⚡ ดาวน์โหลด & แฟลช S3 Super Mini v$latestV (USB-OTG)", fontSize = 12.sp)
+                    }
                 }
             }
 
@@ -1962,9 +1973,12 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Memory, "คลังเฟิร์มแวร์พร้อมแฟลช (${BkEspFlasher.FIRMWARE_CATALOG.size} รุ่น)", BkColors.Cyan)
-            BkEspFlasher.FIRMWARE_CATALOG.forEach { item ->
-                val cached = remember(progress.done, item.id) { vm.espFlasher.cachedFirmwareFile(item) }
-                val latestTag = latestVersions[item.boardType] ?: item.latestVersion
+            BkEspFlasher.FIRMWARE_CATALOG.forEach { rawItem ->
+                val item = remember(latestReleases, rawItem.id) {
+                    BkEspFlasher.resolveWithRelease(rawItem, latestReleases[rawItem.boardType])
+                }
+                val cached = remember(progress.done, item.fileName) { vm.espFlasher.cachedFirmwareFile(item) }
+                val latestTag = item.latestVersion.ifBlank { latestVersions[item.boardType].orEmpty() }
                 Surface(color = Color(0xFF06162E), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1976,8 +1990,8 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
                         Text(item.boardTh, color = BkColors.TextPrimary, fontSize = 11.sp)
                         Text(item.descriptionTh, color = BkColors.TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
                         Text(
-                            if (cached != null) "✅ โหลดเก็บในเครื่องแล้ว (${cached.length() / 1024} KB) · Offset 0x${item.flashOffset.toString(16)}"
-                            else "☁️ พร้อมดาวน์โหลดจาก GitHub · Offset 0x${item.flashOffset.toString(16)}",
+                            if (cached != null) "✅ โหลดแล้ว: ${item.fileName} (${cached.length() / 1024} KB)"
+                            else "☁️ ล่าสุดจาก GitHub: ${item.fileName}",
                             color = if (cached != null) BkColors.Emerald else BkColors.TextSecondary,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace

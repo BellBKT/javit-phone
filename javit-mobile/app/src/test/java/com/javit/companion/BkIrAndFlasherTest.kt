@@ -131,5 +131,28 @@ class BkIrAndFlasherTest {
         assertEquals("ES3C28P", parsedLegacy.boardType)
         assertEquals("1.4.3", parsedLegacy.firmwareVersion)
         assertTrue(parsedLegacy.otaSupported)
+
+        // Dynamic GitHub Release asset resolver updates S3 Super Mini catalog automatically for future releases!
+        val futureMiniRelease = org.json.JSONObject(
+            """{
+                "tag_name": "satellite-v0.6.0",
+                "assets": [
+                    {"name": "JAVIT-satellite-v0.6.0-factory.bin", "browser_download_url": "https://example.com/JAVIT-satellite-v0.6.0-factory.bin"},
+                    {"name": "JAVIT-satellite-v0.6.0-app.bin", "browser_download_url": "https://example.com/JAVIT-satellite-v0.6.0-app.bin"}
+                ]
+            }"""
+        )
+        val relInfo = com.javit.companion.core.satellite.SatelliteRemoteClient.parseGithubReleaseAssets("S3_SUPER_MINI", futureMiniRelease)
+        assertNotNull(relInfo)
+        assertEquals("0.6.0", relInfo!!.version)
+        assertEquals("JAVIT-satellite-v0.6.0-factory.bin", relInfo.factoryFileName)
+        assertEquals("https://example.com/JAVIT-satellite-v0.6.0-factory.bin", relInfo.factoryUrl)
+
+        val baseMini = BkEspFlasher.catalogForBoardType("S3_SUPER_MINI")!!
+        val resolvedMini = BkEspFlasher.resolveWithRelease(baseMini, relInfo)
+        assertEquals("0.6.0", resolvedMini.latestVersion)
+        assertEquals("JAVIT-satellite-v0.6.0-factory.bin", resolvedMini.fileName)
+        assertEquals("https://example.com/JAVIT-satellite-v0.6.0-factory.bin", resolvedMini.downloadUrl)
+        assertEquals("https://example.com/JAVIT-satellite-v0.6.0-app.bin", resolvedMini.otaAppUrl)
     }
 }

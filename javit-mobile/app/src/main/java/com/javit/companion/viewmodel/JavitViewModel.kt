@@ -42,6 +42,7 @@ import com.javit.companion.core.log.BkEventLog
 import com.javit.companion.core.memory.BkMemoryStore
 import com.javit.companion.core.routines.BkRoutine
 import com.javit.companion.core.routines.BkRoutineStore
+import com.javit.companion.core.satellite.RemoteReleaseInfo
 import com.javit.companion.core.satellite.SatelliteBoardConfig
 import com.javit.companion.core.satellite.SatelliteHub
 import com.javit.companion.core.satellite.SatelliteProtocol
@@ -126,6 +127,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val latestBoardVersions = _latestBoardVersions.asStateFlow()
+    private val _latestBoardReleases = MutableStateFlow<Map<String, RemoteReleaseInfo>>(emptyMap())
+    val latestBoardReleases = _latestBoardReleases.asStateFlow()
     private val _boardConfigBusy = MutableStateFlow(false)
     val boardConfigBusy = _boardConfigBusy.asStateFlow()
     val backupManager = BkBackupManager(application.filesDir)
@@ -780,19 +783,23 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _usbBoards.value = espFlasher.listUsbBoards()
     }
 
+    private fun resolveCatalogItem(item: FirmwareCatalogItem): FirmwareCatalogItem =
+        BkEspFlasher.resolveWithRelease(item, _latestBoardReleases.value[item.boardType])
+
     fun downloadAndFlashCatalogUsb(item: FirmwareCatalogItem) {
         if (_flashProgress.value.running) return
+        val resolved = resolveCatalogItem(item)
         viewModelScope.launch(Dispatchers.IO) {
-            var file = espFlasher.cachedFirmwareFile(item)
+            var file = espFlasher.cachedFirmwareFile(resolved)
             if (file == null) {
-                val dl = espFlasher.downloadFirmware(item) { _flashProgress.value = it }
+                val dl = espFlasher.downloadFirmware(resolved) { _flashProgress.value = it }
                 file = dl.getOrNull() ?: return@launch
             }
             val bytes = runCatching { file.readBytes() }.getOrElse {
                 _flashProgress.value = FlashProgress("อ่านไฟล์ไม่ได้", 0, error = it.message ?: "IO error")
                 return@launch
             }
-            val res = espFlasher.flashViaUsbOtg(bytes, item.flashOffset) { _flashProgress.value = it }
+            val res = espFlasher.flashViaUsbOtg(bytes, resolved.flashOffset) { _flashProgress.value = it }
             if (res.isSuccess) {
                 sfx.play(BkSfxKind.TOOL_OK)
                 _notice.value = res.getOrThrow()
@@ -804,9 +811,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadFirmwareOnly(item: FirmwareCatalogItem) {
         if (_flashProgress.value.running) return
+        val resolved = resolveCatalogItem(item)
         viewModelScope.launch(Dispatchers.IO) {
-            val res = espFlasher.downloadFirmware(item) { _flashProgress.value = it }
-            _notice.value = if (res.isSuccess) "โหลด ${item.fileName} พร้อมแฟลชแล้ว"
+            val res = espFlasher.downloadFirmware(resolved) { _flashProgress.value = it }
+            _notice.value = if (res.isSuccess) "โหลด ${resolved.fileName} พร้อมแฟลชแล้ว"
             else res.exceptionOrNull()?.message ?: "ดาวน์โหลดไม่สำเร็จ"
         }
     }
@@ -851,11 +859,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 1-Tap Wi-Fi OTA: downloads the matched `-app.bin` from GitHub Releases and flashes the selected board over Wi-Fi! */
+    /** 1-Tap Wi-Fi OTA: downloads the live matched `-app.bin` from GitHub Releases and flashes the selected board over Wi-Fi! */
     fun downloadAndFlashCatalogOta(boardIp: String, item: FirmwareCatalogItem) {
         if (_flashProgress.value.running) return
+        val resolved = resolveCatalogItem(item)
         viewModelScope.launch(Dispatchers.IO) {
-            val dl = espFlasher.downloadOtaApp(item) { _flashProgress.value = it }
+            val dl = espFlasher.downloadOtaApp(resolved) { _flashProgress.value = it }
             val file = dl.getOrNull() ?: return@launch
             val bytes = runCatching { file.readBytes() }.getOrElse {
                 _flashProgress.value = FlashProgress("อ่านไฟล์ OTA ไม่ได้", 0, error = it.message ?: "IO error")
@@ -877,10 +886,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshAllSatelliteConfigs() {
         viewModelScope.launch(Dispatchers.IO) {
             _boardConfigBusy.value = true
-            // 1. Check latest release versions on GitHub (best-effort)
-            val gh = satelliteRemote.fetchLatestGithubVersions()
-            if (gh.isNotEmpty()) {
-                _latestBoardVersions.value = _latestBoardVersions.value + gh
+            // 1. Check latest releases & live `.bin` asset URLs on GitHub for BOTH ES3C28P & S3 Super Mini
+            val releases = satelliteRemote.fetchLatestGithubReleases()
+            if (releases.isNotEmpty()) {
+                _latestBoardReleases.value = _latestBoardReleases.value + releases
+                _latestBoardVersions.value = _latestBoardVersions.value + releases.mapValues { it.value.version }
             }
             // 2. Query every discovered satellite board for its current firmware version & settings
             val peers = satellitePeers.value
