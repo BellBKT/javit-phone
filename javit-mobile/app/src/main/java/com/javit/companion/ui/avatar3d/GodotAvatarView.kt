@@ -2,6 +2,7 @@ package com.javit.companion.ui.avatar3d
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.Log
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -19,15 +20,16 @@ import androidx.fragment.app.FragmentContainerView
 import com.javit.companion.MainActivity
 import org.godotengine.godot.GodotFragment
 
+private const val GODOT_TAG = "GodotAvatarView"
 private const val GODOT_FRAGMENT_TAG = "bk_godot_3d_stage"
-private const val GODOT_CONTAINER_ID = 0x424B3344 // stable deterministic container id ("BK3D")
+private const val GODOT_CONTAINER_ID = 0x424B3344 // stable container id ("BK3D")
 
 /**
  * Embedded **Godot Engine 4.4** 3D Robot Stage inside Jetpack Compose:
- * - Hosts a single persistent `GodotFragment` (never torn down across screen transitions).
- * - When `active == false` (Camera, Settings, NightStand, Face Mode), hides the `SurfaceView`
- *   immediately and pauses Godot rendering (~0% GPU) for instant 0ms resume on return!
- * - Uses `setZOrderOnTop(false)` so Jetpack Compose HUD cards/buttons float cleanly ABOVE Godot.
+ * - Waits until `FragmentContainerView` is attached to the Activity window before committing
+ *   `GodotFragment` (avoids `No view found for id` crash during initial Compose layout).
+ * - Keeps `GodotFragment` alive across screen switches, toggling `SurfaceView` visibility &
+ *   pausing Godot rendering (~0% GPU) for instant 0ms resume on return!
  */
 @Composable
 fun GodotAvatarView(
@@ -44,6 +46,7 @@ fun GodotAvatarView(
 ) {
     val latestTap by rememberUpdatedState(onTapAvatar)
     val latestLoaded by rememberUpdatedState(onAvatarLoaded)
+    val latestActive by rememberUpdatedState(active)
 
     DisposableEffect(Unit) {
         BkGodotBridge.onTapCallback = { latestTap() }
@@ -89,20 +92,19 @@ fun GodotAvatarView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                visibility = if (active) View.VISIBLE else View.GONE
+                visibility = if (latestActive) View.VISIBLE else View.GONE
 
-                if (activity != null) {
-                    val fm = activity.supportFragmentManager
-                    val existing = fm.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
-                    val frag = existing ?: GodotFragment()
-                    (activity as? MainActivity)?.registerGodotFragment(frag)
-                    if (existing == null) {
-                        fm.beginTransaction()
-                            .replace(GODOT_CONTAINER_ID, frag, GODOT_FRAGMENT_TAG)
-                            .commitNowAllowingStateLoss()
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        if (activity != null) {
+                            v.post { attachGodotFragmentIfReady(v, activity, latestActive) }
+                        }
                     }
-                    post { configureGodotSurface(frag, active) }
-                }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        // Keep GodotFragment instance alive so returning to Home resumes in 0ms
+                    }
+                })
             }
         },
         update = { container ->
@@ -110,13 +112,46 @@ fun GodotAvatarView(
             if (container.visibility != targetVis) {
                 container.visibility = targetVis
             }
-            val activity = container.context.findFragmentActivity()
-            val frag = activity?.supportFragmentManager?.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
-            if (frag != null) {
-                configureGodotSurface(frag, active)
+            val activity = container.context.findFragmentActivity() ?: return@AndroidView
+            if (container.isAttachedToWindow) {
+                val frag = activity.supportFragmentManager.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
+                if (frag == null) {
+                    container.post { attachGodotFragmentIfReady(container, activity, active) }
+                } else {
+                    configureGodotSurface(frag, active)
+                }
             }
         }
     )
+}
+
+private fun attachGodotFragmentIfReady(
+    container: View,
+    activity: FragmentActivity,
+    active: Boolean
+) {
+    if (!container.isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return
+    if (activity.findViewById<View>(GODOT_CONTAINER_ID) == null) return
+    val fm = activity.supportFragmentManager
+    if (fm.isDestroyed) return
+
+    runCatching {
+        val existing = fm.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
+        if (existing != null) {
+            (activity as? MainActivity)?.registerGodotFragment(existing)
+            configureGodotSurface(existing, active)
+            return
+        }
+        val frag = GodotFragment()
+        (activity as? MainActivity)?.registerGodotFragment(frag)
+        fm.beginTransaction()
+            .replace(GODOT_CONTAINER_ID, frag, GODOT_FRAGMENT_TAG)
+            .commitAllowingStateLoss()
+        container.postDelayed({ configureGodotSurface(frag, active) }, 150L)
+        container.postDelayed({ configureGodotSurface(frag, active) }, 600L)
+    }.onFailure { e ->
+        Log.e(GODOT_TAG, "Failed to attach GodotFragment", e)
+    }
 }
 
 private fun configureGodotSurface(frag: GodotFragment, active: Boolean) {
