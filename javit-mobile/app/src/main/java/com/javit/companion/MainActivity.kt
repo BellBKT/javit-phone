@@ -1,15 +1,22 @@
 package com.javit.companion
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.fragment.app.FragmentActivity
 import com.javit.companion.core.ai.LiveConnectionState
 import com.javit.companion.core.settings.BkSettingsStore
+import com.javit.companion.ui.avatar3d.BkGodotBridge
+import com.javit.companion.ui.avatar3d.BkGodotBridgePlugin
+import org.godotengine.godot.Godot
+import org.godotengine.godot.GodotFragment
+import org.godotengine.godot.GodotHost
+import org.godotengine.godot.plugin.GodotPlugin
 import kotlinx.coroutines.delay
 import java.util.Calendar
 import androidx.compose.foundation.layout.*
@@ -51,9 +58,28 @@ import com.javit.companion.ui.theme.ProvideBkHudTheme
 import com.javit.companion.ui.theme.bkDarkColorScheme
 import com.javit.companion.viewmodel.JavitViewModel
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity(), GodotHost {
     private var homeSignal by mutableIntStateOf(0)
     private var lastUserTouchMs by mutableLongStateOf(System.currentTimeMillis())
+    private var godotFragmentRef: GodotFragment? = null
+
+    fun registerGodotFragment(fragment: GodotFragment) {
+        godotFragmentRef = fragment
+    }
+
+    override fun getActivity(): Activity = this
+
+    override fun getGodot(): Godot? = godotFragmentRef?.godot
+
+    override fun getHostPlugins(engine: Godot): Set<GodotPlugin> {
+        val plugin = BkGodotBridgePlugin(engine)
+        BkGodotBridge.attachPlugin(plugin)
+        return setOf(plugin)
+    }
+
+    override fun getCommandLine(): List<String> = listOf(
+        "--rendering-method", "gl_compatibility"
+    )
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
         if (ev?.action == MotionEvent.ACTION_DOWN) {
@@ -245,7 +271,7 @@ fun JavitCompanionApp(
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v1.6.3", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v2.0.0", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )

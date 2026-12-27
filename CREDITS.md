@@ -18,7 +18,8 @@
 
 ## 📱 Android App, AI & Cloud Services
 - **Google Gemini Live API** — Real-time 24kHz multimodal audio + live portrait camera vision + tool calling.
-- **[Google Filament](https://github.com/google/filament)** — Real-time physically-based 3D glTF/GLB renderer for Android (`filament-android`, `gltfio-android`).
+- **[Godot Engine 4.4](https://godotengine.org/)** (`org.godotengine:godot:4.4.1.stable`, MIT License) — Primary embedded 3D engine powering BK's AAA holographic robot stage (`AnimationTree`, `LookAtModifier3D`, ACES + HDR Glow/Bloom, `GPUParticles3D`, soft shadows, and seamless loop welding).
+- **[Google Filament](https://github.com/google/filament)** — Lightweight fallback 3D glTF/GLB renderer for Android (`filament-android`, `gltfio-android`).
 - **Android Jetpack Compose, Material 3, OkHttp, AndroidX DataStore & Android Keystore**.
 - **Tuya IoT Cloud OpenAPI** — Smart home lighting & switch control.
 - **Open-Meteo, Bangchak Oil API, GoldTraders / Thai Gold API, Wikipedia & Google News RSS** — Real-time local weather (both Phone GPS & ES3C28P desk clock), fuel, gold, and web knowledge tools.

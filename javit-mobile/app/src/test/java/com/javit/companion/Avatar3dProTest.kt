@@ -6,6 +6,8 @@ import com.javit.companion.ui.avatar3d.AvatarAutoFit
 import com.javit.companion.ui.avatar3d.AvatarLivingMotionEngine
 import com.javit.companion.ui.avatar3d.AvatarTuning
 import com.javit.companion.ui.avatar3d.BkAvatarCatalog
+import com.javit.companion.ui.avatar3d.BkAvatarEntry
+import com.javit.companion.ui.avatar3d.BkGodotBridge
 import com.javit.companion.ui.avatar3d.ProceduralPose
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -163,5 +165,27 @@ class Avatar3dProTest {
         assertTrue("Stage should dolly closer while speaking", speakFrame.stagePose.dz > 0.12f)
         assertTrue("Rim lighting should brighten on voice RMS", speakFrame.lighting.rimIntensity > 180_000f)
         assertTrue("Jaw pitch should respond to voice RMS", speakFrame.jawPitchDeg > 10f)
+    }
+
+    @Test fun godotBridgeResolvesBuiltInAndExternalGlbPathsSafely() {
+        val builtIn = BkAvatarCatalog.BUILT_IN.first()
+        assertEquals("res://models/bk_avatar.glb", BkGodotBridge.resolveGodotModelPath(builtIn))
+
+        val dir = Files.createTempDirectory("bk-godot-path").toFile()
+        try {
+            val realGlb = File(dir, "gundam_unicorn_animated.glb").apply { writeBytes(ByteArray(128) { 1 }) }
+            val extEntry = BkAvatarEntry(
+                id = "file:gundam_unicorn_animated.glb",
+                displayName = "Gundam Unicorn",
+                subtitle = "test",
+                filePath = realGlb.absolutePath
+            )
+            assertEquals(realGlb.absolutePath, BkGodotBridge.resolveGodotModelPath(extEntry))
+
+            val missingEntry = extEntry.copy(filePath = File(dir, "missing.glb").absolutePath)
+            assertEquals("res://models/bk_avatar.glb", BkGodotBridge.resolveGodotModelPath(missingEntry))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

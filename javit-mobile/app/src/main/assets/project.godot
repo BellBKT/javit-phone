@@ -1,0 +1,24 @@
+; Engine configuration file for BK Phone Main v2.0.0 Embedded 3D Stage
+; Compatible with Godot Engine 4.4.1 Android Library (GL Compatibility / OpenGL ES 3)
+
+config_version=5
+
+[application]
+
+config/name="BK 3D Stage"
+run/main_scene="res://godot/bk_stage.tscn"
+config/features=PackedStringArray("4.4", "GL Compatibility")
+
+[display]
+
+window/stretch/mode="disabled"
+window/handheld/orientation=1
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+anti_aliasing/quality/msaa_3d=2
+lights_and_shadows/directional_shadow/size=1024
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+textures/vram_compression/import_etc2_astc=true

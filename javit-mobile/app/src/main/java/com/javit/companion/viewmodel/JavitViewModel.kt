@@ -1488,6 +1488,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _loadedAnimCount.value = animCount
     }
 
+    fun setUseGodot3d(enabled: Boolean) {
+        updateSettings { it.copy(useGodot3d = enabled) }
+        log.info("avatar3d", "สลับเอนจิน 3D เป็น ${if (enabled) "Godot 4.4 Pro" else "Filament เบา"}")
+        _notice.value = if (enabled) "เปิดเอนจิน 3D: Godot 4.4 Pro (ลื่นสมจริง)" else "สลับเป็นเอนจิน Filament (เบา)"
+    }
+
     fun selectAvatar(id: String) {
         val entry = avatarCatalog.select(id)
         _usingCustomModel.value = entry.id != BkAvatarCatalog.DEFAULT_ID

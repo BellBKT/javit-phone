@@ -867,6 +867,36 @@ private fun AvatarLauncherSettingsPage(
     BkHudCard(active = true, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.SmartToy, "คลังตัวละคร 3D (${allAvatars.size} ตัว)", BkColors.Cyan)
+            Surface(
+                color = Color(0xFF07162E),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (settings.useGodot3d) "เอนจิน 3D: Godot 4.4 Pro (แนะนำ!)" else "เอนจิน 3D: Google Filament (เบา)",
+                            color = if (settings.useGodot3d) BkColors.Cyan else BkColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            if (settings.useGodot3d) "AnimationTree ผสมท่าลื่นไร้รอยต่อ + LookAt หันหัวตามจริง + แสง Bloom + พาร์ติเคิล 3D"
+                            else "โหมดเบาประหยัดแรม (สลับเป็น Godot 4.4 Pro ได้ทุกเมื่อ)",
+                            color = BkColors.TextSecondary,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.useGodot3d,
+                        onCheckedChange = { vm.setUseGodot3d(it) }
+                    )
+                }
+            }
             Text(
                 "กำลังใช้งาน: ${curAv?.displayName ?: "BK"}",
                 fontSize = 12.sp,

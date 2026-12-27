@@ -54,6 +54,7 @@ import com.javit.companion.ui.avatar3d.AvatarAnimState
 import com.javit.companion.ui.avatar3d.BkAvatarCatalog
 import com.javit.companion.ui.avatar3d.BkCloseUpVisorFace
 import com.javit.companion.ui.avatar3d.FilamentAvatarView
+import com.javit.companion.ui.avatar3d.GodotAvatarView
 import com.javit.companion.ui.nav.BkScreen
 import com.javit.companion.ui.theme.BkColors
 import com.javit.companion.ui.theme.BkCyberBackground
@@ -482,6 +483,24 @@ fun BkHome(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
+                // Keep Godot 4.4 stage persistently mounted when enabled so switching Camera/Settings/NightStand
+                // pauses & hides SurfaceView cleanly with 0ms resume and never destroys the Godot engine!
+                val godotStageActive = settings.useGodot3d && visible && !settings.avatarFaceMode && !visionActive
+                if (settings.useGodot3d) {
+                    GodotAvatarView(
+                        avatar = selectedAvatar,
+                        tuning = avatarTuning,
+                        targetState = anim,
+                        voiceRms = voiceRms,
+                        accent = accent,
+                        modelReloadKey = reloadKey,
+                        active = godotStageActive,
+                        onTapAvatar = { vm.onTapAvatar3d() },
+                        onAvatarLoaded = { vm.onAvatarLoaded(it) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
                 if (visionActive) {
                     // Full-Stage Portrait Live AI Camera Viewfinder (covers 3D avatar cleanly!)
                     val previewBmp = remember(cameraPreview) {
@@ -590,7 +609,7 @@ fun BkHome(
                             }
                         }
                     }
-                } else {
+                } else if (!settings.useGodot3d || settings.avatarFaceMode) {
                     BkHoloRing(
                         accent = accent,
                         fast = liveSpeaking || busy || isLiveConnecting,

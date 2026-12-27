@@ -12,8 +12,17 @@ android {
         applicationId = "com.javit.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.6.4"
+        versionCode = 36
+        versionName = "2.0.0"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    androidResources {
+        // Required so Gradle packages Godot 4 embedded project files inside src/main/assets/
+        ignoreAssetsPattern = "!.svn:!.git:!.gitignore:!.ds_store:!*.scc:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
 
     // Release signing comes only from the environment (CI secrets); never from a file in the repo.
@@ -67,6 +76,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.10.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -76,11 +86,14 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Google Filament 3D Renderer (Phase 4: แสดงผลโมเดล .glb + 8 Animation)
+    // Google Filament 3D Renderer (Lightweight fallback engine)
     val filamentVersion = "1.56.0"
     implementation("com.google.android.filament:filament-android:$filamentVersion")
     implementation("com.google.android.filament:filament-utils-android:$filamentVersion")
     implementation("com.google.android.filament:gltfio-android:$filamentVersion")
+
+    // Godot Engine 4.4 Android Library (Option 2: AAA 3D Robot Stage — AnimationTree, LookAtModifier3D, Bloom, Particles)
+    implementation("org.godotengine:godot:4.4.1.stable")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

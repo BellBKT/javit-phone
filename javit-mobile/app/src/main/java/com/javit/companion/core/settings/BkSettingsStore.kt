@@ -48,7 +48,8 @@ data class BkSettings(
     val phoneNightAuto: Boolean = false,    // Auto enter AMOLED Night Stand + dim screen during night hours
     val phoneNightStartHour: Int = 22,      // 0..23
     val phoneNightEndHour: Int = 6,         // 0..23
-    val phoneNightBrightnessPct: Int = 12   // 5..60% window brightness in Night Stand
+    val phoneNightBrightnessPct: Int = 12,  // 5..60% window brightness in Night Stand
+    val useGodot3d: Boolean = true          // Option 2: Godot 4.4 Pro 3D Stage (false = lightweight Filament fallback)
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -133,7 +134,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     phoneNightAuto = o.optBoolean("phoneNightAuto", false),
                     phoneNightStartHour = o.optInt("phoneNightStartHour", 22),
                     phoneNightEndHour = o.optInt("phoneNightEndHour", 6),
-                    phoneNightBrightnessPct = o.optInt("phoneNightBrightnessPct", 12)
+                    phoneNightBrightnessPct = o.optInt("phoneNightBrightnessPct", 12),
+                    useGodot3d = o.optBoolean("useGodot3d", true)
                 )
             )
         } catch (_: Exception) {
@@ -178,6 +180,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("phoneNightStartHour", s.phoneNightStartHour)
             .put("phoneNightEndHour", s.phoneNightEndHour)
             .put("phoneNightBrightnessPct", s.phoneNightBrightnessPct)
+            .put("useGodot3d", s.useGodot3d)
         return store.writeText(o.toString())
     }
 
