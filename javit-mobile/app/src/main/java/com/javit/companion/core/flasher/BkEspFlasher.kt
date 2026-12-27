@@ -637,15 +637,15 @@ class BkEspFlasher(private val context: Context?) {
                 id = "s3_supermini_oled",
                 titleTh = "บอร์ดรอง ESP32-S3 Super Mini + จอ OLED 0.96\"",
                 boardTh = "ESP32-S3 Super Mini (INMP441 + MAX98357A + SSD1306)",
-                descriptionTh = "เฟิร์มแวร์บอร์ดลูก v0.5.2 รองรับคำปลุก Hi ESP / Jarvis / Alexa + จอ OLED + ปรับหมุนจอ/แสงจากแอพได้ทันที",
-                fileName = "JAVIT-satellite-v0.5.2-factory.bin",
-                downloadUrl = "https://github.com/BellBKT/javit-robot-es3c28p/releases/download/satellite-v0.5.2/JAVIT-satellite-v0.5.2-factory.bin",
+                descriptionTh = "เฟิร์มแวร์บอร์ดลูก v0.5.2 (รวมใน javit-phone) รองรับคำปลุก Hi ESP / Jarvis / Alexa + จอ OLED + ปรับหมุนจอ/แสงจากแอพได้ทันที",
+                fileName = "BK-S3-SuperMini-v0.5.2-factory.bin",
+                downloadUrl = "https://github.com/BellBKT/javit-phone/releases/latest/download/BK-S3-SuperMini-v0.5.2-factory.bin",
                 flashOffset = 0x0L,
                 isFactory = true,
                 boardType = "S3_SUPER_MINI",
                 latestVersion = "0.5.2",
-                otaAppFileName = "JAVIT-satellite-v0.5.2-app.bin",
-                otaAppUrl = "https://github.com/BellBKT/javit-robot-es3c28p/releases/download/satellite-v0.5.2/JAVIT-satellite-v0.5.2-app.bin"
+                otaAppFileName = "BK-S3-SuperMini-v0.5.2-app.bin",
+                otaAppUrl = "https://github.com/BellBKT/javit-phone/releases/latest/download/BK-S3-SuperMini-v0.5.2-app.bin"
             ),
             FirmwareCatalogItem(
                 id = "s3_supermini_basic",

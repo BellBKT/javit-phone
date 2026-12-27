@@ -138,6 +138,31 @@ class BkIrAndFlasherTest {
         assertEquals("1.4.3", parsedLegacy.firmwareVersion)
         assertTrue(parsedLegacy.otaSupported)
 
+        // Combined all-in-one javit-phone Release resolves BOTH ES3C28P (1.6.3) and S3 Super Mini (0.5.2) accurately!
+        val combinedRelease = org.json.JSONObject(
+            """{
+                "tag_name": "v1.6.3",
+                "assets": [
+                    {"name": "BK.apk", "browser_download_url": "https://example.com/BK.apk"},
+                    {"name": "BK-ES3C28P-Satellite-app.bin", "browser_download_url": "https://example.com/BK-ES3C28P-Satellite-app.bin"},
+                    {"name": "BK-ES3C28P-Satellite-factory.bin", "browser_download_url": "https://example.com/BK-ES3C28P-Satellite-factory.bin"},
+                    {"name": "BK-S3-SuperMini-v0.5.2-app.bin", "browser_download_url": "https://example.com/BK-S3-SuperMini-v0.5.2-app.bin"},
+                    {"name": "BK-S3-SuperMini-v0.5.2-factory.bin", "browser_download_url": "https://example.com/BK-S3-SuperMini-v0.5.2-factory.bin"}
+                ]
+            }"""
+        )
+        val es3cRel = com.javit.companion.core.satellite.SatelliteRemoteClient.parseGithubReleaseAssets("ES3C28P", combinedRelease)
+        assertNotNull(es3cRel)
+        assertEquals("1.6.3", es3cRel!!.version)
+        assertEquals("BK-ES3C28P-Satellite-factory.bin", es3cRel.factoryFileName)
+        assertEquals("BK-ES3C28P-Satellite-app.bin", es3cRel.otaAppFileName)
+
+        val miniBundledRel = com.javit.companion.core.satellite.SatelliteRemoteClient.parseGithubReleaseAssets("S3_SUPER_MINI", combinedRelease)
+        assertNotNull(miniBundledRel)
+        assertEquals("0.5.2", miniBundledRel!!.version)
+        assertEquals("BK-S3-SuperMini-v0.5.2-factory.bin", miniBundledRel.factoryFileName)
+        assertEquals("BK-S3-SuperMini-v0.5.2-app.bin", miniBundledRel.otaAppFileName)
+
         // Dynamic GitHub Release asset resolver updates S3 Super Mini catalog automatically for future releases!
         val futureMiniRelease = org.json.JSONObject(
             """{

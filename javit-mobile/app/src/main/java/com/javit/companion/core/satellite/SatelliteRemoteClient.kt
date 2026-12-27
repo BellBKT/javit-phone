@@ -225,12 +225,12 @@ class SatelliteRemoteClient {
     /** Queries GitHub Releases for latest ES3C28P Satellite & S3 Super Mini versions AND live `.bin` asset URLs! */
     suspend fun fetchLatestGithubReleases(): Map<String, RemoteReleaseInfo> = withContext(Dispatchers.IO) {
         val out = mutableMapOf<String, RemoteReleaseInfo>()
-        // 1. ES3C28P Satellite latest release in BellBKT/javit-phone
+        // 1. Primary all-in-one release in BellBKT/javit-phone (contains APK + ES3C28P + S3 Super Mini!)
         runCatching {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/BellBKT/javit-phone/releases/latest")
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "BK-Companion/1.5")
+                .header("User-Agent", "BK-Companion/1.6")
                 .build()
             http.newCall(req).execute().use { r ->
                 if (r.isSuccessful) {
@@ -238,27 +238,32 @@ class SatelliteRemoteClient {
                     parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_ES3C28P, obj)?.let { info ->
                         out[SatelliteBoardConfig.BOARD_ES3C28P] = info
                     }
+                    parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_S3_MINI, obj)?.let { info ->
+                        out[SatelliteBoardConfig.BOARD_S3_MINI] = info
+                    }
                 }
             }
         }
-        // 2. S3 Super Mini latest `satellite-v*` release in BellBKT/javit-robot-es3c28p
-        runCatching {
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/BellBKT/javit-robot-es3c28p/releases?per_page=10")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "BK-Companion/1.5")
-                .build()
-            http.newCall(req).execute().use { r ->
-                if (r.isSuccessful) {
-                    val arr = org.json.JSONArray(r.body?.string().orEmpty())
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        val tag = obj.optString("tag_name")
-                        if (tag.startsWith("satellite-v", ignoreCase = true)) {
-                            val info = parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_S3_MINI, obj)
-                            if (info != null) {
-                                out[SatelliteBoardConfig.BOARD_S3_MINI] = info
-                                break
+        // 2. Fallback: check BellBKT/javit-robot-es3c28p if S3 Super Mini wasn't in javit-phone release
+        if (!out.containsKey(SatelliteBoardConfig.BOARD_S3_MINI)) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://api.github.com/repos/BellBKT/javit-robot-es3c28p/releases?per_page=10")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "BK-Companion/1.6")
+                    .build()
+                http.newCall(req).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val arr = org.json.JSONArray(r.body?.string().orEmpty())
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            val tag = obj.optString("tag_name")
+                            if (tag.startsWith("satellite-v", ignoreCase = true)) {
+                                val info = parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_S3_MINI, obj)
+                                if (info != null) {
+                                    out[SatelliteBoardConfig.BOARD_S3_MINI] = info
+                                    break
+                                }
                             }
                         }
                     }
@@ -276,8 +281,7 @@ class SatelliteRemoteClient {
         private val VER_REGEX = Regex("""v?(\d+\.\d+\.\d+)""", RegexOption.IGNORE_CASE)
 
         fun parseGithubReleaseAssets(boardType: String, releaseJson: JSONObject): RemoteReleaseInfo? {
-            val ver = normalizeVersion(releaseJson.optString("tag_name"))
-            if (ver.isBlank()) return null
+            val tagVer = normalizeVersion(releaseJson.optString("tag_name"))
             var factoryUrl: String? = null
             var factoryName: String? = null
             var appUrl: String? = null
@@ -289,15 +293,37 @@ class SatelliteRemoteClient {
                     val name = a.optString("name")
                     val url = a.optString("browser_download_url")
                     if (!name.endsWith(".bin", ignoreCase = true) || url.isBlank()) continue
-                    if (name.contains("factory", ignoreCase = true) && factoryUrl == null) {
+                    val lower = name.lowercase(Locale.US)
+                    val matchesBoard = when (boardType) {
+                        SatelliteBoardConfig.BOARD_ES3C28P ->
+                            lower.contains("es3c28p") || (!lower.contains("supermini") && !lower.contains("s3-mini") && !lower.contains("s3_mini"))
+                        SatelliteBoardConfig.BOARD_S3_MINI ->
+                            !lower.contains("es3c28p") && (
+                                lower.contains("supermini") ||
+                                    lower.contains("s3-mini") ||
+                                    lower.contains("s3_mini") ||
+                                    lower.contains("satellite-v")
+                                )
+                        else -> true
+                    }
+                    if (!matchesBoard) continue
+                    if (lower.contains("factory") && factoryUrl == null) {
                         factoryName = name
                         factoryUrl = url
-                    } else if (name.contains("app", ignoreCase = true) && appUrl == null) {
+                    } else if (lower.contains("app") && appUrl == null) {
                         appName = name
                         appUrl = url
                     }
                 }
             }
+            if (factoryUrl == null && appUrl == null) return null
+            val assetVer = normalizeVersion(factoryName.orEmpty()).ifBlank { normalizeVersion(appName.orEmpty()) }
+            val ver = if (boardType == SatelliteBoardConfig.BOARD_S3_MINI && assetVer.isNotBlank()) {
+                assetVer
+            } else {
+                tagVer.ifBlank { assetVer }
+            }
+            if (ver.isBlank()) return null
             return RemoteReleaseInfo(
                 boardType = boardType,
                 version = ver,

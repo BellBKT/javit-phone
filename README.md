@@ -80,12 +80,12 @@
 
 ![ESP32 Satellite Wiring & ES3C28P Flash Guide](docs/images/esp32_satellite_wiring.jpg)
 
-### 1) ตารางสรุปเฟิร์มแวร์ที่รองรับ
+### 1) ตารางสรุปเฟิร์มแวร์ที่รองรับ (รวมครบทุกบอร์ดในรีโป & Release เดียว!)
 
-| บอร์ด | เฟิร์มแวร์ล่าสุด | ไฟล์สำหรับแฟลชครั้งแรก (`0x0`) | ไฟล์สำหรับ Wi-Fi OTA (`0x10000`) | วิธีตั้งค่า & อัปเดต |
-|---|---|---|---|---|
-| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | **`v1.6.3`** *(ในรีโปนี้)* | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
-| **ESP32-S3 Super Mini + OLED 0.96"** *(Flash 4MB, PSRAM 2MB)* | **`v0.5.2`** *(ดึงอัตโนมัติจาก `BellBKT/javit-robot-es3c28p`)* | `JAVIT-satellite-v0.5.2-factory.bin` | *(Flash 4MB + คำปลุก 3 คำ ใช้ USB-OTG)* | ตั้งค่าผ่านแอพ BK ได้ทันที + **อัปเดตผ่าน USB-OTG จากมือถือ** (ดึง `.bin` ล่าสุดจาก GitHub อัตโนมัติ) |
+| บอร์ด | โฟลเดอร์ซอร์สโค้ด | เฟิร์มแวร์ล่าสุด | ไฟล์สำหรับแฟลชครั้งแรก (`0x0`) | ไฟล์อัปเดตเฉพาะแอป (`0x10000`) | วิธีตั้งค่า & อัปเดต |
+|---|---|---|---|---|---|
+| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v1.6.3`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
+| **ESP32-S3 Super Mini + OLED 0.96"** *(Flash 4MB, PSRAM 2MB)* | `firmware/s3-supermini-satellite/` | **`v0.5.2`** | `BK-S3-SuperMini-v0.5.2-factory.bin` | `BK-S3-SuperMini-v0.5.2-app.bin` | ตั้งค่าผ่านแอพ BK ได้ทันที + **แฟลช USB-OTG จากมือถือ** (ดึงจาก Release เดียวกันอัตโนมัติ) |
 
 ### 2) ตารางต่อสายบอร์ดรอง ESP32-S3 Super Mini (`v0.5.2`)
 
@@ -109,7 +109,11 @@
 - **แฟลชบอร์ดจากมือถือ (USB-OTG):** เปิด **ตั้งค่า → แฟลชเฟิร์มแวร์ ESP32** → เสียบสาย USB-C OTG → กด **"สแกน USB"** → กด **"⚡ แฟลช USB-OTG"** *(หากไม่พบ Bootloader ให้กดปุ่ม `BOOT` ค้างไว้ขณะเสียบสายแล้วปล่อย)*
 - **แฟลชผ่านคอม (`esptool`):**
   ```bash
+  # บอร์ด ES3C28P 2.8" (16MB)
   python -m esptool --chip esp32s3 --port COM21 --baud 460800 write-flash --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 BK-ES3C28P-Satellite-factory.bin
+
+  # บอร์ด ESP32-S3 Super Mini + OLED (4MB)
+  python -m esptool --chip esp32s3 --port COMx --baud 921600 write-flash 0x0 BK-S3-SuperMini-v0.5.2-factory.bin
   ```
 
 ---

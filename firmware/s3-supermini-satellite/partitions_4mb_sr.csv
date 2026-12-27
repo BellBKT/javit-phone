@@ -1,0 +1,7 @@
+# Partition table สำหรับ ESP32-S3 Super Mini (Flash 4MB) พร้อม ESP-SR WakeNet
+# app0 = ~2.94 MB (พอสำหรับ Wi-Fi + ESP-SR), model = 1.0 MB (ใส่ได้ 3 คำปลุก: Hi ESP, Jarvis, Alexa)
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x2F0000,
+model,    data, spiffs,   0x300000, 0x100000,
