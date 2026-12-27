@@ -41,6 +41,7 @@ object BkGodotBridge {
     private val godotReady = AtomicBoolean(false)
     private var current = GodotStageCommand()
     private var lastVoiceEmitMs = 0L
+    private var lastFaceEmitMs = 0L
 
     @Volatile
     var onTapCallback: (() -> Unit)? = null
@@ -176,6 +177,23 @@ object BkGodotBridge {
         }
     }
 
+    /** Triggers a named special gesture on the Godot 4.4 3D robot (wave/powerup/nod/curious/spin/scan). */
+    fun triggerGesture(gestureName: String) {
+        if (!godotReady.get()) return
+        val clean = gestureName.trim().lowercase()
+        if (clean.isEmpty()) return
+        plugin?.emitAvatarGesture(clean)
+    }
+
+    /** Streams normalized front-camera face look-at coordinates (-1..+1) to the 3D robot (~9Hz). */
+    fun updateFaceLookAt(nx: Float, ny: Float) {
+        if (!godotReady.get()) return
+        val now = System.currentTimeMillis()
+        if (now - lastFaceEmitMs < 110L) return
+        lastFaceEmitMs = now
+        plugin?.emitFaceLook(nx.coerceIn(-1f, 1f), ny.coerceIn(-1f, 1f))
+    }
+
     internal fun handleGodotReady() {
         val snap: GodotStageCommand
         val p: BkGodotBridgePlugin?
@@ -251,6 +269,12 @@ class BkGodotBridgePlugin(godot: Godot) : GodotPlugin(godot) {
             Float::class.javaObjectType,
             Float::class.javaObjectType,
             Float::class.javaObjectType
+        ),
+        SignalInfo(SIG_AVATAR_GESTURE, String::class.java),
+        SignalInfo(
+            SIG_FACE_LOOK,
+            Float::class.javaObjectType,
+            Float::class.javaObjectType
         )
     )
 
@@ -302,6 +326,18 @@ class BkGodotBridgePlugin(godot: Godot) : GodotPlugin(godot) {
         }
     }
 
+    fun emitAvatarGesture(gestureName: String) {
+        runCatching {
+            emitSignal(SIG_AVATAR_GESTURE, gestureName)
+        }
+    }
+
+    fun emitFaceLook(nx: Float, ny: Float) {
+        runCatching {
+            emitSignal(SIG_FACE_LOOK, nx, ny)
+        }
+    }
+
     @UsedByGodot
     fun onGodotReady() {
         BkGodotBridge.handleGodotReady()
@@ -329,5 +365,7 @@ class BkGodotBridgePlugin(godot: Godot) : GodotPlugin(godot) {
         const val SIG_VOICE_RMS = "voice_rms"
         const val SIG_STAGE_ACTIVE = "stage_active"
         const val SIG_THEME_ACCENT = "theme_accent"
+        const val SIG_AVATAR_GESTURE = "avatar_gesture"
+        const val SIG_FACE_LOOK = "face_look"
     }
 }

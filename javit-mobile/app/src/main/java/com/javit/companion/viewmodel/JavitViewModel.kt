@@ -80,6 +80,7 @@ import com.javit.companion.ui.avatar3d.AvatarAnimState
 import com.javit.companion.ui.avatar3d.AvatarTuning
 import com.javit.companion.ui.avatar3d.BkAvatarCatalog
 import com.javit.companion.ui.avatar3d.BkAvatarEntry
+import com.javit.companion.ui.avatar3d.BkGodotBridge
 import com.javit.companion.ui.nav.BkScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -122,7 +123,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val boardConfigs = _boardConfigs.asStateFlow()
     private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
         mapOf(
-            SatelliteBoardConfig.BOARD_ES3C28P to "1.6.3",
+            SatelliteBoardConfig.BOARD_ES3C28P to "2.1.0",
             SatelliteBoardConfig.BOARD_S3_MINI to "0.5.2"
         )
     )
@@ -223,6 +224,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             if (_settings.value.autoSpeak) {
                 audio.voice.speak("ตรวจพบความเคลื่อนไหวหน้ากล้อง บันทึกภาพลงแกลเลอรีแล้วครับ")
             }
+        },
+        onFaceDetected = { nx, ny ->
+            BkGodotBridge.updateFaceLookAt(nx, ny)
         }
     )
     val cameraVisionActive = cameraEngine.visionActive
@@ -292,6 +296,26 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun avatarControlTool(): Tool = Tool(
+        name = "control_avatar",
+        description = "Switch the active 3D robot character on screen (BK, Gundam Unicorn, Arcee Prime, or next/custom model) OR trigger a special 3D animation gesture (wave, powerup, nod, curious, spin, scan).",
+        parameters = JSONObject(
+            """{
+              "type":"object",
+              "properties":{
+                "action":{"type":"string","enum":["switch","gesture"],"description":"'switch' to change the 3D robot model, or 'gesture' to make the current robot perform an expressive animation"},
+                "target":{"type":"string","description":"For switch: 'bk', 'gundam', 'arcee', 'next', or robot name. For gesture: 'wave', 'powerup', 'nod', 'curious', 'spin', or 'scan'"}
+              },
+              "required":["action","target"]
+            }"""
+        )
+    ) { args ->
+        val action = args.optString("action").trim().lowercase()
+        val target = args.optString("target").trim()
+        val msg = handleAvatarVoiceCommand(action, target)
+        JSONObject().put("ok", true).put("message", msg)
+    }
+
     private val allTools: List<Tool> by lazy {
         listOf(
             Calc.tool,
@@ -300,7 +324,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             actionBus.goHomeTool(),
             smartHome.smartHomeTool(),
             irBlaster.irRemoteTool(),
-            cameraVisionTool()
+            cameraVisionTool(),
+            avatarControlTool()
         ) + webTools.allTools() + memoryStore.tools() + tasksStore.tools() + routineStore.tools()
     }
     private val toolsByName: Map<String, Tool> by lazy { allTools.associateBy { it.name } }
@@ -359,7 +384,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         backupManager = backupManager,
         statusProvider = {
             JSONObject()
-                .put("version", "1.6.3")
+                .put("version", "2.1.0")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -475,6 +500,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             "- get_oil_price / get_market_quote / convert_currency / get_news / web_search / calculate\n" +
             "- ir_remote: สั่งรีโมตอินฟราเรด IR Blaster ในตัวเครื่อง (ทีวี Samsung/LG/Sony/TCL, พัดลม Hatari, แอร์รุ่นเก่า)\n" +
             "- camera_vision: เปิด/ปิดกล้องสดให้คุณมองเห็นภาพ (vision_on/vision_off/flip) หรือเปิดโหมดเฝ้าบ้าน (sentry_on/sentry_off)\n" +
+            "- control_avatar: เปลี่ยนหุ่น 3D บนหน้าจอ (switch: 'bk','gundam','arcee','next') หรือสั่งหุ่นทำท่าพิเศษ (gesture: 'wave','powerup','nod','curious','spin','scan')\n" +
             "- run_routine / manage_routine: สั่งรันหรือสร้าง Routine บ้านอัจฉริยะ (เช่น 'เข้านอน', 'กลับบ้าน', 'ออกจากบ้าน') และตั้งเวลาประจำวัน\n" +
             "- save_memory / recall_memory / add_task / set_reminder / list_tasks\n" +
             "- open_app / open_screen ('smart_home','memory','tasks','apps','chat','system','night_stand','home') / go_home\n" +
@@ -743,6 +769,27 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         updateSettings { it.copy(sentryEnabled = enabled) }
+    }
+
+    fun setFaceTrackingEnabled(enabled: Boolean) {
+        if (enabled && !cameraEngine.hasCameraPermission()) {
+            _notice.value = "กรุณาอนุญาตสิทธิ์กล้องก่อนเปิดโหมดหุ่นมองตามใบหน้า"
+            return
+        }
+        updateSettings { it.copy(faceTrackingEnabled = enabled) }
+        if (!enabled) {
+            cameraEngine.setFaceTrackingActive(false)
+        }
+    }
+
+    /** Activates low-power front-camera hardware face tracking ONLY while on Home 3D stage and Vision/Sentry are off. */
+    fun syncHomeFaceTracking(homeVisible: Boolean) {
+        val want = homeVisible &&
+            _settings.value.faceTrackingEnabled &&
+            !_settings.value.avatarFaceMode &&
+            !cameraEngine.visionActive.value &&
+            !cameraEngine.sentryActive.value
+        cameraEngine.setFaceTrackingActive(want)
     }
 
     // ---- C2 IR Blaster Controls ----
@@ -1079,7 +1126,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun exportBackupZip(uri: Uri) {
         viewModelScope.launch {
             _notice.value = try {
-                val bytes = withContext(Dispatchers.IO) { backupManager.createBackupZipBytes("1.6.3") }
+                val bytes = withContext(Dispatchers.IO) { backupManager.createBackupZipBytes("2.1.0") }
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                         ?: throw IllegalStateException("เปิดปลายทางบันทึกไฟล์ไม่ได้")
@@ -1418,7 +1465,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         if (initCfg.webStudioEnabled) webStudio.start()
         routineStore.rescheduleAllEnabled()
 
-        eventLog.info("SYSTEM", "BK v2.0.6 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.1.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()
@@ -1535,6 +1582,65 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = "สลับตัวละคร: ${entry.displayName}"
     }
 
+    /** Executes voice/AI 3D avatar commands (switch robot or play special gesture). */
+    fun handleAvatarVoiceCommand(action: String, target: String): String {
+        val act = action.trim().lowercase()
+        val tgt = target.trim().lowercase()
+        if (act == "switch") {
+            val all = avatarCatalog.avatars.value
+            if (tgt == "next" || tgt.isBlank()) {
+                cycleNextAvatar()
+                val cur = avatarCatalog.selectedAvatar()
+                return "สลับตัวละครเป็น ${cur.displayName} แล้วครับ"
+            }
+            val matched = when {
+                tgt == "bk" || tgt == "default" || tgt.contains("บีเค") ->
+                    all.firstOrNull { it.id == BkAvatarCatalog.DEFAULT_ID }
+                else -> all.firstOrNull { a ->
+                    val hay = "${a.id} ${a.displayName} ${a.filePath.orEmpty()}".lowercase()
+                    hay.contains(tgt) ||
+                        (tgt.contains("gundam") && hay.contains("unicorn")) ||
+                        (tgt.contains("กันดั้ม") && (hay.contains("gundam") || hay.contains("unicorn"))) ||
+                        (tgt.contains("อาร์ซี") && hay.contains("arcee"))
+                }
+            }
+            return if (matched != null) {
+                selectAvatar(matched.id)
+                "เปลี่ยนตัวละครเป็น ${matched.displayName} แล้วครับ"
+            } else {
+                "ไม่พบหุ่นชื่อ '$target' ในเครื่องครับ (มีทั้งหมด ${all.size} ตัว)"
+            }
+        }
+        // Gesture action
+        val gesture = when {
+            tgt.contains("spin") || tgt.contains("หมุน") -> "spin"
+            tgt.contains("power") || tgt.contains("ชาร์จ") -> "powerup"
+            tgt.contains("wave") || tgt.contains("โบก") -> "wave"
+            tgt.contains("nod") || tgt.contains("พยัก") -> "nod"
+            tgt.contains("scan") || tgt.contains("สแกน") -> "scan"
+            tgt.contains("curious") || tgt.contains("ใกล้") -> "curious"
+            else -> "wave"
+        }
+        sfx.play(BkSfxKind.TOOL_OK)
+        BkGodotBridge.triggerGesture(gesture)
+        val fallbackPose = when (gesture) {
+            "powerup" -> AvatarAnimState.HAPPY
+            "curious" -> AvatarAnimState.CURIOUS
+            "scan" -> AvatarAnimState.SURPRISED
+            "nod" -> AvatarAnimState.HAPPY
+            else -> AvatarAnimState.WAVING
+        }
+        triggerAvatarPose(fallbackPose, 2400L)
+        return when (gesture) {
+            "spin" -> "หมุนโชว์ตัว 360 องศาแล้วครับ"
+            "powerup" -> "ชาร์จพลัง Arc Reactor แล้วครับ"
+            "nod" -> "พยักหน้ารับทราบแล้วครับ"
+            "scan" -> "สแกนเรดาร์รอบพื้นที่แล้วครับ"
+            "curious" -> "ขยับเข้ามาใกล้แล้วครับ"
+            else -> "โบกมือทักทายแล้วครับ"
+        }
+    }
+
     fun updateAvatarTuning(transform: (AvatarTuning) -> AvatarTuning) {
         avatarCatalog.updateTuning(transform = transform)
     }
@@ -1572,7 +1678,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 triggerAvatarPose(AvatarAnimState.WAVING, 2200L)
                 _notice.value = "เพิ่มตัวละคร '${entry.displayName}' แล้ว (ปรับขนาดอัตโนมัติ)"
             } catch (e: Exception) {
-                _notice.value = e.message ?: "นำเข้าไฟล์ .glb ไม่สำเร็จ"
+                _notice.value = e.message ?: "นำเข้าไฟล์โมเดล 3D ไม่สำเร็จ"
             }
         }
     }
@@ -1657,6 +1763,13 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 actionBus.openScreen(intent.screen)
                 appendMessage(ChatMessage(role = 'a', text = intent.replyTh))
                 if (_settings.value.autoSpeak) audio.speakIfRequested(intent.replyTh)
+                return true
+            }
+            is LocalIntent.ControlAvatar -> {
+                appendMessage(ChatMessage(role = 'u', text = text))
+                val reply = handleAvatarVoiceCommand(intent.action, intent.target)
+                appendMessage(ChatMessage(role = 'a', text = reply))
+                if (_settings.value.autoSpeak) audio.speakIfRequested(reply)
                 return true
             }
             is LocalIntent.TellTime -> {

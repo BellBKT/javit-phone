@@ -49,7 +49,8 @@ data class BkSettings(
     val phoneNightStartHour: Int = 22,      // 0..23
     val phoneNightEndHour: Int = 6,         // 0..23
     val phoneNightBrightnessPct: Int = 12,  // 5..60% window brightness in Night Stand
-    val useGodot3d: Boolean = true          // Option 2: Godot 4.4 Pro 3D Stage (false = lightweight Filament fallback)
+    val useGodot3d: Boolean = true,         // Option 2: Godot 4.4 Pro 3D Stage (false = lightweight Filament fallback)
+    val faceTrackingEnabled: Boolean = false // Optional front-camera hardware face tracking for robot Look-At
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -135,7 +136,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     phoneNightStartHour = o.optInt("phoneNightStartHour", 22),
                     phoneNightEndHour = o.optInt("phoneNightEndHour", 6),
                     phoneNightBrightnessPct = o.optInt("phoneNightBrightnessPct", 12),
-                    useGodot3d = o.optBoolean("useGodot3d", true)
+                    useGodot3d = o.optBoolean("useGodot3d", true),
+                    faceTrackingEnabled = o.optBoolean("faceTrackingEnabled", false)
                 )
             )
         } catch (_: Exception) {
@@ -181,6 +183,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("phoneNightEndHour", s.phoneNightEndHour)
             .put("phoneNightBrightnessPct", s.phoneNightBrightnessPct)
             .put("useGodot3d", s.useGodot3d)
+            .put("faceTrackingEnabled", s.faceTrackingEnabled)
         return store.writeText(o.toString())
     }
 

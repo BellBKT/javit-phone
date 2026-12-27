@@ -65,22 +65,28 @@ class BkAvatarCatalog(
         // so updated ADB-pushed models immediately replace older imported copies!
         val bestByName = LinkedHashMap<String, File>()
         listOfNotNull(internalAvatarsDir, externalAvatarsDir).forEach { dir ->
-            dir.listFiles { f -> f.isFile && f.name.endsWith(".glb", ignoreCase = true) && f.length() > 64 }
-                ?.forEach { file ->
-                    val key = file.name.lowercase(Locale.US)
-                    val prev = bestByName[key]
-                    if (prev == null || file.lastModified() >= prev.lastModified()) {
-                        bestByName[key] = file
-                    }
+            dir.listFiles { f ->
+                f.isFile && f.length() > 64 &&
+                    (f.name.endsWith(".glb", ignoreCase = true) || f.name.endsWith(".fbx", ignoreCase = true))
+            }?.forEach { file ->
+                val key = file.name.lowercase(Locale.US)
+                val prev = bestByName[key]
+                if (prev == null || file.lastModified() >= prev.lastModified()) {
+                    bestByName[key] = file
                 }
+            }
         }
         bestByName.entries.sortedBy { it.key }.forEach { (key, file) ->
+            val isFbx = key.endsWith(".fbx")
             val isMixamoPack = key.contains("animated") || key.contains("mixamo")
             found += BkAvatarEntry(
                 id = "file:${file.name}",
                 displayName = prettyDisplayName(file.name),
-                subtitle = if (isMixamoPack) "${formatMb(file.length())} · แอนิเมชันเต็มตัว 7 ท่า"
-                else "${formatMb(file.length())} · โมเดลที่เพิ่มเอง",
+                subtitle = when {
+                    isFbx -> "${formatMb(file.length())} · FBX (แปลง + สวม 9 ท่าอัตโนมัติ)"
+                    isMixamoPack -> "${formatMb(file.length())} · แอนิเมชันเต็มตัว 7 ท่า"
+                    else -> "${formatMb(file.length())} · โมเดลที่เพิ่มเอง"
+                },
                 filePath = file.absolutePath,
                 isBuiltIn = false,
                 sizeBytes = file.length()
@@ -134,21 +140,27 @@ class BkAvatarCatalog(
     fun resetTuning(avatarId: String = _selectedId.value): AvatarTuning =
         updateTuning(avatarId) { AvatarTuning() }
 
-    /** Imports a `.glb` stream into `files/avatars/<safeName>.glb` and selects it immediately. */
+    /** Imports a `.glb` or `.fbx` (Mixamo) stream into `files/avatars/` and selects it immediately. */
     fun importGlb(originalFileName: String, input: InputStream): BkAvatarEntry {
         val safe = sanitizeFileName(originalFileName)
+        val isFbx = safe.endsWith(".fbx", ignoreCase = true)
         internalAvatarsDir.mkdirs()
         val dst = File(internalAvatarsDir, safe)
         val tmp = File(internalAvatarsDir, "$safe.tmp")
         try {
             tmp.outputStream().use { out -> input.copyTo(out) }
-            require(tmp.length() > 64L) { "ไฟล์ .glb ว่างเปล่าหรือเสียหาย" }
-            // Verify GLB binary magic "glTF"
-            val hdr = ByteArray(4)
-            tmp.inputStream().use { it.read(hdr) }
-            require(String(hdr, Charsets.US_ASCII) == "glTF") { "ไฟล์นี้ไม่ใช่รูปแบบ .glb ที่ถูกต้อง" }
+            require(tmp.length() > 64L) { "ไฟล์โมเดลว่างเปล่าหรือเสียหาย" }
+            val hdr = ByteArray(24)
+            val n = tmp.inputStream().use { it.read(hdr) }
+            val headStr = String(hdr, 0, n.coerceAtLeast(0), Charsets.US_ASCII)
+            if (isFbx) {
+                val validFbx = headStr.startsWith("Kaydara FBX Binary") || headStr.contains("FBX", ignoreCase = true)
+                require(validFbx) { "ไฟล์นี้ไม่ใช่รูปแบบ .fbx ที่ถูกต้อง" }
+            } else {
+                require(headStr.startsWith("glTF")) { "ไฟล์นี้ไม่ใช่รูปแบบ .glb ที่ถูกต้อง" }
+            }
             if (dst.exists()) dst.delete()
-            check(tmp.renameTo(dst)) { "บันทึกไฟล์ .glb ไม่สำเร็จ" }
+            check(tmp.renameTo(dst)) { "บันทึกไฟล์โมเดลไม่สำเร็จ" }
         } catch (e: Exception) {
             tmp.delete()
             throw e
@@ -239,7 +251,11 @@ class BkAvatarCatalog(
         fun sanitizeFileName(raw: String): String {
             val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
             val cleaned = base.replace(Regex("[^a-zA-Z0-9._\\-ก-๙]"), "_").ifBlank { "avatar_${System.currentTimeMillis()}" }
-            return if (cleaned.endsWith(".glb", ignoreCase = true)) cleaned else "$cleaned.glb"
+            return when {
+                cleaned.endsWith(".glb", ignoreCase = true) -> cleaned
+                cleaned.endsWith(".fbx", ignoreCase = true) -> cleaned
+                else -> "$cleaned.glb"
+            }
         }
 
         fun prettyDisplayName(fileName: String): String {
@@ -252,7 +268,9 @@ class BkAvatarCatalog(
                 low.contains("arcee") -> "Arcee Prime"
                 low.contains("love_death") -> "Love Death Robot"
                 low.contains("mark_xliv") || low.contains("mark44") -> "Iron Man Mark XLIV"
-                else -> fileName.removeSuffix(".glb").removeSuffix(".GLB")
+                else -> fileName
+                    .removeSuffix(".glb").removeSuffix(".GLB")
+                    .removeSuffix(".fbx").removeSuffix(".FBX")
                     .replace('_', ' ')
                     .replace('-', ' ')
                     .replace(Regex("\\s+"), " ")

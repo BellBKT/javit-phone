@@ -77,6 +77,29 @@ class LocalCommandRouterTest {
         assertEquals(LocalIntent.OpenAppQuery("YouTube"), app)
     }
 
+    @Test fun routesAvatarSwitchAndSpecialGesturesInstantly() {
+        val swGundam = LocalCommandRouter.route("เปลี่ยนเป็นกันดั้ม")
+        assertTrue(swGundam is LocalIntent.ControlAvatar)
+        assertEquals("switch", (swGundam as LocalIntent.ControlAvatar).action)
+        assertEquals("gundam", swGundam.target)
+
+        val swArcee = LocalCommandRouter.route("เปลี่ยนหุ่นเป็นอาร์ซี")
+        assertEquals("arcee", (swArcee as LocalIntent.ControlAvatar).target)
+
+        val swNext = LocalCommandRouter.route("สลับหุ่น")
+        assertEquals("next", (swNext as LocalIntent.ControlAvatar).target)
+
+        val gSpin = LocalCommandRouter.route("หมุนโชว์ตัวหน่อย")
+        assertEquals("gesture", (gSpin as LocalIntent.ControlAvatar).action)
+        assertEquals("spin", gSpin.target)
+
+        val gPower = LocalCommandRouter.route("ชาร์จพลัง")
+        assertEquals("powerup", (gPower as LocalIntent.ControlAvatar).target)
+
+        val gScan = LocalCommandRouter.route("สแกนเรดาร์รอบพื้นที่")
+        assertEquals("scan", (gScan as LocalIntent.ControlAvatar).target)
+    }
+
     @Test fun leavesCompoundAndConversationalQueriesForGemini() {
         assertNull(LocalCommandRouter.route("เปิดหน้าสวิตช์ไฟแล้วปิดไฟห้องนอน", sampleDevices))
         assertNull(LocalCommandRouter.route("วันนี้อากาศเป็นยังไงบ้าง", sampleDevices))

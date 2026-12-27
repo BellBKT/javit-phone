@@ -1,15 +1,13 @@
 extends Node3D
 
-## BK v2.0.3 — Godot 4.4 Iron Man J.A.R.V.I.S. 3D Robot Stage (Adreno-Safe + Async GLB + Rich Choreography)
+## BK v2.1.0 — Godot 4.4 Iron Man J.A.R.V.I.S. 3D Robot Stage
 ## Key Engineering Fixes & Features:
 ## 1. Adreno 660 Safe Rendering: msaa_3d=0 & glow_enabled=false -> ZERO upside-down FBO flips, rock-solid 60-120fps!
-##    (Iron Man J.A.R.V.I.S. holographic rings & hex-grid compute soft additive bloom directly in GLSL shaders!)
-## 2. True Async Background Thread GLB Loader: frees old model VRAM first, parses 52MB GLB off GLThread -> ZERO UI freeze, ZERO SIGSEGV!
-## 3. True Studio PBR + Procedural Sky IBL: Unicorn white/gold & Arcee pink/white stay 100% crisp and true-to-original!
-## 4. Rich 12-Behavior Expressive Choreography:
-##    - Quaternion sign-continuity + SLERP + 0.42s seamless loop weld + Hips stabilization (ZERO jerk!)
-##    - 6 interactive tap gestures (Wave, Power-Up Charge, Double-Nod, Curious Inspect, 360° Showcase Spin, Radar Scan)
-##    - 4 rotating IDLE moods + long-speech expressive clip variety + 24kHz voice nodding + Touch Look-At!
+##    (Iron Man J.A.R.V.I.S. holographic rings, hex-grid & fine Matrix Digital Rain run directly in GLSL shaders!)
+## 2. True Async Background Thread GLB + Mixamo FBX Loader: parses 52MB GLB or Mixamo FBX off GLThread -> ZERO freeze!
+## 3. Runtime Auto-Retargeting: any Mixamo/Humanoid .fbx or 0-clip .glb automatically inherits all 9 BK animations!
+## 4. 0-Clip Living Hologram Hover Fallback: even non-rigged static models hover, breathe, lean & react to voice!
+## 5. Multi-Touch Pinch-to-Zoom + Vertical Pitch Drag + Voice Gesture Control + Optional Front-Camera Face Look-At!
 
 const HERO_TARGET_HEIGHT: float = 2.12
 const HERO_MAX_WIDTH: float = 1.50
@@ -78,8 +76,12 @@ var anim_player: AnimationPlayer = null
 var anim_tree: AnimationTree = null
 var sm_playback: AnimationNodeStateMachinePlayback = null
 var state_to_clip: Dictionary = {}
+var has_any_clips: bool = false
 var has_multi_clips: bool = false
 var rig_mod: BkExpressiveRigModifier = null
+var bk_template_anims: Dictionary = {}
+var bk_template_hips_y: float = 1.0
+var bk_template_loaded: bool = false
 
 # Async background GLB thread loader (ZERO UI freeze, ZERO GLThread SIGSEGV!)
 var load_thread: Thread = null
@@ -118,19 +120,31 @@ var special_gesture_id: int = -1
 var special_gesture_time: float = 0.0
 var special_gesture_dur: float = 0.0
 
-# Camera, orbit & interactive touch Look-At
+# Camera, orbit, multi-touch pinch-zoom, pitch drag & interactive touch/face Look-At
 var elapsed_sec: float = 0.0
 var rain_phase_sec: float = 0.0
 var rain_speed_cur: float = 1.0
 var orbit_yaw_rad: float = 0.0
 var orbit_target_rad: float = 0.0
 var orbit_idle_sec: float = 10.0
+var active_touches: Dictionary = {}
+var pinch_prev_dist: float = 0.0
+var was_multi_touch: bool = false
+var user_zoom_target: float = 1.0
+var user_zoom_cur: float = 1.0
+var user_zoom_idle_sec: float = 20.0
+var cam_pitch_target: float = 0.0
+var cam_pitch_cur: float = 0.0
+var cam_pitch_idle_sec: float = 20.0
 var touch_down_pos: Vector2 = Vector2.ZERO
 var touch_down_ms: int = 0
 var touch_dragging: bool = false
 var touch_look_norm: Vector2 = Vector2.ZERO
 var touch_look_hold_sec: float = 0.0
 var touch_look_weight: float = 0.0
+var face_look_norm: Vector2 = Vector2.ZERO
+var face_look_hold_sec: float = 0.0
+var face_look_weight: float = 0.0
 
 # Smoothed rig angles
 var head_yaw_cur: float = 0.0
@@ -502,6 +516,10 @@ func _connect_android_bridge() -> void:
 		bridge.voice_rms.connect(_on_bridge_voice_rms)
 		bridge.stage_active.connect(_on_bridge_stage_active)
 		bridge.theme_accent.connect(_on_bridge_theme_accent)
+		if bridge.has_signal("avatar_gesture"):
+			bridge.avatar_gesture.connect(_on_bridge_avatar_gesture)
+		if bridge.has_signal("face_look"):
+			bridge.face_look.connect(_on_bridge_face_look)
 		bridge.onGodotReady()
 	else:
 		_request_async_load("res://models/bk_avatar.glb")
@@ -550,6 +568,30 @@ func _on_bridge_theme_accent(r: float, g: float, b: float) -> void:
 	theme_accent = Color(clampf(r, 0.0, 1.0), clampf(g, 0.0, 1.0), clampf(b, 0.0, 1.0))
 
 
+func _on_bridge_avatar_gesture(gesture_name: String) -> void:
+	var g := gesture_name.strip_edges().to_lower()
+	match g:
+		"wave":
+			_trigger_special_gesture(0)
+		"powerup", "power_up", "charge":
+			_trigger_special_gesture(1)
+		"nod", "double_nod":
+			_trigger_special_gesture(2)
+		"curious", "inspect":
+			_trigger_special_gesture(3)
+		"spin", "360", "showcase":
+			_trigger_special_gesture(4)
+		"scan", "radar":
+			_trigger_special_gesture(5)
+		_:
+			_trigger_special_gesture(0)
+
+
+func _on_bridge_face_look(nx: float, ny: float) -> void:
+	face_look_norm = Vector2(clampf(nx, -1.0, 1.0), clampf(ny, -1.0, 1.0))
+	face_look_hold_sec = 1.6
+
+
 # ---- True Async Background-Thread GLB Loader (ZERO Freeze, ZERO VRAM Spike!) ----
 
 func _request_async_load(path: String) -> void:
@@ -589,17 +631,33 @@ func _bg_parse_glb_worker(path: String, serial: int) -> void:
 
 	var bytes := FileAccess.get_file_as_bytes(target_path)
 	if bytes.size() < 64:
-		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "Empty or corrupt GLB: " + target_path)
+		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "Empty or corrupt 3D model: " + target_path)
 		return
 
-	var gltf_doc := GLTFDocument.new()
-	var gltf_state := GLTFState.new()
-	var err := gltf_doc.append_from_buffer(bytes, "", gltf_state)
+	var is_fbx := target_path.to_lower().ends_with(".fbx")
+	var doc: GLTFDocument = null
+	var state: GLTFState = null
+	if is_fbx:
+		if not ClassDB.class_exists("FBXDocument") or not ClassDB.class_exists("FBXState"):
+			call_deferred("_on_async_glb_finished", serial, target_path, null, null, "FBX module not available in Godot runtime")
+			return
+		doc = ClassDB.instantiate("FBXDocument") as GLTFDocument
+		state = ClassDB.instantiate("FBXState") as GLTFState
+	else:
+		doc = GLTFDocument.new()
+		state = GLTFState.new()
+
+	if doc == null or state == null:
+		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "Failed to allocate 3D parser")
+		return
+
+	var err := doc.append_from_buffer(bytes, "", state)
 	if err != OK:
-		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "GLTF parse error %d" % err)
+		var fmt := "FBX" if is_fbx else "GLB"
+		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "%s parse error %d" % [fmt, err])
 		return
 
-	call_deferred("_on_async_glb_finished", serial, target_path, gltf_doc, gltf_state, "")
+	call_deferred("_on_async_glb_finished", serial, target_path, doc, state, "")
 
 
 func _on_async_glb_finished(serial: int, target_path: String, gltf_doc: GLTFDocument, gltf_state: GLTFState, err_msg: String) -> void:
@@ -613,7 +671,7 @@ func _on_async_glb_finished(serial: int, target_path: String, gltf_doc: GLTFDocu
 		return
 
 	if not err_msg.is_empty() or gltf_doc == null or gltf_state == null:
-		_report_error(err_msg if not err_msg.is_empty() else "Unknown GLB parse failure")
+		_report_error(err_msg if not err_msg.is_empty() else "Unknown 3D model parse failure")
 		return
 
 	var root := gltf_doc.generate_scene(gltf_state)
@@ -624,13 +682,35 @@ func _on_async_glb_finished(serial: int, target_path: String, gltf_doc: GLTFDocu
 	_free_current_model_safely()
 	current_model_root = root as Node3D
 	loaded_model_path = target_path
+	model_holder.position = Vector3.ZERO
+	model_holder.rotation = Vector3.ZERO
+	model_holder.scale = Vector3.ONE
 	model_holder.add_child(current_model_root)
+	_convert_importer_meshes(current_model_root)
 
+	var skel := _find_skeleton(current_model_root)
 	anim_player = _find_animation_player(current_model_root)
 	var anim_count := 0
-	var welded_count := 0
+	var real_anim_count := 0
 	if anim_player != null:
+		for an in anim_player.get_animation_list():
+			var a := anim_player.get_animation(an)
+			if a != null and a.length >= 0.35:
+				real_anim_count += 1
 		anim_count = anim_player.get_animation_list().size()
+
+	# Auto-retarget all 9 BK animations onto any Mixamo/Humanoid .fbx or 0/1-clip .glb!
+	var retargeted := 0
+	if real_anim_count <= 1 and skel != null and target_path != "res://models/bk_avatar.glb":
+		retargeted = _try_auto_retarget_from_bk(current_model_root, skel)
+		if retargeted > 0:
+			anim_player = _find_animation_player(current_model_root)
+			if anim_player != null:
+				anim_count = anim_player.get_animation_list().size()
+
+	var welded_count := 0
+	has_any_clips = anim_count > 0
+	if anim_player != null and anim_count > 0:
 		welded_count = _weld_and_stabilize_animations(anim_player)
 		_build_animation_tree(current_model_root, anim_player)
 
@@ -638,7 +718,6 @@ func _on_async_glb_finished(serial: int, target_path: String, gltf_doc: GLTFDocu
 	_compute_hero_auto_fit(current_model_root)
 	_apply_model_transform()
 
-	var skel := _find_skeleton(current_model_root)
 	var rigged_bones := 0
 	if skel != null:
 		rigged_bones = _attach_expressive_modifier(skel)
@@ -651,8 +730,164 @@ func _on_async_glb_finished(serial: int, target_path: String, gltf_doc: GLTFDocu
 	_travel_to_state(desired_state)
 
 	if bridge != null:
-		var detail := "async weld=%d bones=%d" % [welded_count, rigged_bones]
+		var fmt_tag := "fbx" if target_path.to_lower().ends_with(".fbx") else "glb"
+		var mode_tag := "retarget=%d" % retargeted if retargeted > 0 else ("hover" if not has_any_clips else "weld=%d" % welded_count)
+		var detail := "%s %s bones=%d" % [fmt_tag, mode_tag, rigged_bones]
 		bridge.onAvatarLoaded(anim_count, detail)
+
+
+func _convert_importer_meshes(node: Node) -> void:
+	for c in node.get_children():
+		_convert_importer_meshes(c)
+		if c.is_class("ImporterMeshInstance3D"):
+			var im_mesh = c.get("mesh")
+			if im_mesh != null and im_mesh.has_method("get_mesh"):
+				var mi := MeshInstance3D.new()
+				mi.name = c.name
+				mi.transform = (c as Node3D).transform
+				mi.mesh = im_mesh.get_mesh()
+				var sk_path = c.get("skeleton_path")
+				if sk_path != null:
+					mi.skeleton = sk_path
+				var sk_res = c.get("skin")
+				if sk_res != null:
+					mi.skin = sk_res
+				for gc in c.get_children():
+					c.remove_child(gc)
+					mi.add_child(gc)
+				var idx := c.get_index()
+				node.remove_child(c)
+				c.free()
+				node.add_child(mi)
+				node.move_child(mi, idx)
+
+
+func _ensure_bk_template_loaded() -> bool:
+	if bk_template_loaded:
+		return not bk_template_anims.is_empty()
+	bk_template_loaded = true
+	var tpl_path := "res://models/bk_avatar.glb"
+	if not FileAccess.file_exists(tpl_path):
+		return false
+	var bytes := FileAccess.get_file_as_bytes(tpl_path)
+	if bytes.size() < 64:
+		return false
+	var doc := GLTFDocument.new()
+	var st := GLTFState.new()
+	if doc.append_from_buffer(bytes, "", st) != OK:
+		return false
+	var tpl_root := doc.generate_scene(st)
+	if tpl_root == null:
+		return false
+	var tpl_skel := _find_skeleton(tpl_root)
+	if tpl_skel != null:
+		for i in range(tpl_skel.get_bone_count()):
+			if _norm_bone(tpl_skel.get_bone_name(i)) == "hips":
+				bk_template_hips_y = maxf(absf(tpl_skel.get_bone_rest(i).origin.y), 0.05)
+				break
+	var tpl_ap := _find_animation_player(tpl_root)
+	if tpl_ap != null:
+		for an in tpl_ap.get_animation_list():
+			var a := tpl_ap.get_animation(an)
+			if a != null and a.length >= 0.35:
+				bk_template_anims[String(an)] = a.duplicate(true)
+	tpl_root.free()
+	return not bk_template_anims.is_empty()
+
+
+func _try_auto_retarget_from_bk(root: Node3D, skel: Skeleton3D) -> int:
+	# Build normalized bone name lookup for the target skeleton
+	var dst_bone_map: Dictionary = {}
+	var dst_hips_idx := -1
+	for i in range(skel.get_bone_count()):
+		var raw_name := skel.get_bone_name(i)
+		var norm := _norm_bone(raw_name)
+		if not norm.is_empty() and not dst_bone_map.has(norm):
+			dst_bone_map[norm] = raw_name
+		if norm == "hips" and dst_hips_idx < 0:
+			dst_hips_idx = i
+
+	# Require at least 6 standard humanoid bones so we don't distort non-humanoid props
+	var core_bones := ["hips", "spine", "head", "leftarm", "rightarm", "leftupleg", "rightupleg", "neck", "spine1", "leftforearm", "rightforearm"]
+	var hits := 0
+	for cb in core_bones:
+		if dst_bone_map.has(cb):
+			hits += 1
+	if hits < 6:
+		return 0
+	if not _ensure_bk_template_loaded():
+		return 0
+
+	var dst_hips_rest := Vector3.ZERO
+	var dst_hips_y := bk_template_hips_y
+	if dst_hips_idx >= 0:
+		dst_hips_rest = skel.get_bone_rest(dst_hips_idx).origin
+		if absf(dst_hips_rest.y) > 0.02:
+			dst_hips_y = absf(dst_hips_rest.y)
+	var hips_ratio := clampf(dst_hips_y / maxf(bk_template_hips_y, 0.05), 0.05, 200.0)
+	var skel_rel := String(root.get_path_to(skel))
+
+	var lib := AnimationLibrary.new()
+	var copied_clips := 0
+
+	for clip_name in bk_template_anims.keys():
+		var src: Animation = bk_template_anims[clip_name]
+		var dst := Animation.new()
+		dst.length = src.length
+		dst.loop_mode = Animation.LOOP_LINEAR
+
+		for ti in range(src.get_track_count()):
+			var ttype := src.track_get_type(ti)
+			var tp := String(src.track_get_path(ti))
+			var colon := tp.rfind(":")
+			if colon < 0:
+				continue
+			var norm_b := _norm_bone(tp.substr(colon + 1))
+			if not dst_bone_map.has(norm_b):
+				continue
+			var dst_bname: String = dst_bone_map[norm_b]
+			var kcount := src.track_get_key_count(ti)
+			if kcount < 2:
+				continue
+
+			if ttype == Animation.TYPE_ROTATION_3D:
+				var dt_idx := dst.add_track(Animation.TYPE_ROTATION_3D)
+				dst.track_set_path(dt_idx, NodePath(skel_rel + ":" + dst_bname))
+				dst.track_set_interpolation_type(dt_idx, Animation.INTERPOLATION_LINEAR)
+				for k in range(kcount):
+					var tk := src.track_get_key_time(ti, k)
+					var qk: Quaternion = src.track_get_key_value(ti, k)
+					dst.rotation_track_insert_key(dt_idx, tk, qk.normalized())
+			elif ttype == Animation.TYPE_POSITION_3D and norm_b == "hips" and dst_hips_idx >= 0:
+				var dt_idx := dst.add_track(Animation.TYPE_POSITION_3D)
+				dst.track_set_path(dt_idx, NodePath(skel_rel + ":" + dst_bname))
+				dst.track_set_interpolation_type(dt_idx, Animation.INTERPOLATION_LINEAR)
+				var base_src: Vector3 = src.track_get_key_value(ti, 0)
+				for k in range(kcount):
+					var tk := src.track_get_key_time(ti, k)
+					var vk: Vector3 = src.track_get_key_value(ti, k)
+					var delta := (vk - base_src) * hips_ratio
+					var out_v := Vector3(dst_hips_rest.x + delta.x * 0.20, dst_hips_rest.y + delta.y * 0.65, dst_hips_rest.z + delta.z * 0.20)
+					dst.position_track_insert_key(dt_idx, tk, out_v)
+
+		if dst.get_track_count() >= 4:
+			lib.add_animation(StringName(clip_name), dst)
+			copied_clips += 1
+
+	if copied_clips == 0:
+		return 0
+
+	var existing_ap := _find_animation_player(root)
+	if existing_ap != null:
+		existing_ap.get_parent().remove_child(existing_ap)
+		existing_ap.free()
+
+	var new_ap := AnimationPlayer.new()
+	new_ap.name = "BkRetargetAnimPlayer"
+	root.add_child(new_ap)
+	new_ap.root_node = NodePath("..")
+	new_ap.add_animation_library("", lib)
+	return copied_clips
 
 
 func _free_current_model_safely() -> void:
@@ -662,6 +897,7 @@ func _free_current_model_safely() -> void:
 		rig_mod.active = false
 	rig_mod = null
 	state_to_clip.clear()
+	has_any_clips = false
 	has_multi_clips = false
 	anim_tree = null
 	sm_playback = null
@@ -949,7 +1185,7 @@ func _attach_expressive_modifier(skel: Skeleton3D) -> int:
 	return count
 
 
-# ---- Touch Orbit + Interactive Look-At + 6 Expressive Tap Gestures ----
+# ---- Touch Orbit + 2-Finger Pinch-Zoom + Vertical Pitch Drag + Interactive Look-At + 6 Gestures ----
 
 func _input(event: InputEvent) -> void:
 	if not stage_active:
@@ -962,35 +1198,65 @@ func _input(event: InputEvent) -> void:
 		var ev := event as InputEventScreenTouch
 		var norm := Vector2((ev.position.x / vp_size.x) * 2.0 - 1.0, (ev.position.y / vp_size.y) * 2.0 - 1.0)
 		if ev.pressed:
-			touch_down_pos = ev.position
-			touch_down_ms = Time.get_ticks_msec()
-			touch_dragging = true
-			touch_look_norm = norm
-			touch_look_hold_sec = 3.0
-		else:
-			touch_dragging = false
-			var dist := ev.position.distance_to(touch_down_pos)
-			var dt_ms := Time.get_ticks_msec() - touch_down_ms
-			if dist < 24.0 and dt_ms < 280:
+			active_touches[ev.index] = ev.position
+			if active_touches.size() >= 2:
+				was_multi_touch = true
+				var pts := active_touches.values()
+				pinch_prev_dist = (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+			else:
+				was_multi_touch = false
+				touch_down_pos = ev.position
+				touch_down_ms = Time.get_ticks_msec()
+				touch_dragging = true
 				touch_look_norm = norm
-				touch_look_hold_sec = 3.2
-				_trigger_next_tap_gesture()
-				if bridge != null:
-					bridge.onAvatarTapped()
+				touch_look_hold_sec = 3.0
+		else:
+			active_touches.erase(ev.index)
+			if active_touches.size() < 2:
+				pinch_prev_dist = 0.0
+			if active_touches.is_empty():
+				touch_dragging = false
+				var dist := ev.position.distance_to(touch_down_pos)
+				var dt_ms := Time.get_ticks_msec() - touch_down_ms
+				if not was_multi_touch and dist < 24.0 and dt_ms < 280:
+					touch_look_norm = norm
+					touch_look_hold_sec = 3.2
+					_trigger_next_tap_gesture()
+					if bridge != null:
+						bridge.onAvatarTapped()
+				was_multi_touch = false
 
 	elif event is InputEventScreenDrag:
 		var ev := event as InputEventScreenDrag
-		var norm := Vector2((ev.position.x / vp_size.x) * 2.0 - 1.0, (ev.position.y / vp_size.y) * 2.0 - 1.0)
-		touch_look_norm = norm
-		touch_look_hold_sec = 2.6
-		orbit_target_rad = clampf(orbit_target_rad + ev.relative.x * 0.0072, -1.65, 1.65)
-		orbit_idle_sec = 0.0
+		active_touches[ev.index] = ev.position
+		if active_touches.size() == 2:
+			var pts := active_touches.values()
+			var dist := (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+			if pinch_prev_dist > 14.0 and dist > 14.0:
+				var ratio := clampf(pinch_prev_dist / dist, 0.85, 1.18)
+				user_zoom_target = clampf(user_zoom_target * ratio, 0.55, 1.35)
+				user_zoom_idle_sec = 0.0
+			pinch_prev_dist = dist
+		elif active_touches.size() == 1 and not was_multi_touch:
+			var norm := Vector2((ev.position.x / vp_size.x) * 2.0 - 1.0, (ev.position.y / vp_size.y) * 2.0 - 1.0)
+			touch_look_norm = norm
+			touch_look_hold_sec = 2.6
+			orbit_target_rad = clampf(orbit_target_rad + ev.relative.x * 0.0072, -1.65, 1.65)
+			orbit_idle_sec = 0.0
+			if absf(ev.relative.y) > 0.35:
+				cam_pitch_target = clampf(cam_pitch_target + ev.relative.y * 0.0018, -0.35, 0.45)
+				cam_pitch_idle_sec = 0.0
 
 
 func _trigger_next_tap_gesture() -> void:
 	# 6 varied expressive tap gestures so tapping the robot always feels fresh and alive!
-	special_gesture_id = tap_gesture_counter % 6
+	var gid := tap_gesture_counter % 6
 	tap_gesture_counter += 1
+	_trigger_special_gesture(gid)
+
+
+func _trigger_special_gesture(gid: int) -> void:
+	special_gesture_id = clampi(gid, 0, 5)
 	special_gesture_time = 0.0
 	match special_gesture_id:
 		0: # Wave Greeting
@@ -1072,21 +1338,33 @@ func _process(delta: float) -> void:
 		anim_tree.set("parameters/CalmBlend/blend_amount", cur_calm_blend)
 		anim_tree.set("parameters/TimeScale/scale", cur_time_scale)
 
-	# 5. Expressive Upper-Body Choreography (Head + Neck + Spine + Shoulders)
+	# 5. Expressive Upper-Body Choreography (Head + Neck + Spine + Shoulders) + 0-Clip Living Hover
 	_update_expressive_rig(dt)
+	_update_static_hover_fallback(dt)
 
-	# 6. Spring-damped turntable orbit (normalizes after 360° showcase spin)
+	# 6. Spring-damped turntable orbit + user pinch-zoom & vertical pitch return
 	if not touch_dragging and special_gesture_id != 4:
 		orbit_idle_sec += dt
 		if orbit_idle_sec > 5.5:
-			# Wrap shortest path back to 0 rad
 			orbit_target_rad = _damp(orbit_target_rad, 0.0, 1.5, dt)
 	orbit_yaw_rad = _damp(orbit_yaw_rad, orbit_target_rad, 5.5 if special_gesture_id == 4 else 6.5, dt)
 	if special_gesture_id != 4 and absf(orbit_yaw_rad) > PI and absf(orbit_target_rad) < 0.05:
 		orbit_yaw_rad = wrapf(orbit_yaw_rad, -PI, PI)
 	stage_turntable.rotation.y = orbit_yaw_rad
 
-	# 7. Smooth Cinematic Camera Dolly Zoom
+	if active_touches.size() < 2:
+		user_zoom_idle_sec += dt
+		if user_zoom_idle_sec > 12.0:
+			user_zoom_target = _damp(user_zoom_target, 1.0, 1.4, dt)
+	user_zoom_cur = _damp(user_zoom_cur, user_zoom_target, 7.5, dt)
+
+	if active_touches.is_empty():
+		cam_pitch_idle_sec += dt
+		if cam_pitch_idle_sec > 7.0:
+			cam_pitch_target = _damp(cam_pitch_target, 0.0, 1.6, dt)
+	cam_pitch_cur = _damp(cam_pitch_cur, cam_pitch_target, 6.5, dt)
+
+	# 7. Smooth Cinematic Camera Dolly Zoom (composed with user 2-finger pinch zoom & vertical pitch)
 	var goal_cam := Vector3(0.0, 1.22, 3.68)
 	var goal_look := Vector3(0.0, 1.10, 0.0)
 	if special_gesture_id == 3: # Curious Inspect close-up
@@ -1110,6 +1388,8 @@ func _process(delta: float) -> void:
 				goal_cam = Vector3(0.0, 1.26, 3.44)
 				goal_look = Vector3(0.0, 1.16, 0.0)
 
+	goal_cam.z = clampf(goal_cam.z * user_zoom_cur, 1.95, 5.20)
+	goal_cam.y = clampf(goal_cam.y + cam_pitch_cur, 0.72, 1.88)
 	goal_cam.x += sin(elapsed_sec * 0.50) * 0.03
 	goal_cam.y += sin(elapsed_sec * 0.80) * 0.018
 	cam_pos_cur = cam_pos_cur.lerp(goal_cam, 1.0 - exp(-2.8 * dt))
@@ -1127,6 +1407,12 @@ func _update_expressive_rig(dt: float) -> void:
 		touch_look_weight = _damp(touch_look_weight, 1.0, 8.0, dt)
 	else:
 		touch_look_weight = _damp(touch_look_weight, 0.0, 2.2, dt)
+
+	if face_look_hold_sec > 0.0:
+		face_look_hold_sec = maxf(0.0, face_look_hold_sec - dt)
+		face_look_weight = _damp(face_look_weight, 1.0, 5.5, dt)
+	else:
+		face_look_weight = _damp(face_look_weight, 0.0, 2.0, dt)
 
 	var tgt_hy := 0.0
 	var tgt_hp := 0.0
@@ -1206,6 +1492,10 @@ func _update_expressive_rig(dt: float) -> void:
 			tgt_hy = lerpf(tgt_hy, touch_look_norm.x * 16.0, touch_look_weight * 0.85)
 			tgt_hp = lerpf(tgt_hp, touch_look_norm.y * 9.5, touch_look_weight * 0.80)
 			tgt_sy = lerpf(tgt_sy, touch_look_norm.x * 5.0, touch_look_weight * 0.60)
+		elif face_look_weight > 0.005 and special_gesture_id < 0:
+			tgt_hy = lerpf(tgt_hy, face_look_norm.x * 14.0, face_look_weight * 0.78)
+			tgt_hp = lerpf(tgt_hp, face_look_norm.y * 8.5, face_look_weight * 0.72)
+			tgt_sy = lerpf(tgt_sy, face_look_norm.x * 4.5, face_look_weight * 0.50)
 
 	head_yaw_cur = _damp(head_yaw_cur, clampf(tgt_hy, -16.0, 16.0), 5.5, dt)
 	head_pitch_cur = _damp(head_pitch_cur, clampf(tgt_hp, -11.0, 11.0), 6.5, dt)
@@ -1221,6 +1511,50 @@ func _update_expressive_rig(dt: float) -> void:
 		rig_mod.spine_pitch = deg_to_rad(spine_pitch_cur)
 		rig_mod.spine_yaw = deg_to_rad(spine_yaw_cur)
 		rig_mod.shoulder_lift = deg_to_rad(shoulder_lift_cur)
+
+
+func _update_static_hover_fallback(dt: float) -> void:
+	if has_any_clips or not procedural_enabled or current_model_root == null:
+		model_holder.position = model_holder.position.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * dt))
+		model_holder.rotation = model_holder.rotation.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * dt))
+		model_holder.scale = model_holder.scale.lerp(Vector3.ONE, 1.0 - exp(-6.0 * dt))
+		return
+
+	# 0-clip non-rigged models get graceful Iron Man Hologram living motion (hover + breathe + lean + voice bounce!)
+	var hover_y := 0.045 + sin(elapsed_sec * 1.85) * 0.032 + voice_rms_smooth * 0.045
+	var pitch_deg := sin(elapsed_sec * 1.15) * 1.8
+	var yaw_deg := sin(elapsed_sec * 0.65) * 5.5
+	var roll_deg := sin(elapsed_sec * 0.90) * 1.6
+	var breath_s := 1.0 + sin(elapsed_sec * 1.65) * 0.012 + voice_rms_smooth * 0.018
+
+	match active_state:
+		"LISTENING":
+			pitch_deg += 4.5
+			hover_y += 0.025
+		"SPEAKING":
+			pitch_deg += sin(elapsed_sec * 5.5) * 3.8 * (0.3 + voice_rms_smooth)
+			yaw_deg += sin(elapsed_sec * 2.1) * 6.0 * (0.3 + voice_rms_smooth)
+		"THINKING":
+			roll_deg += 4.8
+			yaw_deg += sin(elapsed_sec * 0.9) * 8.0
+		"HAPPY", "WAVING":
+			hover_y += absf(sin(elapsed_sec * 5.0)) * 0.04
+			roll_deg += sin(elapsed_sec * 4.0) * 4.5
+		"ALERT", "SURPRISED":
+			hover_y += 0.055
+			pitch_deg -= 3.5
+
+	if touch_look_weight > 0.05:
+		yaw_deg = lerpf(yaw_deg, touch_look_norm.x * 14.0, touch_look_weight * 0.75)
+		pitch_deg = lerpf(pitch_deg, touch_look_norm.y * 6.0, touch_look_weight * 0.65)
+	elif face_look_weight > 0.05:
+		yaw_deg = lerpf(yaw_deg, face_look_norm.x * 12.0, face_look_weight * 0.70)
+		pitch_deg = lerpf(pitch_deg, face_look_norm.y * 5.0, face_look_weight * 0.60)
+
+	var k := 1.0 - exp(-5.5 * dt)
+	model_holder.position = model_holder.position.lerp(Vector3(0.0, hover_y, 0.0), k)
+	model_holder.rotation = model_holder.rotation.lerp(Vector3(deg_to_rad(pitch_deg), deg_to_rad(yaw_deg), deg_to_rad(roll_deg)), k)
+	model_holder.scale = model_holder.scale.lerp(Vector3(breath_s, breath_s, breath_s), k)
 
 
 func _maybe_transition_state() -> void:

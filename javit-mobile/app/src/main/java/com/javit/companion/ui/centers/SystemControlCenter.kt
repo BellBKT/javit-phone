@@ -379,6 +379,7 @@ fun SystemControlCenter(
                             context = context,
                             isLauncher = isLauncher,
                             notice = notice,
+                            requireCamera = ::requireCamera,
                             onPickGlb = { glbPicker.launch(arrayOf("*/*")) },
                             onPickHistory = { historyPicker.launch(arrayOf("*/*")) }
                         )
@@ -856,6 +857,7 @@ private fun AvatarLauncherSettingsPage(
     context: Context,
     isLauncher: Boolean,
     notice: String,
+    requireCamera: (() -> Unit) -> Unit,
     onPickGlb: () -> Unit,
     onPickHistory: () -> Unit
 ) {
@@ -886,7 +888,7 @@ private fun AvatarLauncherSettingsPage(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            if (settings.useGodot3d) "AnimationTree ผสมท่าลื่นไร้รอยต่อ + LookAt หันหัวตามจริง + แสง Bloom + พาร์ติเคิล 3D"
+                            if (settings.useGodot3d) "รองรับ .glb และ Mixamo .fbx + Auto-Retarget 9 ท่า · ฝนรหัส Matrix · จีบ 2 นิ้วซูม · สั่งเสียงเปลี่ยนหุ่น/ท่า"
                             else "โหมดเบาประหยัดแรม (สลับเป็น Godot 4.4 Pro ได้ทุกเมื่อ)",
                             color = BkColors.TextSecondary,
                             fontSize = 10.sp
@@ -895,6 +897,38 @@ private fun AvatarLauncherSettingsPage(
                     Switch(
                         checked = settings.useGodot3d,
                         onCheckedChange = { vm.setUseGodot3d(it) }
+                    )
+                }
+            }
+            Surface(
+                color = Color(0xFF07162E),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "หุ่นหันมองตามใบหน้าจริง (กล้องหน้า ISP)",
+                            color = if (settings.faceTrackingEnabled) BkColors.Emerald else BkColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "ใช้ฮาร์ดแวร์กล้องหน้าจับตำแหน่งใบหน้าแบบประหยัดไฟ (ทำงานเฉพาะอยู่หน้าหุ่น 3D)",
+                            color = BkColors.TextSecondary,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.faceTrackingEnabled,
+                        onCheckedChange = { on ->
+                            if (on) requireCamera { vm.setFaceTrackingEnabled(true) }
+                            else vm.setFaceTrackingEnabled(false)
+                        }
                     )
                 }
             }
@@ -965,7 +999,7 @@ private fun AvatarLauncherSettingsPage(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onPickGlb, modifier = Modifier.weight(1f)) {
-                    Text("+ เพิ่มไฟล์ .glb", fontSize = 12.sp)
+                    Text("+ เพิ่ม .glb / .fbx", fontSize = 12.sp)
                 }
                 OutlinedButton(onClick = { vm.refreshAvatarCatalog() }, modifier = Modifier.weight(1f)) {
                     Text("รีเฟรชคลัง", fontSize = 12.sp)

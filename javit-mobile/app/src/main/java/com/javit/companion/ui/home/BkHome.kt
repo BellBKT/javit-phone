@@ -199,6 +199,14 @@ fun BkHome(
         }
     }
 
+    // Sync optional low-power front-camera hardware face tracking ONLY when actively viewing the 3D stage on Home
+    LaunchedEffect(visible, settings.faceTrackingEnabled, settings.avatarFaceMode, visionActive, sentryActive) {
+        vm.syncHomeFaceTracking(visible)
+    }
+    DisposableEffect(Unit) {
+        onDispose { vm.syncHomeFaceTracking(false) }
+    }
+
     // Ask Android GPS permission once automatically on launch so weather reflects user's real location (not Bangkok!)
     LaunchedEffect(Unit) {
         if (!vm.locationProvider.hasPermission()) {
@@ -883,7 +891,7 @@ private fun AvatarGalleryDialog(
                     Button(onClick = onImport, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("เพิ่มไฟล์ .glb", fontSize = 12.sp)
+                        Text("เพิ่ม .glb / .fbx", fontSize = 12.sp)
                     }
                     val selEntry = avatars.firstOrNull { it.id == selectedId }
                     if (selEntry != null && !selEntry.isBuiltIn) {

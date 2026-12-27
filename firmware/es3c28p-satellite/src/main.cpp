@@ -7,7 +7,7 @@
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "2.0.6";
+constexpr const char* kFwVersion = "2.1.0";
 
 #include <Arduino.h>
 #define LGFX_USE_V1

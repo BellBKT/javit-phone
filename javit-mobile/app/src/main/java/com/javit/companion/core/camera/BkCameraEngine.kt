@@ -15,6 +15,10 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.media.ImageReader
 import android.os.Build
@@ -62,6 +66,50 @@ object MotionDiffDetector {
         }
         return ((raw % 360) + 360) % 360
     }
+
+    /**
+     * Maps a Camera2 hardware ISP face bounding box in sensor coordinates into upright portrait
+     * normalized coordinates `(-1..+1, -1..+1)` matching Godot's look-at space (`+x` = right, `-y` = top).
+     */
+    fun mapFaceBoundsToPortraitNorm(
+        faceLeft: Int,
+        faceTop: Int,
+        faceRight: Int,
+        faceBottom: Int,
+        sensorWidth: Int,
+        sensorHeight: Int,
+        sensorOrientationDeg: Int = 270,
+        isFrontCamera: Boolean = true
+    ): Pair<Float, Float> {
+        if (sensorWidth <= 0 || sensorHeight <= 0) return 0f to 0f
+        val u = (((faceLeft + faceRight) * 0.5f) / sensorWidth.toFloat()).coerceIn(0f, 1f)
+        val v = (((faceTop + faceBottom) * 0.5f) / sensorHeight.toFloat()).coerceIn(0f, 1f)
+        val rot = computePortraitRotationDeg(sensorOrientationDeg, 0, isFrontCamera)
+        var px: Float
+        val py: Float
+        when (rot) {
+            90 -> {
+                px = 1f - v
+                py = u
+            }
+            180 -> {
+                px = 1f - u
+                py = 1f - v
+            }
+            270 -> {
+                px = v
+                py = 1f - u
+            }
+            else -> {
+                px = u
+                py = v
+            }
+        }
+        if (isFrontCamera) px = 1f - px
+        val nx = (px * 2f - 1f).coerceIn(-1f, 1f)
+        val ny = (py * 2f - 1f).coerceIn(-1f, 1f)
+        return nx to ny
+    }
 }
 
 /**
@@ -75,13 +123,17 @@ class BkCameraEngine(
     private val sentryDir: File,
     private val log: BkEventLog? = null,
     private val onVisionJpeg: (ByteArray) -> Unit = {},
-    private val onSentryMotion: (File) -> Unit = {}
+    private val onSentryMotion: (File) -> Unit = {},
+    private val onFaceDetected: (Float, Float) -> Unit = {}
 ) {
     private val _visionActive = MutableStateFlow(false)
     val visionActive: StateFlow<Boolean> = _visionActive.asStateFlow()
 
     private val _sentryActive = MutableStateFlow(false)
     val sentryActive: StateFlow<Boolean> = _sentryActive.asStateFlow()
+
+    private val _faceTrackActive = MutableStateFlow(false)
+    val faceTrackActive: StateFlow<Boolean> = _faceTrackActive.asStateFlow()
 
     private val _useFrontCamera = MutableStateFlow(false)
     val useFrontCamera: StateFlow<Boolean> = _useFrontCamera.asStateFlow()
@@ -108,11 +160,14 @@ class BkCameraEngine(
     @Volatile private var openedFrontFacing: Boolean? = null
     @Volatile private var cameraOpenedMs: Long = 0L
     @Volatile private var sensorOrientationDeg: Int = 90
+    @Volatile private var sensorActiveRect: Rect? = null
+    @Volatile private var supportedFaceDetectMode: Int = CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF
     @Volatile private var manualSnapPending: Boolean = false
     private var lastPreviewMs = 0L
     private var lastVisionUploadMs = 0L
     private var lastSentryCheckMs = 0L
     private var lastSentryTriggerMs = 0L
+    private var lastFaceEmitMs = 0L
     private var prevLuma: ByteArray? = null
 
     fun hasCameraPermission(): Boolean =
@@ -120,9 +175,23 @@ class BkCameraEngine(
 
     fun publicGalleryPathLabel(): String = "Pictures/$SENTRY_GALLERY_FOLDER"
 
-    /** Resolves which lens should be active: Vision's choice while Vision is on, otherwise Sentry's choice (default Front!). */
-    fun desiredFrontFacing(): Boolean =
-        if (_visionActive.value) _useFrontCamera.value else _sentryUseFrontCamera.value
+    /** Resolves which lens should be active: Vision's choice, then Sentry's choice, then Front camera for hardware Face Look-At. */
+    fun desiredFrontFacing(): Boolean = when {
+        _visionActive.value -> _useFrontCamera.value
+        _sentryActive.value -> _sentryUseFrontCamera.value
+        _faceTrackActive.value -> true
+        else -> _sentryUseFrontCamera.value
+    }
+
+    /** Optional low-power front-camera hardware ISP face tracking (zero ML models, zero CPU JPEG work). */
+    fun setFaceTrackingActive(enabled: Boolean): Boolean {
+        if (enabled && !hasCameraPermission()) return false
+        if (_faceTrackActive.value == enabled) return true
+        _faceTrackActive.value = enabled
+        syncCameraState()
+        log?.info("CAM", if (enabled) "Hardware Face-Tracking Look-At ON (Front ISP)" else "Hardware Face-Tracking Look-At OFF")
+        return true
+    }
 
     fun setSentryFrontCamera(front: Boolean) {
         if (_sentryUseFrontCamera.value == front) return
@@ -182,6 +251,7 @@ class BkCameraEngine(
     fun stopAll() {
         _visionActive.value = false
         _sentryActive.value = false
+        _faceTrackActive.value = false
         manualSnapPending = false
         _lastPreviewJpeg.value = null
         synchronized(lock) { closeCameraLocked() }
@@ -210,7 +280,7 @@ class BkCameraEngine(
 
     private fun syncCameraState() {
         synchronized(lock) {
-            val need = _visionActive.value || _sentryActive.value || manualSnapPending
+            val need = _visionActive.value || _sentryActive.value || _faceTrackActive.value || manualSnapPending
             val wantFront = desiredFrontFacing()
             if (!need) {
                 closeCameraLocked()
@@ -238,9 +308,15 @@ class BkCameraEngine(
 
         openedFrontFacing = wantFront
         cameraOpenedMs = System.currentTimeMillis()
-        sensorOrientationDeg = runCatching {
-            mgr.getCameraCharacteristics(camId).get(CameraCharacteristics.SENSOR_ORIENTATION)
-        }.getOrNull() ?: if (wantFront) 270 else 90
+        val chars = runCatching { mgr.getCameraCharacteristics(camId) }.getOrNull()
+        sensorOrientationDeg = chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: if (wantFront) 270 else 90
+        sensorActiveRect = chars?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val availFaceModes = chars?.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: intArrayOf()
+        supportedFaceDetectMode = when {
+            CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE in availFaceModes -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE
+            CameraMetadata.STATISTICS_FACE_DETECT_MODE_FULL in availFaceModes -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_FULL
+            else -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF
+        }
 
         val ht = HandlerThread("bk-cam2").apply { start() }
         val h = Handler(ht.looper)
@@ -263,7 +339,7 @@ class BkCameraEngine(
             mgr.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     synchronized(lock) {
-                        if (!_visionActive.value && !_sentryActive.value && !manualSnapPending) {
+                        if (!_visionActive.value && !_sentryActive.value && !_faceTrackActive.value && !manualSnapPending) {
                             camera.close()
                             return
                         }
@@ -303,8 +379,44 @@ class BkCameraEngine(
                             captureSession = session
                             val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                                 addTarget(reader.surface)
+                                if (supportedFaceDetectMode != CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF) {
+                                    set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, supportedFaceDetectMode)
+                                }
                             }
-                            runCatching { session.setRepeatingRequest(req.build(), null, h) }
+                            val captureCb = object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureCompleted(
+                                    s: CameraCaptureSession,
+                                    request: CaptureRequest,
+                                    result: TotalCaptureResult
+                                ) {
+                                    if (!_faceTrackActive.value) return
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastFaceEmitMs < 120L) return
+                                    val faces = result.get(CaptureResult.STATISTICS_FACES)
+                                    val activeRect = sensorActiveRect
+                                    if (faces.isNullOrEmpty() || activeRect == null || activeRect.width() <= 0 || activeRect.height() <= 0) return
+                                    // Pick largest visible face in frame
+                                    val primary = faces.maxByOrNull { f ->
+                                        val b = f.bounds
+                                        b.width().toLong() * b.height().toLong()
+                                    } ?: return
+                                    val b = primary.bounds
+                                    val isFront = openedFrontFacing ?: true
+                                    val (nx, ny) = MotionDiffDetector.mapFaceBoundsToPortraitNorm(
+                                        faceLeft = b.left - activeRect.left,
+                                        faceTop = b.top - activeRect.top,
+                                        faceRight = b.right - activeRect.left,
+                                        faceBottom = b.bottom - activeRect.top,
+                                        sensorWidth = activeRect.width(),
+                                        sensorHeight = activeRect.height(),
+                                        sensorOrientationDeg = sensorOrientationDeg,
+                                        isFrontCamera = isFront
+                                    )
+                                    lastFaceEmitMs = now
+                                    onFaceDetected(nx, ny)
+                                }
+                            }
+                            runCatching { session.setRepeatingRequest(req.build(), captureCb, h) }
                         }
                     }
 

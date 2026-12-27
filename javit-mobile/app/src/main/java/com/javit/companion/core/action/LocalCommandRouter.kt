@@ -21,6 +21,7 @@ sealed interface LocalIntent {
     ) : LocalIntent
     data class SwitchAll(val on: Boolean, val replyTh: String) : LocalIntent
     data class OpenAppQuery(val appName: String) : LocalIntent
+    data class ControlAvatar(val action: String, val target: String, val replyTh: String) : LocalIntent
     data object TellTime : LocalIntent
     data object TellDate : LocalIntent
     data object TellBattery : LocalIntent
@@ -58,6 +59,9 @@ object LocalCommandRouter {
         if (low == "กลับหน้าแรก" || low == "หน้าแรก" || low == "หน้าหลัก" || low == "กลับหน้าหลัก" || low == "go home") {
             return LocalIntent.OpenScreen(BkScreen.Home, "กลับหน้าแรกแล้วครับ")
         }
+
+        // 2.5 Instant 3D Avatar voice switch & special gesture commands
+        routeAvatarControl(low)?.let { return it }
 
         // 3. Instant open built-in BK screen (e.g. "เปิดหน้าสวิตช์ไฟ Tuya", "ดูไฟห้องนอน", "เปิดหน้าความจำ")
         val wantsScreen = low.startsWith("เปิดหน้า") || low.startsWith("ไปหน้า") || low.startsWith("ดูหน้า") ||
@@ -202,5 +206,46 @@ object LocalCommandRouter {
         }
 
         return null
+    }
+
+    private fun routeAvatarControl(low: String): LocalIntent.ControlAvatar? {
+        // Switch robot commands
+        val wantsSwitch = low.contains("เปลี่ยนหุ่น") || low.contains("สลับหุ่น") ||
+            low.contains("เปลี่ยนตัวละคร") || low.contains("สลับตัวละคร") ||
+            low.contains("เปลี่ยนเป็น") || low.contains("ใช้หุ่น") ||
+            low.contains("เรียกหุ่น") || low.startsWith("switch avatar") ||
+            low.startsWith("change avatar")
+        if (wantsSwitch) {
+            return when {
+                low.contains("กันดั้ม") || low.contains("ยูนิคอร์น") || low.contains("gundam") || low.contains("unicorn") ->
+                    LocalIntent.ControlAvatar("switch", "gundam", "เปลี่ยนตัวละครเป็น Gundam Unicorn แล้วครับ")
+                low.contains("อาร์ซี") || low.contains("อาซี") || low.contains("arcee") ->
+                    LocalIntent.ControlAvatar("switch", "arcee", "เปลี่ยนตัวละครเป็น Arcee Prime แล้วครับ")
+                low.contains("บีเค") || low.contains("ต้นฉบับ") || low.contains("เดิม") || low.contains("bk") || low.contains("default") ->
+                    LocalIntent.ControlAvatar("switch", "bk", "เปลี่ยนกลับเป็นหุ่น BK ต้นฉบับแล้วครับ")
+                else ->
+                    LocalIntent.ControlAvatar("switch", "next", "สลับตัวละคร 3D ตัวถัดไปให้แล้วครับ")
+            }
+        }
+        if (low == "หุ่นตัวต่อไป" || low == "ตัวละครถัดไป") {
+            return LocalIntent.ControlAvatar("switch", "next", "สลับตัวละคร 3D ตัวถัดไปให้แล้วครับ")
+        }
+
+        // Special 3D stage gestures
+        return when {
+            low.contains("หมุนโชว์") || low.contains("หมุนตัว") || low.contains("โชว์ตัว") || low == "spin" ->
+                LocalIntent.ControlAvatar("gesture", "spin", "หมุนโชว์ตัว 360 องศาให้ชมเลยครับ")
+            low.contains("ชาร์จพลัง") || low.contains("เบ่งพลัง") || low.contains("ปล่อยพลัง") || low == "power up" ->
+                LocalIntent.ControlAvatar("gesture", "powerup", "กำลังชาร์จพลัง Arc Reactor เต็มพิกัดครับ")
+            low.contains("โบกมือ") || low == "ทักทายหน่อย" || low == "wave" ->
+                LocalIntent.ControlAvatar("gesture", "wave", "สวัสดีครับ ยินดีรับใช้เสมอครับ")
+            low.contains("พยักหน้า") || low == "nod" ->
+                LocalIntent.ControlAvatar("gesture", "nod", "รับทราบครับผม")
+            low.contains("สแกนเรดาร์") || low.contains("สแกนรอบ") || low.contains("สแกนพื้นที่") || low == "radar scan" ->
+                LocalIntent.ControlAvatar("gesture", "scan", "กำลังสแกนเรดาร์รอบพื้นที่ครับ")
+            low.contains("เข้ามาใกล้") || low.contains("เอียงหัว") ->
+                LocalIntent.ControlAvatar("gesture", "curious", "ขยับเข้ามาใกล้ขึ้นแล้วครับ")
+            else -> null
+        }
     }
 }

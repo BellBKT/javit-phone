@@ -1,5 +1,6 @@
 package com.javit.companion
 
+import com.javit.companion.core.camera.MotionDiffDetector
 import com.javit.companion.storage.AtomicFileStore
 import com.javit.companion.ui.avatar3d.AvatarAnimState
 import com.javit.companion.ui.avatar3d.AvatarAutoFit
@@ -184,8 +185,57 @@ class Avatar3dProTest {
 
             val missingEntry = extEntry.copy(filePath = File(dir, "missing.glb").absolutePath)
             assertEquals("res://models/bk_avatar.glb", BkGodotBridge.resolveGodotModelPath(missingEntry))
+
+            // Direct Mixamo .fbx files are also resolved natively by Godot 4.4 FBXDocument
+            val realFbx = File(dir, "cyber_knight.fbx").apply {
+                writeBytes(("Kaydara FBX Binary  \u0000" + "0".repeat(120)).toByteArray())
+            }
+            val fbxEntry = BkAvatarEntry(
+                id = "file:cyber_knight.fbx",
+                displayName = "Cyber Knight",
+                subtitle = "Mixamo FBX",
+                filePath = realFbx.absolutePath
+            )
+            assertEquals(realFbx.absolutePath, BkGodotBridge.resolveGodotModelPath(fbxEntry))
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun avatarCatalogImportsMixamoFbxAndMapsFrontCameraFaceLookAt() {
+        val dir = Files.createTempDirectory("bk-fbx").toFile()
+        try {
+            val internalDir = File(dir, "internal")
+            val store = AtomicFileStore(File(dir, "avatar_catalog.json"))
+            val cat = BkAvatarCatalog(internalDir, null, null, store)
+
+            val fakeFbx = ("Kaydara FBX Binary  \u0000" + "X".repeat(160)).toByteArray()
+            val imported = cat.importGlb("optimus_prime.fbx", ByteArrayInputStream(fakeFbx))
+            assertEquals("Optimus Prime", imported.displayName)
+            assertTrue(imported.filePath!!.endsWith(".fbx"))
+            assertTrue(imported.subtitle.contains("FBX"))
+
+            assertThrows(IllegalArgumentException::class.java) {
+                cat.importGlb("corrupt.fbx", ByteArrayInputStream("PLAIN_GARBAGE_NOT_A_MODEL_".repeat(5).toByteArray()))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        // Front camera (270 deg sensor) centered face -> (0, 0)
+        val (cx, cy) = MotionDiffDetector.mapFaceBoundsToPortraitNorm(
+            faceLeft = 400, faceTop = 300, faceRight = 600, faceBottom = 500,
+            sensorWidth = 1000, sensorHeight = 800, sensorOrientationDeg = 270, isFrontCamera = true
+        )
+        assertEquals(0f, cx, 0.01f)
+        assertEquals(0f, cy, 0.01f)
+
+        // Face near upper-right in portrait mirror view -> positive nx, negative ny
+        val (rx, ry) = MotionDiffDetector.mapFaceBoundsToPortraitNorm(
+            faceLeft = 750, faceTop = 100, faceRight = 950, faceBottom = 260,
+            sensorWidth = 1000, sensorHeight = 800, sensorOrientationDeg = 270, isFrontCamera = true
+        )
+        assertTrue("Expected face right nx > 0.3, got $rx", rx > 0.3f)
+        assertTrue("Expected face top ny < -0.3, got $ry", ry < -0.3f)
     }
 }
