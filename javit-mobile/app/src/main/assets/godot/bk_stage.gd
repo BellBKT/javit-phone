@@ -250,43 +250,51 @@ float hash21(vec2 p) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 
-// Fine 3x5 procedural cybernetic Matrix glyph inside each tiny cell
+// Fine 3x5 procedural cybernetic Matrix glyph inside each crisp cell
 float matrix_glyph(vec2 cell_uv, float seed) {
-	// Keep crisp padding around each tiny character
-	if (cell_uv.x < 0.18 || cell_uv.x > 0.82 || cell_uv.y < 0.14 || cell_uv.y > 0.86) {
+	if (cell_uv.x < 0.14 || cell_uv.x > 0.86 || cell_uv.y < 0.12 || cell_uv.y > 0.88) {
 		return 0.0;
 	}
-	vec2 g = floor((cell_uv - vec2(0.18, 0.14)) / vec2(0.64, 0.72) * vec2(3.0, 5.0));
-	float bit_val = hash21(g + vec2(floor(seed * 19.0), floor(seed * 47.0)));
-	// Bias slightly toward clean strokes so glyphs read as crisp micro-characters
-	return step(0.46, bit_val);
+	vec2 g = floor((cell_uv - vec2(0.14, 0.12)) / vec2(0.72, 0.76) * vec2(3.0, 5.0));
+	float bit_val = hash21(g + vec2(floor(seed * 23.0), floor(seed * 53.0)));
+	return step(0.42, bit_val);
 }
 
-// Subtle small-scale Matrix Digital Rain (delicate enough that the 3D robot stays the hero!)
+// Rich dual-wave Matrix Digital Rain (small crisp characters, lively density, never overpowers robot!)
 vec2 matrix_rain_layer(vec2 uv, float cols, float rows, float t) {
 	vec2 scaled = vec2(uv.x * cols, uv.y * rows);
 	vec2 cell_id = floor(scaled);
 	vec2 cell_uv = fract(scaled);
 
 	float col_seed = hash11(cell_id.x + 17.3);
-	float col_speed = 0.95 + col_seed * 1.45;
-	float col_phase = hash11(cell_id.x * 3.7 + 5.1) * rows * 1.6;
-	float stream_len = 8.0 + hash11(cell_id.x * 9.1) * 11.0;
+	float col_speed = 1.65 + col_seed * 2.15;
+	float col_phase = hash11(cell_id.x * 3.7 + 5.1) * rows * 2.0;
+	float stream_len = 16.0 + hash11(cell_id.x * 9.1) * 16.0;
+	float cycle = rows + stream_len * 0.75;
 
-	// Falling downward: top of UV is y=0, bottom is y=1
-	float head_pos = mod(t * col_speed + col_phase, rows + stream_len);
-	float dist_behind = head_pos - cell_id.y;
-	if (dist_behind < 0.0 || dist_behind > stream_len) {
+	// Two staggered falling streams per column for rich Matrix presence
+	float h1 = mod(t * col_speed + col_phase, cycle);
+	float h2 = mod(t * col_speed + col_phase + cycle * 0.52, cycle);
+	float d1 = h1 - cell_id.y;
+	float d2 = h2 - cell_id.y;
+
+	float trail = 0.0;
+	float head = 0.0;
+	if (d1 >= 0.0 && d1 <= stream_len) {
+		trail = max(trail, pow(1.0 - d1 / stream_len, 1.75));
+		head = max(head, smoothstep(1.35, 0.0, d1));
+	}
+	if (d2 >= 0.0 && d2 <= stream_len * 0.82) {
+		trail = max(trail, pow(1.0 - d2 / (stream_len * 0.82), 1.9) * 0.78);
+		head = max(head, smoothstep(1.25, 0.0, d2) * 0.85);
+	}
+	if (trail <= 0.001 && head <= 0.001) {
 		return vec2(0.0);
 	}
 
-	float trail = pow(1.0 - dist_behind / stream_len, 2.2);
-	float is_head = smoothstep(1.2, 0.0, dist_behind);
-	// Slowly cycle glyphs as data streams down
-	float glyph_tick = floor(t * (2.5 + col_seed * 3.0) + cell_id.y * 0.37);
+	float glyph_tick = floor(t * (3.2 + col_seed * 3.5) + cell_id.y * 0.41);
 	float g = matrix_glyph(cell_uv, hash21(vec2(cell_id.x, cell_id.y + glyph_tick)));
-
-	return vec2(g * trail, g * is_head);
+	return vec2(g * trail, g * head);
 }
 
 float hex_dist(vec2 p) {
@@ -320,15 +328,15 @@ void fragment() {
 	float hex_mask = smoothstep(1.38, 0.14, r);
 	vec3 col = bg + hud_color * hx * hex_mask * 0.085;
 
-	// Fine Matrix Digital Rain (2 subtle depth layers, softer behind robot center so robot pops!)
-	float center_soft = mix(0.32, 0.92, smoothstep(0.18, 0.68, r));
-	float edge_fade = smoothstep(1.42, 0.82, r) * smoothstep(0.02, 0.14, UV.y) * smoothstep(0.98, 0.82, UV.y);
-	vec2 rain_near = matrix_rain_layer(UV, 46.0, 62.0, rain_time);
-	vec2 rain_far = matrix_rain_layer(UV + vec2(0.37, 0.19), 66.0, 88.0, rain_time * 0.65);
+	// Fine Matrix Digital Rain (2 rich depth layers, balanced so robot stays the clear hero!)
+	float center_soft = mix(0.56, 1.0, smoothstep(0.16, 0.62, r));
+	float edge_fade = smoothstep(1.62, 0.95, r) * smoothstep(0.01, 0.09, UV.y) * smoothstep(0.99, 0.86, UV.y);
+	vec2 rain_near = matrix_rain_layer(UV, 38.0, 52.0, rain_time);
+	vec2 rain_far = matrix_rain_layer(UV + vec2(0.37, 0.19), 54.0, 74.0, rain_time * 0.68);
 
-	float rain_trail = (rain_near.x * 0.28 + rain_far.x * 0.14) * center_soft * edge_fade * (1.0 + voice_energy * 0.45 + loading_pulse * 0.65);
-	float rain_head = (rain_near.y * 0.42 + rain_far.y * 0.18) * center_soft * edge_fade * (1.0 + voice_energy * 0.35);
-	col += hud_color * rain_trail + mix(hud_color, vec3(0.85, 1.0, 0.96), 0.55) * rain_head;
+	float rain_trail = (rain_near.x * 0.62 + rain_far.x * 0.34) * center_soft * edge_fade * (1.0 + voice_energy * 0.45 + loading_pulse * 0.65);
+	float rain_head = (rain_near.y * 0.92 + rain_far.y * 0.44) * center_soft * edge_fade * (1.0 + voice_energy * 0.35);
+	col += hud_color * rain_trail + mix(hud_color, vec3(0.88, 1.0, 0.97), 0.62) * rain_head;
 
 	// Giant J.A.R.V.I.S. Rotating Segmented Hologram Rings
 	float spin_mul = 1.0 + loading_pulse * 3.5;
