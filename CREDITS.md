@@ -4,9 +4,8 @@
 
 ## 🦾 3D Robot Avatar Models (Sketchfab & Mixamo)
 - **Gundam Unicorn** — [Sketchfab (`1410ff9dd1c94807a00b8a0936170196`)](https://sketchfab.com/3d-models/gundam-unicorn-1410ff9dd1c94807a00b8a0936170196)
-- **Iron Man - Hulkbuster** by **RUBEN090909** — [Sketchfab (`4aa90228961a4eb9b2f286eed1c4a462`)](https://sketchfab.com/3d-models/iron-man-hulk-buster-4aa90228961a4eb9b2f286eed1c4a462)
 - **ARCEE PRIME // The Autobot Vanguard** by **Atahan3D** — [Sketchfab (`9053d6dc2a0745e0a00b35748ff7a9c0`)](https://sketchfab.com/3d-models/arcee-prime-the-autobot-vanguard-9053d6dc2a0745e0a00b35748ff7a9c0)
-- **Adobe Mixamo** — Humanoid skeletal rigging and 7-clip full-body animation sets.
+- **Adobe Mixamo** — Humanoid skeletal rigging and multi-clip full-body animation sets.
 - **FBX2glTF & `@gltf-transform/core`** — Conversion, multi-clip merging, and bind-pose normalization pipeline into `.glb`.
 
 ## 🛠️ Hardware, Firmware & Reference Architectures

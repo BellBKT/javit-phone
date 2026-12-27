@@ -1,38 +1,54 @@
 extends Node3D
 
-## BK v2.0.2 — Godot 4.4 Iron Man J.A.R.V.I.S. 3D Robot Stage
-## Fixes & Upgrades:
-## 1. Anti-Crash Deferred 2-Phase GLB Swapper: frees old 52MB VRAM cleanly 1 frame before loading next model -> ZERO SIGSEGV!
-## 2. True Studio PBR + Sky IBL Lighting + High-Threshold Bloom (1.45): Gundam Unicorn white/gold & Hulkbuster red/gold stay 100% true color!
-## 3. Iron Man J.A.R.V.I.S. Holographic 3D Chamber: custom GLSL hex-grid + rotating segmented HUD rings + radar sweep + Arc Reactor floor!
-## 4. Silky Zero-Jerk Animations: Quaternion continuity sign-fix + SLERP (INTERPOLATION_LINEAR) + 0.42s seamless loop weld + Hips stabilization!
-## 5. Native SkeletonModifier3D Head/Neck gentle Touch Look-At & voice nods (zero LookAtModifier3D tween stutter!).
+## BK v2.0.3 — Godot 4.4 Iron Man J.A.R.V.I.S. 3D Robot Stage (Adreno-Safe + Async GLB + Rich Choreography)
+## Key Engineering Fixes & Features:
+## 1. Adreno 660 Safe Rendering: msaa_3d=0 & glow_enabled=false -> ZERO upside-down FBO flips, rock-solid 60-120fps!
+##    (Iron Man J.A.R.V.I.S. holographic rings & hex-grid compute soft additive bloom directly in GLSL shaders!)
+## 2. True Async Background Thread GLB Loader: frees old model VRAM first, parses 52MB GLB off GLThread -> ZERO UI freeze, ZERO SIGSEGV!
+## 3. True Studio PBR + Procedural Sky IBL: Unicorn white/gold & Arcee pink/white stay 100% crisp and true-to-original!
+## 4. Rich 12-Behavior Expressive Choreography:
+##    - Quaternion sign-continuity + SLERP + 0.42s seamless loop weld + Hips stabilization (ZERO jerk!)
+##    - 6 interactive tap gestures (Wave, Power-Up Charge, Double-Nod, Curious Inspect, 360° Showcase Spin, Radar Scan)
+##    - 4 rotating IDLE moods + long-speech expressive clip variety + 24kHz voice nodding + Touch Look-At!
 
 const HERO_TARGET_HEIGHT: float = 2.12
 const HERO_MAX_WIDTH: float = 1.50
 
-# Inner SkeletonModifier3D: applies silky clamped Head/Neck look-at & speech nods right AFTER AnimationTree!
-class BkGentleLookModifier extends SkeletonModifier3D:
+
+class BkExpressiveRigModifier extends SkeletonModifier3D:
 	var head_idx: int = -1
 	var neck_idx: int = -1
-	var yaw_rad: float = 0.0
-	var pitch_rad: float = 0.0
-	var roll_rad: float = 0.0
+	var spine_idx: int = -1
+	var l_shoulder_idx: int = -1
+	var r_shoulder_idx: int = -1
+
+	var head_yaw: float = 0.0
+	var head_pitch: float = 0.0
+	var head_roll: float = 0.0
+	var spine_pitch: float = 0.0
+	var spine_yaw: float = 0.0
+	var shoulder_lift: float = 0.0
 
 	func _process_modification() -> void:
 		var skel := get_skeleton()
 		if skel == null:
 			return
-		if absf(yaw_rad) < 0.002 and absf(pitch_rad) < 0.002 and absf(roll_rad) < 0.002:
-			return
-		if neck_idx >= 0:
-			var q_neck := Quaternion.from_euler(Vector3(pitch_rad * 0.35, yaw_rad * 0.35, roll_rad * 0.30))
-			var base_n := skel.get_bone_pose_rotation(neck_idx)
-			skel.set_bone_pose_rotation(neck_idx, (base_n * q_neck).normalized())
-		if head_idx >= 0:
-			var q_head := Quaternion.from_euler(Vector3(pitch_rad * 0.65, yaw_rad * 0.65, roll_rad * 0.70))
-			var base_h := skel.get_bone_pose_rotation(head_idx)
-			skel.set_bone_pose_rotation(head_idx, (base_h * q_head).normalized())
+		if spine_idx >= 0 and (absf(spine_pitch) > 0.001 or absf(spine_yaw) > 0.001):
+			var q_sp := Quaternion.from_euler(Vector3(spine_pitch, spine_yaw, 0.0))
+			skel.set_bone_pose_rotation(spine_idx, (skel.get_bone_pose_rotation(spine_idx) * q_sp).normalized())
+		if absf(shoulder_lift) > 0.002:
+			if l_shoulder_idx >= 0:
+				var q_ls := Quaternion.from_euler(Vector3(0.0, 0.0, shoulder_lift))
+				skel.set_bone_pose_rotation(l_shoulder_idx, (skel.get_bone_pose_rotation(l_shoulder_idx) * q_ls).normalized())
+			if r_shoulder_idx >= 0:
+				var q_rs := Quaternion.from_euler(Vector3(0.0, 0.0, -shoulder_lift))
+				skel.set_bone_pose_rotation(r_shoulder_idx, (skel.get_bone_pose_rotation(r_shoulder_idx) * q_rs).normalized())
+		if neck_idx >= 0 and (absf(head_yaw) > 0.001 or absf(head_pitch) > 0.001 or absf(head_roll) > 0.001):
+			var q_n := Quaternion.from_euler(Vector3(head_pitch * 0.35, head_yaw * 0.35, head_roll * 0.30))
+			skel.set_bone_pose_rotation(neck_idx, (skel.get_bone_pose_rotation(neck_idx) * q_n).normalized())
+		if head_idx >= 0 and (absf(head_yaw) > 0.001 or absf(head_pitch) > 0.001 or absf(head_roll) > 0.001):
+			var q_h := Quaternion.from_euler(Vector3(head_pitch * 0.65, head_yaw * 0.65, head_roll * 0.70))
+			skel.set_bone_pose_rotation(head_idx, (skel.get_bone_pose_rotation(head_idx) * q_h).normalized())
 
 
 var bridge: Object = null
@@ -65,12 +81,15 @@ var anim_tree: AnimationTree = null
 var sm_playback: AnimationNodeStateMachinePlayback = null
 var state_to_clip: Dictionary = {}
 var has_multi_clips: bool = false
-var look_mod: BkGentleLookModifier = null
+var rig_mod: BkExpressiveRigModifier = null
 
-# Deferred safe 2-phase GLB swapper (prevents GLThread SIGSEGV / VRAM spikes on 52MB models)
-var pending_load_path: String = ""
-var pending_load_phase: int = 0
+# Async background GLB thread loader (ZERO UI freeze, ZERO GLThread SIGSEGV!)
+var load_thread: Thread = null
+var is_loading_async: bool = false
+var load_serial: int = 0
+var queued_load_path: String = ""
 var loaded_model_path: String = ""
+var wait_frames_before_thread: int = 0
 
 # Tuning & bridge parameters
 var tuning_scale: float = 1.0
@@ -81,17 +100,25 @@ var stage_active: bool = true
 var base_fit_scale: float = 1.0
 var base_fit_offset: Vector3 = Vector3.ZERO
 
-# Live AI state & voice
+# Live AI state, rich choreography & voice
 var desired_state: String = "IDLE"
 var active_state: String = "IDLE"
 var state_dwell_sec: float = 10.0
-var micro_idle_timer: float = 0.0
+var idle_mood_timer: float = 0.0
+var idle_mood_idx: int = 0
 var micro_idle_remaining: float = 0.0
-var micro_idle_index: int = 0
+var speak_variety_timer: float = 0.0
+var speak_variety_idx: int = 0
 var voice_rms_raw: float = 0.0
 var voice_rms_smooth: float = 0.0
 var theme_accent: Color = Color(0.0, 0.88, 1.0)
 var current_hud_color: Color = Color(0.0, 0.88, 1.0)
+
+# 6 Interactive Tap Gestures (0=Wave, 1=PowerUp, 2=DoubleNod, 3=CuriousInspect, 4=360Spin, 5=RadarScan)
+var tap_gesture_counter: int = 0
+var special_gesture_id: int = -1
+var special_gesture_time: float = 0.0
+var special_gesture_dur: float = 0.0
 
 # Camera, orbit & interactive touch Look-At
 var elapsed_sec: float = 0.0
@@ -104,9 +131,14 @@ var touch_dragging: bool = false
 var touch_look_norm: Vector2 = Vector2.ZERO
 var touch_look_hold_sec: float = 0.0
 var touch_look_weight: float = 0.0
+
+# Smoothed rig angles
 var head_yaw_cur: float = 0.0
 var head_pitch_cur: float = 0.0
 var head_roll_cur: float = 0.0
+var spine_pitch_cur: float = 0.0
+var spine_yaw_cur: float = 0.0
+var shoulder_lift_cur: float = 0.0
 
 # Smoothed AnimationTree & camera state
 var cur_calm_blend: float = 0.0
@@ -122,8 +154,12 @@ func _ready() -> void:
 	_connect_android_bridge()
 
 
+func _exit_tree() -> void:
+	if load_thread != null and load_thread.is_started():
+		load_thread.wait_to_finish()
+
+
 func _build_studio_pbr_environment() -> void:
-	# Neutral dark studio sky for true metallic PBR reflections on Hulkbuster gold/red & Gundam white/gold!
 	var sky_mat := ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = Color(0.24, 0.27, 0.34)
 	sky_mat.sky_horizon_color = Color(0.14, 0.17, 0.23)
@@ -139,55 +175,49 @@ func _build_studio_pbr_environment() -> void:
 	env_res.sky = studio_sky
 	env_res.background_mode = Environment.BG_COLOR
 	env_res.background_color = Color(0.008, 0.020, 0.048, 1.0)
-	# Neutral balanced ambient + sky reflections -> ZERO cyan color washout!
 	env_res.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env_res.ambient_light_color = Color(0.95, 0.96, 1.0)
-	env_res.ambient_light_energy = 0.42
+	env_res.ambient_light_color = Color(0.96, 0.97, 1.0)
+	env_res.ambient_light_energy = 0.44
 	env_res.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env_res.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	env_res.tonemap_exposure = 0.94
-	# High threshold (1.45) so ONLY emissive Iron Man HUD rings bloom; white Unicorn armor stays razor sharp!
-	env_res.glow_enabled = true
-	env_res.glow_intensity = 0.58
-	env_res.glow_strength = 0.85
-	env_res.glow_bloom = 0.02
-	env_res.glow_hdr_threshold = 1.45
-	env_res.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	env_res.tonemap_exposure = 0.96
+	# CRITICAL for Adreno 660 (Xiaomi 11T Pro): disable screen-space Glow FBOs so screen NEVER flips upside down!
+	env_res.glow_enabled = false
 
 	world_env = WorldEnvironment.new()
 	world_env.environment = env_res
 	add_child(world_env)
 
-	# 1. Clean Warm-Neutral Studio Key Light (soft ground shadow, true colors)
+	# 1. Warm-Neutral Studio Key Light (soft ground shadow, true original robot colors)
 	key_light = DirectionalLight3D.new()
 	key_light.light_color = Color(1.0, 0.98, 0.96)
-	key_light.light_energy = 1.12
+	key_light.light_energy = 1.16
 	key_light.shadow_enabled = true
-	key_light.shadow_blur = 2.4
-	key_light.shadow_opacity = 0.48
+	key_light.shadow_blur = 2.0
+	key_light.shadow_opacity = 0.45
 	key_light.rotation_degrees = Vector3(-34.0, -26.0, 0.0)
 	add_child(key_light)
 
-	# 2. Subtle Crisp Studio Rim Backlight (mostly neutral white so red/white armor stays true!)
+	# 2. Crisp Studio Rim Backlight (90% neutral white -> zero color washout!)
 	rim_light = DirectionalLight3D.new()
-	rim_light.light_color = Color(0.86, 0.94, 1.0)
+	rim_light.light_color = Color(0.88, 0.94, 1.0)
 	rim_light.light_energy = 0.62
 	rim_light.shadow_enabled = false
 	rim_light.rotation_degrees = Vector3(-16.0, 146.0, 0.0)
 	add_child(rim_light)
 
-	# 3. Gentle Neutral Fill Light (keeps shadow-side details crisp without blowing highlights)
+	# 3. Neutral Fill Light
 	fill_light = DirectionalLight3D.new()
 	fill_light.light_color = Color(0.92, 0.95, 1.0)
-	fill_light.light_energy = 0.34
+	fill_light.light_energy = 0.36
 	fill_light.shadow_enabled = false
 	fill_light.rotation_degrees = Vector3(-12.0, 56.0, 0.0)
 	add_child(fill_light)
 
-	# 4. Subtle Pedestal Floor Bounce (short range 1.55m -> kisses boots only, never washes chest/face)
+	# 4. Subtle Pedestal Floor Bounce (kisses feet/pedestal only)
 	floor_glow_light = OmniLight3D.new()
 	floor_glow_light.position = Vector3(0.0, 0.18, 0.25)
-	floor_glow_light.light_color = Color(0.20, 0.88, 1.0)
+	floor_glow_light.light_color = Color(0.18, 0.88, 1.0)
 	floor_glow_light.light_energy = 0.24
 	floor_glow_light.omni_range = 1.55
 	floor_glow_light.omni_attenuation = 1.8
@@ -195,7 +225,7 @@ func _build_studio_pbr_environment() -> void:
 
 
 func _build_iron_man_hud_chamber() -> void:
-	# ---- A. Giant Iron Man J.A.R.V.I.S. Holographic HUD Backdrop Wall ----
+	# ---- A. Iron Man J.A.R.V.I.S. Holographic HUD Backdrop Wall (Shader-Native Soft Bloom!) ----
 	var bg_shader := Shader.new()
 	bg_shader.code = """
 shader_type spatial;
@@ -204,6 +234,7 @@ render_mode unshaded, cull_disabled, depth_draw_never;
 uniform vec3 hud_color : source_color = vec3(0.0, 0.88, 1.0);
 uniform float time_sec = 0.0;
 uniform float voice_energy = 0.0;
+uniform float loading_pulse = 0.0;
 
 float hex_dist(vec2 p) {
 	p = abs(p);
@@ -228,50 +259,47 @@ void fragment() {
 	float r = length(d);
 	float ang = atan(d.y, d.x);
 
-	// Deep Stark Lab radial dark-navy backdrop
-	vec3 bg = mix(vec3(0.014, 0.048, 0.105), vec3(0.004, 0.010, 0.024), clamp(r * 0.92, 0.0, 1.0));
+	// Deep Stark Workshop dark-navy radial depth
+	vec3 bg = mix(vec3(0.015, 0.052, 0.115), vec3(0.004, 0.010, 0.024), clamp(r * 0.92, 0.0, 1.0));
 
-	// Subtle illuminated Hex-Grid across Stark chamber
+	// Illuminated Hex-Grid across Stark lab wall
 	float hx = hex_grid(p * 7.5 + vec2(0.0, time_sec * 0.04));
-	float hex_mask = smoothstep(1.35, 0.15, r);
-	vec3 col = bg + hud_color * hx * hex_mask * 0.095;
+	float hex_mask = smoothstep(1.38, 0.14, r);
+	vec3 col = bg + hud_color * hx * hex_mask * 0.11;
 
-	// Giant J.A.R.V.I.S. Segmented Rotating Holographic Rings behind robot
-	float pulse = 1.0 + voice_energy * 0.04;
+	// Giant J.A.R.V.I.S. Rotating Segmented Hologram Rings with shader-native soft glow halos
+	float spin_mul = 1.0 + loading_pulse * 3.5;
+	float pulse = 1.0 + voice_energy * 0.045;
 
-	// Outer thin degree-tick ring
-	float r1 = abs(r - 0.72 * pulse);
-	float tick1 = step(0.45, fract((ang + time_sec * 0.12) * 18.0 / 6.28318));
-	float ring1 = smoothstep(0.009, 0.002, r1) * (0.28 + 0.72 * tick1);
+	float d1 = abs(r - 0.72 * pulse);
+	float tick1 = step(0.45, fract((ang + time_sec * 0.14 * spin_mul) * 20.0 / 6.28318));
+	float ring1 = (smoothstep(0.008, 0.002, d1) + exp(-d1 * 55.0) * 0.35) * (0.28 + 0.72 * tick1);
 
-	// Mid thick counter-rotating Stark arc segments
-	float r2 = abs(r - 0.57 * pulse);
-	float seg2 = smoothstep(0.15, 0.25, sin(ang * 3.0 - time_sec * 0.48)) * step(-0.2, cos(ang * 6.0 - time_sec * 0.48));
-	float ring2 = smoothstep(0.015, 0.003, r2) * (0.18 + 0.82 * seg2);
+	float d2 = abs(r - 0.57 * pulse);
+	float seg2 = smoothstep(0.14, 0.24, sin(ang * 3.0 - time_sec * 0.52 * spin_mul)) * step(-0.2, cos(ang * 6.0 - time_sec * 0.52 * spin_mul));
+	float ring2 = (smoothstep(0.014, 0.003, d2) + exp(-d2 * 40.0) * 0.45) * (0.18 + 0.82 * seg2);
 
-	// Inner precision data ring + voice waveform shimmer
-	float r3 = abs(r - (0.41 + sin(ang * 12.0 + time_sec * 2.8) * 0.007 * (0.3 + voice_energy)));
-	float seg3 = smoothstep(-0.1, 0.2, sin(ang * 5.0 + time_sec * 0.75));
-	float ring3 = smoothstep(0.008, 0.002, r3) * (0.25 + 0.75 * seg3);
+	float d3 = abs(r - (0.41 + sin(ang * 12.0 + time_sec * 3.0) * 0.008 * (0.3 + voice_energy + loading_pulse)));
+	float seg3 = smoothstep(-0.1, 0.2, sin(ang * 5.0 + time_sec * 0.8 * spin_mul));
+	float ring3 = (smoothstep(0.008, 0.002, d3) + exp(-d3 * 55.0) * 0.38) * (0.25 + 0.75 * seg3);
 
-	// Faint core reactor aura behind chest
-	float core_aura = exp(-r * 3.4) * (0.16 + voice_energy * 0.22);
+	// Soft Arc-Reactor ambient aura behind robot chest
+	float core_aura = exp(-r * 3.2) * (0.18 + voice_energy * 0.24 + loading_pulse * 0.28);
 
-	// Crosshair axis hairlines + subtle vertical radar sweep
+	// Precision hairlines + vertical radar scan beam
 	float cross_h = smoothstep(0.0035, 0.0, abs(d.y)) * smoothstep(0.90, 0.44, r) * smoothstep(0.32, 0.46, r);
 	float cross_v = smoothstep(0.0035, 0.0, abs(d.x)) * smoothstep(0.90, 0.44, r) * smoothstep(0.32, 0.46, r);
-	float scan_y = fract(time_sec * 0.14) * 2.2 - 1.1;
-	float scan_line = exp(-abs(p.y - scan_y) * 24.0) * 0.14 * hex_mask;
+	float scan_y = fract(time_sec * (0.15 + loading_pulse * 0.45)) * 2.2 - 1.1;
+	float scan_line = exp(-abs(p.y - scan_y) * 22.0) * (0.16 + loading_pulse * 0.22) * hex_mask;
 
-	// Corner tactical HUD brackets
+	// Corner tactical Stark HUD brackets
 	vec2 ap = abs(p);
 	float bx = smoothstep(0.008, 0.002, abs(ap.x - 0.76)) * step(0.58, ap.y) * step(ap.y, 0.82);
 	float by = smoothstep(0.008, 0.002, abs(ap.y - 0.82)) * step(0.54, ap.x) * step(ap.x, 0.76);
-	float brackets = clamp(bx + by, 0.0, 1.0) * 0.55;
+	float brackets = clamp(bx + by, 0.0, 1.0) * 0.62;
 
-	float hud_sum = ring1 * 0.55 + ring2 * 0.85 + ring3 * 0.70 + (cross_h + cross_v) * 0.35 + brackets + scan_line;
-	// In unshaded spatial shaders, ALBEDO > glow_hdr_threshold (1.45) triggers clean HDR Bloom on HUD lines only!
-	col += hud_color * (hud_sum * (1.45 + voice_energy * 0.85) + core_aura);
+	float hud_sum = ring1 * 0.62 + ring2 * 0.88 + ring3 * 0.74 + (cross_h + cross_v) * 0.35 + brackets + scan_line;
+	col += hud_color * (hud_sum * (0.95 + voice_energy * 0.45) + core_aura);
 
 	ALBEDO = col;
 }
@@ -294,7 +322,6 @@ void fragment() {
 	stage_turntable.name = "StageTurntable"
 	add_child(stage_turntable)
 
-	# Dark reflective metallic floor disc (catches soft robot shadow cleanly)
 	var floor_mesh := CylinderMesh.new()
 	floor_mesh.top_radius = 1.42
 	floor_mesh.bottom_radius = 1.54
@@ -311,7 +338,7 @@ void fragment() {
 	floor_node.position = Vector3(0.0, -0.032, 0.0)
 	stage_turntable.add_child(floor_node)
 
-	# Custom Arc-Reactor Holographic Floor Projection Disc (y = +0.003)
+	# Custom Arc-Reactor Holographic Floor Projection Disc (Shader-Native Glow!)
 	var floor_hud_shader := Shader.new()
 	floor_hud_shader.code = """
 shader_type spatial;
@@ -326,15 +353,17 @@ void fragment() {
 	float r = length(p);
 	float ang = atan(p.y, p.x);
 
-	float outer_arc = smoothstep(0.025, 0.005, abs(r - 0.88)) * (0.35 + 0.65 * step(0.3, sin(ang * 6.0 + time_sec * 0.7)));
+	float d_out = abs(r - 0.88);
+	float outer_arc = (smoothstep(0.022, 0.004, d_out) + exp(-d_out * 32.0) * 0.4) * (0.35 + 0.65 * step(0.3, sin(ang * 6.0 + time_sec * 0.7)));
 	float tick_ring = smoothstep(0.022, 0.004, abs(r - 0.70)) * step(0.5, fract((ang - time_sec * 0.25) * 24.0 / 6.28318));
-	float inner_ring = smoothstep(0.020, 0.004, abs(r - 0.44)) * (0.45 + 0.55 * sin(ang * 4.0 + time_sec * 1.1));
+	float d_in = abs(r - 0.44);
+	float inner_ring = (smoothstep(0.018, 0.004, d_in) + exp(-d_in * 34.0) * 0.45) * (0.45 + 0.55 * sin(ang * 4.0 + time_sec * 1.1));
 	float spokes = smoothstep(0.015, 0.002, abs(sin(ang * 4.0))) * smoothstep(0.88, 0.46, r) * smoothstep(0.24, 0.44, r) * 0.35;
 	float fade = smoothstep(1.0, 0.90, r);
 
 	float alpha = clamp((outer_arc + tick_ring * 0.75 + inner_ring * 0.85 + spokes) * fade, 0.0, 1.0);
-	ALBEDO = hud_color * (1.95 + voice_energy * 1.15);
-	ALPHA = alpha * (0.76 + voice_energy * 0.22);
+	ALBEDO = hud_color * (1.25 + voice_energy * 0.75);
+	ALPHA = alpha * (0.78 + voice_energy * 0.20);
 }
 """
 	floor_hud_mat = ShaderMaterial.new()
@@ -351,19 +380,18 @@ void fragment() {
 	floor_hud_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	stage_turntable.add_child(floor_hud_node)
 
-	# 3 Crisp Physical 3D Glowing Hologram Rings hovering around pedestal edge
-	ring_outer = _make_holo_ring(1.26, 1.285, 0.015, 2.1)
-	ring_mid = _make_holo_ring(0.96, 0.98, 0.032, 1.8)
-	ring_inner = _make_holo_ring(0.62, 0.638, 0.010, 2.2)
+	ring_outer = _make_holo_ring(1.26, 1.285, 0.015)
+	ring_mid = _make_holo_ring(0.96, 0.98, 0.032)
+	ring_inner = _make_holo_ring(0.62, 0.638, 0.010)
 	stage_turntable.add_child(ring_outer)
 	stage_turntable.add_child(ring_mid)
 	stage_turntable.add_child(ring_inner)
 
-	# Crisp Small Floating Stark Hologram Sparks (GPUParticles3D)
+	# Crisp Floating Stark Hologram Energy Sparks
 	particles = GPUParticles3D.new()
-	particles.amount = 34
-	particles.lifetime = 3.8
-	particles.preprocess = 1.2
+	particles.amount = 32
+	particles.lifetime = 3.6
+	particles.preprocess = 1.0
 	particles.position = Vector3(0.0, 0.05, 0.0)
 
 	var p_proc := ParticleProcessMaterial.new()
@@ -373,11 +401,11 @@ void fragment() {
 	p_proc.emission_ring_height = 0.12
 	p_proc.direction = Vector3(0.0, 1.0, 0.0)
 	p_proc.spread = 12.0
-	p_proc.initial_velocity_min = 0.25
-	p_proc.initial_velocity_max = 0.58
+	p_proc.initial_velocity_min = 0.24
+	p_proc.initial_velocity_max = 0.56
 	p_proc.gravity = Vector3(0.0, 0.06, 0.0)
 	p_proc.scale_min = 0.45
-	p_proc.scale_max = 1.05
+	p_proc.scale_max = 1.0
 	particles.process_material = p_proc
 
 	var p_mesh := SphereMesh.new()
@@ -389,9 +417,6 @@ void fragment() {
 	particle_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	particle_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	particle_mat.albedo_color = Color(0.25, 0.92, 1.0, 0.85)
-	particle_mat.emission_enabled = true
-	particle_mat.emission = Color(0.25, 0.92, 1.0)
-	particle_mat.emission_energy_multiplier = 2.2
 	p_mesh.material = particle_mat
 	particles.draw_pass_1 = p_mesh
 	stage_turntable.add_child(particles)
@@ -401,7 +426,7 @@ void fragment() {
 	stage_turntable.add_child(model_holder)
 
 
-func _make_holo_ring(inner_r: float, outer_r: float, y_pos: float, glow_energy: float) -> MeshInstance3D:
+func _make_holo_ring(inner_r: float, outer_r: float, y_pos: float) -> MeshInstance3D:
 	var torus := TorusMesh.new()
 	torus.inner_radius = inner_r
 	torus.outer_radius = outer_r
@@ -411,10 +436,7 @@ func _make_holo_ring(inner_r: float, outer_r: float, y_pos: float, glow_energy: 
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.albedo_color = Color(0.15, 0.90, 1.0, 0.88)
-	mat.emission_enabled = true
-	mat.emission = Color(0.15, 0.90, 1.0)
-	mat.emission_energy_multiplier = glow_energy
+	mat.albedo_color = Color(0.15, 0.90, 1.0, 0.85)
 	torus.material = mat
 	ring_mats.append(mat)
 
@@ -447,17 +469,21 @@ func _connect_android_bridge() -> void:
 		bridge.theme_accent.connect(_on_bridge_theme_accent)
 		bridge.onGodotReady()
 	else:
-		_queue_glb_load("res://models/bk_avatar.glb")
+		_request_async_load("res://models/bk_avatar.glb")
 
 
-# ---- Android Bridge Signal Handlers (NEVER mutate 52MB GPU buffers inside signal callbacks!) ----
+# ---- Android Bridge Signal Handlers ----
 
 func _on_bridge_avatar_load(path: String, _is_mixamo_bk: bool, s: float, y_off: float, yaw: float, proc: bool) -> void:
 	tuning_scale = clampf(s, 0.45, 2.0)
 	tuning_y_offset = clampf(y_off, -0.9, 0.9)
 	tuning_yaw_deg = yaw
 	procedural_enabled = proc
-	_queue_glb_load(path)
+	# Ignore redundant duplicate load signal if already displaying this exact model!
+	if path == loaded_model_path and not is_loading_async and queued_load_path.is_empty():
+		_apply_model_transform()
+		return
+	_request_async_load(path)
 
 
 func _on_bridge_avatar_tuning(s: float, y_off: float, yaw: float, proc: bool) -> void:
@@ -466,8 +492,8 @@ func _on_bridge_avatar_tuning(s: float, y_off: float, yaw: float, proc: bool) ->
 	tuning_yaw_deg = yaw
 	procedural_enabled = proc
 	_apply_model_transform()
-	if look_mod != null and is_instance_valid(look_mod):
-		look_mod.active = procedural_enabled
+	if rig_mod != null and is_instance_valid(rig_mod):
+		rig_mod.active = procedural_enabled
 
 
 func _on_bridge_avatar_state(state_name: String) -> void:
@@ -483,7 +509,6 @@ func _on_bridge_voice_rms(rms: float) -> void:
 
 func _on_bridge_stage_active(active: bool) -> void:
 	stage_active = active
-	# Keep _process running so pending model swaps & tuning updates never stall!
 	if particles != null:
 		particles.emitting = active
 
@@ -492,42 +517,117 @@ func _on_bridge_theme_accent(r: float, g: float, b: float) -> void:
 	theme_accent = Color(clampf(r, 0.0, 1.0), clampf(g, 0.0, 1.0), clampf(b, 0.0, 1.0))
 
 
-func _queue_glb_load(path: String) -> void:
-	pending_load_path = path
-	pending_load_phase = 1
+# ---- True Async Background-Thread GLB Loader (ZERO Freeze, ZERO VRAM Spike!) ----
 
-
-# ---- Safe Deferred 2-Phase GLB Loader (Prevents Adreno GLThread SIGSEGV on 52MB Models!) ----
-
-func _step_pending_load() -> bool:
-	if pending_load_phase == 0 or pending_load_path.is_empty():
-		return false
-
-	if pending_load_phase == 1:
-		# Phase 1: Cleanly shut down old AnimationTree & immediately free old 52MB VRAM BEFORE allocating next!
+func _request_async_load(path: String) -> void:
+	load_serial += 1
+	queued_load_path = path
+	if not is_loading_async:
+		# Free old model VRAM IMMEDIATELY before parsing the next 52MB file on background thread!
 		_free_current_model_safely()
-		pending_load_phase = 2
-		return true
+		wait_frames_before_thread = 2
 
-	if pending_load_phase == 2:
-		# Phase 2: Give OpenGL ES 3 one frame to flush freed VBOs & textures cleanly
-		pending_load_phase = 3
-		return true
 
-	# Phase 3: Parse & mount new GLB cleanly
-	var target := pending_load_path
-	pending_load_path = ""
-	pending_load_phase = 0
-	_load_glb_now(target)
-	return true
+func _poll_async_loader() -> void:
+	if is_loading_async or queued_load_path.is_empty():
+		return
+	if wait_frames_before_thread > 0:
+		wait_frames_before_thread -= 1
+		return
+
+	var target_path := queued_load_path
+	queued_load_path = ""
+	var my_serial := load_serial
+	is_loading_async = true
+
+	if load_thread != null and load_thread.is_started():
+		load_thread.wait_to_finish()
+	load_thread = Thread.new()
+	load_thread.start(_bg_parse_glb_worker.bind(target_path, my_serial))
+
+
+func _bg_parse_glb_worker(path: String, serial: int) -> void:
+	var target_path := path
+	if not FileAccess.file_exists(target_path):
+		target_path = "res://models/bk_avatar.glb"
+	if not FileAccess.file_exists(target_path):
+		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "Model file not found: " + path)
+		return
+
+	var bytes := FileAccess.get_file_as_bytes(target_path)
+	if bytes.size() < 64:
+		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "Empty or corrupt GLB: " + target_path)
+		return
+
+	var gltf_doc := GLTFDocument.new()
+	var gltf_state := GLTFState.new()
+	var err := gltf_doc.append_from_buffer(bytes, "", gltf_state)
+	if err != OK:
+		call_deferred("_on_async_glb_finished", serial, target_path, null, null, "GLTF parse error %d" % err)
+		return
+
+	call_deferred("_on_async_glb_finished", serial, target_path, gltf_doc, gltf_state, "")
+
+
+func _on_async_glb_finished(serial: int, target_path: String, gltf_doc: GLTFDocument, gltf_state: GLTFState, err_msg: String) -> void:
+	if load_thread != null and load_thread.is_started():
+		load_thread.wait_to_finish()
+	is_loading_async = false
+
+	# If user tapped another robot while this one was parsing, discard stale result and load newest!
+	if serial != load_serial or not queued_load_path.is_empty():
+		wait_frames_before_thread = 1
+		return
+
+	if not err_msg.is_empty() or gltf_doc == null or gltf_state == null:
+		_report_error(err_msg if not err_msg.is_empty() else "Unknown GLB parse failure")
+		return
+
+	var root := gltf_doc.generate_scene(gltf_state)
+	if root == null or not (root is Node3D):
+		_report_error("Failed to generate 3D scene for " + target_path)
+		return
+
+	_free_current_model_safely()
+	current_model_root = root as Node3D
+	loaded_model_path = target_path
+	model_holder.add_child(current_model_root)
+
+	anim_player = _find_animation_player(current_model_root)
+	var anim_count := 0
+	var welded_count := 0
+	if anim_player != null:
+		anim_count = anim_player.get_animation_list().size()
+		welded_count = _weld_and_stabilize_animations(anim_player)
+		_build_animation_tree(current_model_root, anim_player)
+
+	current_model_root.force_update_transform()
+	_compute_hero_auto_fit(current_model_root)
+	_apply_model_transform()
+
+	var skel := _find_skeleton(current_model_root)
+	var rigged_bones := 0
+	if skel != null:
+		rigged_bones = _attach_expressive_modifier(skel)
+
+	active_state = "IDLE"
+	state_dwell_sec = 10.0
+	idle_mood_timer = 0.0
+	micro_idle_remaining = 0.0
+	special_gesture_id = -1
+	_travel_to_state(desired_state)
+
+	if bridge != null:
+		var detail := "async weld=%d bones=%d" % [welded_count, rigged_bones]
+		bridge.onAvatarLoaded(anim_count, detail)
 
 
 func _free_current_model_safely() -> void:
 	if anim_tree != null and is_instance_valid(anim_tree):
 		anim_tree.active = false
-	if look_mod != null and is_instance_valid(look_mod):
-		look_mod.active = false
-	look_mod = null
+	if rig_mod != null and is_instance_valid(rig_mod):
+		rig_mod.active = false
+	rig_mod = null
 	state_to_clip.clear()
 	has_multi_clips = false
 	anim_tree = null
@@ -538,67 +638,6 @@ func _free_current_model_safely() -> void:
 			current_model_root.get_parent().remove_child(current_model_root)
 		current_model_root.free()
 	current_model_root = null
-
-
-func _load_glb_now(path: String) -> void:
-	var target_path := path
-	if not FileAccess.file_exists(target_path):
-		target_path = "res://models/bk_avatar.glb"
-	if not FileAccess.file_exists(target_path):
-		_report_error("Model file not found: " + path)
-		return
-
-	var bytes := FileAccess.get_file_as_bytes(target_path)
-	if bytes.size() < 64:
-		_report_error("Empty or corrupt GLB: " + target_path)
-		return
-
-	var gltf_doc := GLTFDocument.new()
-	var gltf_state := GLTFState.new()
-	var err := gltf_doc.append_from_buffer(bytes, "", gltf_state)
-	if err != OK:
-		_report_error("GLTF parse error %d for %s" % [err, target_path])
-		return
-
-	var root := gltf_doc.generate_scene(gltf_state)
-	if root == null or not (root is Node3D):
-		_report_error("Failed to generate 3D scene for " + target_path)
-		return
-
-	current_model_root = root as Node3D
-	loaded_model_path = target_path
-	model_holder.add_child(current_model_root)
-
-	# 1. Quaternion continuity fix + SLERP seamless loop weld + AnimationTree
-	anim_player = _find_animation_player(current_model_root)
-	var anim_count := 0
-	var welded_count := 0
-	if anim_player != null:
-		anim_count = anim_player.get_animation_list().size()
-		welded_count = _weld_and_stabilize_animations(anim_player)
-		_build_animation_tree(current_model_root, anim_player)
-
-	# 2. Measure true AABB & plant robot feet cleanly on y = 0.0
-	current_model_root.force_update_transform()
-	_compute_hero_auto_fit(current_model_root)
-	_apply_model_transform()
-
-	# 3. Attach silky BkGentleLookModifier (Head/Neck clamped post-animation rotation, zero twitch!)
-	var skel := _find_skeleton(current_model_root)
-	var rigged_bones := 0
-	if skel != null:
-		rigged_bones = _attach_gentle_look_modifier(skel)
-
-	# Reset state cleanly
-	active_state = "IDLE"
-	state_dwell_sec = 10.0
-	micro_idle_timer = 0.0
-	micro_idle_remaining = 0.0
-	_travel_to_state(desired_state)
-
-	if bridge != null:
-		var detail := "weld=%d lookBones=%d" % [welded_count, rigged_bones]
-		bridge.onAvatarLoaded(anim_count, detail)
 
 
 func _compute_hero_auto_fit(root: Node3D) -> void:
@@ -673,10 +712,7 @@ func _weld_and_stabilize_animations(ap: AnimationPlayer) -> int:
 				continue
 
 			if ttype == Animation.TYPE_ROTATION_3D:
-				# CRITICAL: Use INTERPOLATION_LINEAR (true Quaternion SLERP) — NEVER CUBIC on Mixamo 30fps tracks!
 				anim.track_set_interpolation_type(track_idx, Animation.INTERPOLATION_LINEAR)
-
-				# Step 1: Fix quaternion hemisphere flips (q vs -q) across entire clip so bones NEVER snap 360 deg!
 				var q_prev: Quaternion = anim.track_get_key_value(track_idx, 0)
 				for k in range(1, kcount):
 					var qk: Quaternion = anim.track_get_key_value(track_idx, k)
@@ -685,7 +721,6 @@ func _weld_and_stabilize_animations(ap: AnimationPlayer) -> int:
 						anim.track_set_key_value(track_idx, k, qk)
 					q_prev = qk
 
-				# Step 2: Seamlessly slerp tail back to frame 0 for infinite butter-smooth loop!
 				var q0: Quaternion = anim.track_get_key_value(track_idx, 0)
 				for k in range(1, kcount):
 					var tk := anim.track_get_key_time(track_idx, k)
@@ -805,7 +840,7 @@ func _build_animation_tree(root: Node3D, ap: AnimationPlayer) -> void:
 	if sm_playback != null:
 		sm_playback.start(idle_key)
 	anim_tree.set("parameters/CalmBlend/blend_amount", 0.0)
-	anim_tree.set("parameters/TimeScale/scale", 0.95)
+	anim_tree.set("parameters/TimeScale/scale", 0.94)
 
 
 func _resolve_clip_name(state: String, upper_map: Dictionary, default_clip: String) -> String:
@@ -834,9 +869,14 @@ func _resolve_clip_name(state: String, upper_map: Dictionary, default_clip: Stri
 	return upper_map.get("IDLE", default_clip)
 
 
-func _attach_gentle_look_modifier(skel: Skeleton3D) -> int:
+func _attach_expressive_modifier(skel: Skeleton3D) -> int:
 	var head_idx := -1
 	var neck_idx := -1
+	var spine2_idx := -1
+	var spine1_idx := -1
+	var l_sh := -1
+	var r_sh := -1
+
 	for i in range(skel.get_bone_count()):
 		var n := _norm_bone(skel.get_bone_name(i))
 		if n.is_empty() or n.contains("end") or n.contains("top") or n.contains("nub") or n.contains("eye"):
@@ -845,17 +885,38 @@ func _attach_gentle_look_modifier(skel: Skeleton3D) -> int:
 			head_idx = i
 		elif neck_idx < 0 and (n == "neck" or n == "neck1" or n.ends_with("_neck") or n == "bip01neck"):
 			neck_idx = i
-	if head_idx < 0 and neck_idx < 0:
+		elif spine2_idx < 0 and (n == "spine2" or n == "upperchest" or n == "chest" or n == "spine02" or n == "spine002"):
+			spine2_idx = i
+		elif spine1_idx < 0 and (n == "spine1" or n == "spine01" or n == "spine001"):
+			spine1_idx = i
+		elif l_sh < 0 and n == "leftshoulder":
+			l_sh = i
+		elif r_sh < 0 and n == "rightshoulder":
+			r_sh = i
+
+	var chosen_spine := spine2_idx if spine2_idx >= 0 else spine1_idx
+	if head_idx < 0 and neck_idx < 0 and chosen_spine < 0:
 		return 0
-	look_mod = BkGentleLookModifier.new()
-	look_mod.head_idx = head_idx
-	look_mod.neck_idx = neck_idx
-	look_mod.active = procedural_enabled
-	skel.add_child(look_mod)
-	return (1 if head_idx >= 0 else 0) + (1 if neck_idx >= 0 else 0)
+
+	rig_mod = BkExpressiveRigModifier.new()
+	rig_mod.head_idx = head_idx
+	rig_mod.neck_idx = neck_idx
+	rig_mod.spine_idx = chosen_spine
+	rig_mod.l_shoulder_idx = l_sh
+	rig_mod.r_shoulder_idx = r_sh
+	rig_mod.active = procedural_enabled
+	skel.add_child(rig_mod)
+
+	var count := 0
+	if head_idx >= 0: count += 1
+	if neck_idx >= 0: count += 1
+	if chosen_spine >= 0: count += 1
+	if l_sh >= 0: count += 1
+	if r_sh >= 0: count += 1
+	return count
 
 
-# ---- Touch Orbit + Interactive Gentle Look-At + Tap Greeting ----
+# ---- Touch Orbit + Interactive Look-At + 6 Expressive Tap Gestures ----
 
 func _input(event: InputEvent) -> void:
 	if not stage_active:
@@ -880,6 +941,7 @@ func _input(event: InputEvent) -> void:
 			if dist < 24.0 and dt_ms < 280:
 				touch_look_norm = norm
 				touch_look_hold_sec = 3.2
+				_trigger_next_tap_gesture()
 				if bridge != null:
 					bridge.onAvatarTapped()
 
@@ -892,13 +954,37 @@ func _input(event: InputEvent) -> void:
 		orbit_idle_sec = 0.0
 
 
-# ---- Per-Frame 60/120Hz Simulation ----
+func _trigger_next_tap_gesture() -> void:
+	# 6 varied expressive tap gestures so tapping the robot always feels fresh and alive!
+	special_gesture_id = tap_gesture_counter % 6
+	tap_gesture_counter += 1
+	special_gesture_time = 0.0
+	match special_gesture_id:
+		0: # Wave Greeting
+			special_gesture_dur = 2.6
+			_travel_to_state("WAVING")
+		1: # Hero Power-Up Charge
+			special_gesture_dur = 2.4
+			_travel_to_state("ALERT")
+		2: # Friendly Double-Nod Acknowledge
+			special_gesture_dur = 2.0
+			_travel_to_state("HAPPY")
+		3: # Curious Tilt & Inspect
+			special_gesture_dur = 2.6
+			_travel_to_state("CURIOUS")
+		4: # Graceful 360° Hologram Showcase Spin
+			special_gesture_dur = 2.8
+			orbit_target_rad = orbit_yaw_rad + TAU
+			orbit_idle_sec = 0.0
+		5: # J.A.R.V.I.S. Tactical Radar Scan
+			special_gesture_dur = 2.8
+			_travel_to_state("THINKING")
+
+
+# ---- Per-Frame 60/120Hz Living Stage Simulation ----
 
 func _process(delta: float) -> void:
-	# Always process safe deferred model swaps even right when returning from Settings!
-	if _step_pending_load():
-		return
-
+	_poll_async_loader()
 	if not stage_active:
 		return
 
@@ -906,15 +992,22 @@ func _process(delta: float) -> void:
 	elapsed_sec += dt
 	state_dwell_sec += dt
 
-	# 1. Smooth asymmetric voice RMS envelope
+	# 1. Smooth asymmetric 24kHz voice RMS envelope
 	var rms_speed := 14.0 if voice_rms_raw > voice_rms_smooth else 4.8
 	voice_rms_smooth = _damp(voice_rms_smooth, voice_rms_raw, rms_speed, dt)
 
-	# 2. State transitions & micro-idle
-	_maybe_transition_state()
-	_tick_micro_idle(dt)
+	# 2. Special tap gesture clock
+	if special_gesture_id >= 0:
+		special_gesture_time += dt
+		if special_gesture_time >= special_gesture_dur:
+			special_gesture_id = -1
+			_travel_to_state(active_state)
 
-	# 3. Smooth AnimationTree CalmBlend & TimeScale
+	# 3. State transitions, 4-mood IDLE cycle & long-speech variety
+	_maybe_transition_state()
+	_tick_rich_variety(dt)
+
+	# 4. Smooth AnimationTree CalmBlend & TimeScale
 	if anim_tree != null and is_instance_valid(anim_tree):
 		var target_calm := 0.0
 		var target_speed := 0.94
@@ -924,21 +1017,21 @@ func _process(delta: float) -> void:
 				target_speed = 0.88 if micro_idle_remaining > 0.0 else 0.94
 			"LISTENING":
 				target_calm = 0.45 if has_multi_clips else 0.0
-				target_speed = 0.65
+				target_speed = 0.66
 			"THINKING":
-				target_calm = 0.26 if has_multi_clips else 0.0
-				target_speed = 0.80
+				target_calm = 0.25 if has_multi_clips else 0.0
+				target_speed = 0.82
 			"SPEAKING":
-				target_calm = 0.16 if has_multi_clips else 0.0
-				target_speed = 0.94 + voice_rms_smooth * 0.12
+				target_calm = 0.14 if has_multi_clips else 0.0
+				target_speed = 0.94 + voice_rms_smooth * 0.14
 			"CURIOUS":
-				target_calm = 0.22 if has_multi_clips else 0.0
-				target_speed = 0.84
+				target_calm = 0.20 if has_multi_clips else 0.0
+				target_speed = 0.85
 			"HAPPY", "WAVING":
-				target_calm = 0.10 if has_multi_clips else 0.0
-				target_speed = 0.95
+				target_calm = 0.08 if has_multi_clips else 0.0
+				target_speed = 0.96
 			"ALERT", "SURPRISED":
-				target_calm = 0.12 if has_multi_clips else 0.0
+				target_calm = 0.10 if has_multi_clips else 0.0
 				target_speed = 1.02
 
 		cur_calm_blend = _damp(cur_calm_blend, target_calm, 3.6, dt)
@@ -946,70 +1039,43 @@ func _process(delta: float) -> void:
 		anim_tree.set("parameters/CalmBlend/blend_amount", cur_calm_blend)
 		anim_tree.set("parameters/TimeScale/scale", cur_time_scale)
 
-	# 4. Gentle Clamped Head/Neck Look-At & Voice Nods (zero fighting with AnimationTree!)
-	if touch_look_hold_sec > 0.0:
-		touch_look_hold_sec = maxf(0.0, touch_look_hold_sec - dt)
-		touch_look_weight = _damp(touch_look_weight, 1.0, 8.0, dt)
-	else:
-		touch_look_weight = _damp(touch_look_weight, 0.0, 2.2, dt)
+	# 5. Expressive Upper-Body Choreography (Head + Neck + Spine + Shoulders)
+	_update_expressive_rig(dt)
 
-	var tgt_yaw_deg := 0.0
-	var tgt_pitch_deg := 0.0
-	var tgt_roll_deg := 0.0
-	if procedural_enabled:
-		match active_state:
-			"IDLE":
-				tgt_yaw_deg = sin(elapsed_sec * 0.42) * 5.5 + sin(elapsed_sec * 1.01) * 2.0
-				tgt_pitch_deg = sin(elapsed_sec * 0.65) * 2.2
-			"LISTENING":
-				tgt_yaw_deg = sin(elapsed_sec * 0.8) * 3.5
-				tgt_pitch_deg = 2.5 + voice_rms_smooth * 3.5
-				tgt_roll_deg = 4.2
-			"THINKING":
-				tgt_yaw_deg = 7.0 * sin(elapsed_sec * 0.6) + 3.0
-				tgt_pitch_deg = -4.5
-				tgt_roll_deg = -3.0
-			"SPEAKING":
-				var e := 0.25 + voice_rms_smooth * 0.75
-				tgt_pitch_deg = sin(elapsed_sec * 5.0) * 4.0 * e + voice_rms_smooth * 3.0
-				tgt_yaw_deg = sin(elapsed_sec * 1.5) * 6.0 * e
-				tgt_roll_deg = sin(elapsed_sec * 2.0) * 2.5 * e
-		if touch_look_weight > 0.005:
-			tgt_yaw_deg = lerpf(tgt_yaw_deg, touch_look_norm.x * 16.0, touch_look_weight * 0.85)
-			tgt_pitch_deg = lerpf(tgt_pitch_deg, touch_look_norm.y * 9.5, touch_look_weight * 0.80)
-
-	head_yaw_cur = _damp(head_yaw_cur, clampf(tgt_yaw_deg, -16.0, 16.0), 5.5, dt)
-	head_pitch_cur = _damp(head_pitch_cur, clampf(tgt_pitch_deg, -10.0, 10.0), 6.0, dt)
-	head_roll_cur = _damp(head_roll_cur, clampf(tgt_roll_deg, -7.0, 7.0), 4.5, dt)
-	if look_mod != null and is_instance_valid(look_mod):
-		look_mod.yaw_rad = deg_to_rad(head_yaw_cur)
-		look_mod.pitch_rad = deg_to_rad(head_pitch_cur)
-		look_mod.roll_rad = deg_to_rad(head_roll_cur)
-
-	# 5. Spring-damped turntable orbit
-	if not touch_dragging:
+	# 6. Spring-damped turntable orbit (normalizes after 360° showcase spin)
+	if not touch_dragging and special_gesture_id != 4:
 		orbit_idle_sec += dt
 		if orbit_idle_sec > 5.5:
-			orbit_target_rad = _damp(orbit_target_rad, 0.0, 1.4, dt)
-	orbit_yaw_rad = _damp(orbit_yaw_rad, orbit_target_rad, 6.5, dt)
+			# Wrap shortest path back to 0 rad
+			orbit_target_rad = _damp(orbit_target_rad, 0.0, 1.5, dt)
+	orbit_yaw_rad = _damp(orbit_yaw_rad, orbit_target_rad, 5.5 if special_gesture_id == 4 else 6.5, dt)
+	if special_gesture_id != 4 and absf(orbit_yaw_rad) > PI and absf(orbit_target_rad) < 0.05:
+		orbit_yaw_rad = wrapf(orbit_yaw_rad, -PI, PI)
 	stage_turntable.rotation.y = orbit_yaw_rad
 
-	# 6. Smooth Cinematic Camera Dolly Zoom
+	# 7. Smooth Cinematic Camera Dolly Zoom
 	var goal_cam := Vector3(0.0, 1.22, 3.68)
 	var goal_look := Vector3(0.0, 1.10, 0.0)
-	match active_state:
-		"LISTENING":
-			goal_cam = Vector3(0.0, 1.30, 3.24)
-			goal_look = Vector3(0.0, 1.20, 0.0)
-		"SPEAKING":
-			goal_cam = Vector3(0.0, 1.28, 3.30 - voice_rms_smooth * 0.06)
-			goal_look = Vector3(0.0, 1.18, 0.0)
-		"THINKING":
-			goal_cam = Vector3(0.14, 1.24, 3.74)
-			goal_look = Vector3(0.0, 1.14, 0.0)
-		"HAPPY", "WAVING":
-			goal_cam = Vector3(0.0, 1.26, 3.44)
-			goal_look = Vector3(0.0, 1.16, 0.0)
+	if special_gesture_id == 3: # Curious Inspect close-up
+		goal_cam = Vector3(0.0, 1.34, 3.08)
+		goal_look = Vector3(0.0, 1.24, 0.0)
+	elif special_gesture_id == 1: # Hero Power-Up dramatic low angle
+		goal_cam = Vector3(0.0, 1.08, 3.45)
+		goal_look = Vector3(0.0, 1.22, 0.0)
+	else:
+		match active_state:
+			"LISTENING":
+				goal_cam = Vector3(0.0, 1.30, 3.24)
+				goal_look = Vector3(0.0, 1.20, 0.0)
+			"SPEAKING":
+				goal_cam = Vector3(0.0, 1.28, 3.30 - voice_rms_smooth * 0.06)
+				goal_look = Vector3(0.0, 1.18, 0.0)
+			"THINKING":
+				goal_cam = Vector3(0.14, 1.24, 3.74)
+				goal_look = Vector3(0.0, 1.14, 0.0)
+			"HAPPY", "WAVING":
+				goal_cam = Vector3(0.0, 1.26, 3.44)
+				goal_look = Vector3(0.0, 1.16, 0.0)
 
 	goal_cam.x += sin(elapsed_sec * 0.50) * 0.03
 	goal_cam.y += sin(elapsed_sec * 0.80) * 0.018
@@ -1018,8 +1084,110 @@ func _process(delta: float) -> void:
 	camera.position = cam_pos_cur
 	camera.look_at(cam_look_cur, Vector3.UP)
 
-	# 7. Update Iron Man J.A.R.V.I.S. Hologram Chamber & Subtle Studio Lights
+	# 8. Update Iron Man J.A.R.V.I.S. Hologram Chamber & True Studio Lights
 	_update_iron_man_hud_and_lights(dt)
+
+
+func _update_expressive_rig(dt: float) -> void:
+	if touch_look_hold_sec > 0.0:
+		touch_look_hold_sec = maxf(0.0, touch_look_hold_sec - dt)
+		touch_look_weight = _damp(touch_look_weight, 1.0, 8.0, dt)
+	else:
+		touch_look_weight = _damp(touch_look_weight, 0.0, 2.2, dt)
+
+	var tgt_hy := 0.0
+	var tgt_hp := 0.0
+	var tgt_hr := 0.0
+	var tgt_sp := 0.0
+	var tgt_sy := 0.0
+	var tgt_sh := 0.0
+
+	if procedural_enabled:
+		# Organic chest breathing always active
+		var breath := sin(elapsed_sec * 1.65)
+		tgt_sp = breath * 1.8
+
+		if special_gesture_id >= 0:
+			var gt := special_gesture_time
+			match special_gesture_id:
+				0: # Cheerful Wave Greeting
+					tgt_hr = 6.5 * sin(gt * 2.4)
+					tgt_hp = -3.0 + sin(gt * 4.5) * 2.5
+					tgt_sy = sin(gt * 2.0) * 4.0
+				1: # Hero Power-Up Charge
+					var charge := sin(clampf(gt / special_gesture_dur, 0.0, 1.0) * PI)
+					tgt_sp = -5.5 * charge
+					tgt_hp = -6.5 * charge
+					tgt_sh = 7.5 * charge
+				2: # Crisp Friendly Double-Nod
+					tgt_hp = sin(gt * 9.0) * 9.5 * maxf(0.0, 1.0 - gt * 0.45)
+					tgt_hr = 3.5
+				3: # Curious Tilt & Lean-In
+					tgt_hr = 10.5
+					tgt_hy = 8.0
+					tgt_sp = 4.2
+				4: # 360° Showcase Heroic Poise
+					tgt_sp = -2.5
+					tgt_hp = -2.0
+				5: # J.A.R.V.I.S. Tactical Radar Scan (left -> right)
+					tgt_hy = sin(gt * 2.3) * 15.5
+					tgt_hp = -2.5
+					tgt_sy = sin(gt * 2.3) * 5.0
+		else:
+			match active_state:
+				"IDLE":
+					match idle_mood_idx % 4:
+						0: # Calm Breathing & Organic Glance
+							tgt_hy = sin(elapsed_sec * 0.42) * 6.5 + sin(elapsed_sec * 1.03) * 2.2
+							tgt_hp = sin(elapsed_sec * 0.65) * 2.5
+						1: # Heroic Ready Stance
+							tgt_sp -= 2.4
+							tgt_hy = sin(elapsed_sec * 0.35) * 8.0
+							tgt_sh = 2.5
+						2: # Curious Inspection
+							tgt_hr = 6.0 * sin(elapsed_sec * 0.55)
+							tgt_hy = 6.0 + sin(elapsed_sec * 0.8) * 4.0
+							tgt_sp += 1.8
+						3: # Relaxed Conversational Sway
+							tgt_sy = sin(elapsed_sec * 0.50) * 3.5
+							tgt_hy = sin(elapsed_sec * 0.72) * 5.0
+				"LISTENING":
+					tgt_hy = sin(elapsed_sec * 0.85) * 4.0
+					tgt_hp = 2.8 + voice_rms_smooth * 4.2
+					tgt_hr = 4.8
+					tgt_sp += 2.5
+				"THINKING":
+					tgt_hy = 8.5 * sin(elapsed_sec * 0.62) + 3.0
+					tgt_hp = -5.5
+					tgt_hr = -3.5
+					tgt_sy = 3.0 * sin(elapsed_sec * 0.5)
+				"SPEAKING":
+					var e := 0.25 + voice_rms_smooth * 0.75
+					tgt_hp = sin(elapsed_sec * 5.2) * 4.8 * e + voice_rms_smooth * 3.2
+					tgt_hy = sin(elapsed_sec * 1.6) * 7.2 * e
+					tgt_hr = sin(elapsed_sec * 2.1) * 3.0 * e
+					tgt_sp += 1.6 + voice_rms_smooth * 2.6
+					tgt_sy = sin(elapsed_sec * 1.1) * 3.8 * e
+
+		if touch_look_weight > 0.005 and special_gesture_id < 0:
+			tgt_hy = lerpf(tgt_hy, touch_look_norm.x * 16.0, touch_look_weight * 0.85)
+			tgt_hp = lerpf(tgt_hp, touch_look_norm.y * 9.5, touch_look_weight * 0.80)
+			tgt_sy = lerpf(tgt_sy, touch_look_norm.x * 5.0, touch_look_weight * 0.60)
+
+	head_yaw_cur = _damp(head_yaw_cur, clampf(tgt_hy, -16.0, 16.0), 5.5, dt)
+	head_pitch_cur = _damp(head_pitch_cur, clampf(tgt_hp, -11.0, 11.0), 6.5, dt)
+	head_roll_cur = _damp(head_roll_cur, clampf(tgt_hr, -11.0, 11.0), 4.8, dt)
+	spine_pitch_cur = _damp(spine_pitch_cur, clampf(tgt_sp, -6.5, 6.5), 4.0, dt)
+	spine_yaw_cur = _damp(spine_yaw_cur, clampf(tgt_sy, -6.5, 6.5), 4.0, dt)
+	shoulder_lift_cur = _damp(shoulder_lift_cur, clampf(tgt_sh, -6.0, 8.0), 5.0, dt)
+
+	if rig_mod != null and is_instance_valid(rig_mod):
+		rig_mod.head_yaw = deg_to_rad(head_yaw_cur)
+		rig_mod.head_pitch = deg_to_rad(head_pitch_cur)
+		rig_mod.head_roll = deg_to_rad(head_roll_cur)
+		rig_mod.spine_pitch = deg_to_rad(spine_pitch_cur)
+		rig_mod.spine_yaw = deg_to_rad(spine_yaw_cur)
+		rig_mod.shoulder_lift = deg_to_rad(shoulder_lift_cur)
 
 
 func _maybe_transition_state() -> void:
@@ -1030,27 +1198,43 @@ func _maybe_transition_state() -> void:
 		return
 	active_state = desired_state
 	state_dwell_sec = 0.0
-	micro_idle_timer = 0.0
+	idle_mood_timer = 0.0
 	micro_idle_remaining = 0.0
-	_travel_to_state(active_state)
+	speak_variety_timer = 0.0
+	if special_gesture_id < 0:
+		_travel_to_state(active_state)
 
 
-func _tick_micro_idle(dt: float) -> void:
-	if not has_multi_clips or active_state != "IDLE":
+func _tick_rich_variety(dt: float) -> void:
+	if not has_multi_clips or special_gesture_id >= 0:
 		return
-	if micro_idle_remaining > 0.0:
-		micro_idle_remaining -= dt
-		if micro_idle_remaining <= 0.0:
-			_travel_to_state("IDLE")
-			micro_idle_timer = 0.0
-	else:
-		micro_idle_timer += dt
-		if micro_idle_timer >= 18.0:
-			var picks := ["CURIOUS", "THINKING", "HAPPY"]
-			var pick: String = picks[micro_idle_index % picks.size()]
-			micro_idle_index += 1
-			_travel_to_state(pick)
-			micro_idle_remaining = 2.6
+
+	# 1. Multi-Mood IDLE cycle + Micro-Idle full-body clip shift every 11-15s
+	if active_state == "IDLE":
+		if micro_idle_remaining > 0.0:
+			micro_idle_remaining -= dt
+			if micro_idle_remaining <= 0.0:
+				_travel_to_state("IDLE")
+				idle_mood_timer = 0.0
+		else:
+			idle_mood_timer += dt
+			if idle_mood_timer >= 11.5:
+				idle_mood_idx += 1
+				idle_mood_timer = 0.0
+				if idle_mood_idx % 2 == 0:
+					var picks := ["CURIOUS", "THINKING", "HAPPY", "WAVING"]
+					var pick: String = picks[(idle_mood_idx / 2) % picks.size()]
+					_travel_to_state(pick)
+					micro_idle_remaining = 2.8
+
+	# 2. Expressive Long-Speech Variety: alternate gestures during long AI answers!
+	elif active_state == "SPEAKING":
+		speak_variety_timer += dt
+		if speak_variety_timer >= 5.2:
+			speak_variety_timer = 0.0
+			speak_variety_idx += 1
+			var speak_cycle := ["SPEAKING", "HAPPY", "SPEAKING", "CURIOUS"]
+			_travel_to_state(speak_cycle[speak_variety_idx % speak_cycle.size()])
 
 
 func _travel_to_state(state_name: String) -> void:
@@ -1063,61 +1247,67 @@ func _travel_to_state(state_name: String) -> void:
 
 func _update_iron_man_hud_and_lights(dt: float) -> void:
 	var target_hud := theme_accent
-	var ring_spin := 0.32
-	match active_state:
-		"LISTENING":
-			target_hud = Color(0.08, 0.98, 0.65)
-			ring_spin = 0.85
-		"THINKING":
-			target_hud = Color(0.45, 0.55, 1.0)
-			ring_spin = 1.25
-		"SPEAKING":
-			target_hud = theme_accent.lerp(Color(0.28, 0.96, 1.0), 0.35)
-			ring_spin = 1.0 + voice_rms_smooth * 0.9
-		"HAPPY", "WAVING":
-			target_hud = Color(1.0, 0.78, 0.22)
-			ring_spin = 0.95
-		"ALERT", "SURPRISED":
-			target_hud = Color(1.0, 0.24, 0.20)
-			ring_spin = 1.65
+	var ring_spin := 0.34
+	var load_p := 1.0 if is_loading_async else 0.0
 
-	current_hud_color = current_hud_color.lerp(target_hud, 1.0 - exp(-4.5 * dt))
+	if special_gesture_id == 1: # Power-Up Charge gold-cyan surge!
+		target_hud = Color(1.0, 0.80, 0.22)
+		ring_spin = 2.4
+	elif special_gesture_id == 5: # Radar scan electric blue
+		target_hud = Color(0.20, 0.72, 1.0)
+		ring_spin = 1.6
+	else:
+		match active_state:
+			"LISTENING":
+				target_hud = Color(0.08, 0.98, 0.65)
+				ring_spin = 0.88
+			"THINKING":
+				target_hud = Color(0.45, 0.55, 1.0)
+				ring_spin = 1.30
+			"SPEAKING":
+				target_hud = theme_accent.lerp(Color(0.28, 0.96, 1.0), 0.35)
+				ring_spin = 1.05 + voice_rms_smooth * 0.95
+			"HAPPY", "WAVING":
+				target_hud = Color(1.0, 0.78, 0.22)
+				ring_spin = 1.0
+			"ALERT", "SURPRISED":
+				target_hud = Color(1.0, 0.24, 0.20)
+				ring_spin = 1.7
 
-	# Drive Iron Man J.A.R.V.I.S. Backdrop & Arc-Reactor Floor Shaders!
+	if is_loading_async:
+		ring_spin = 2.6
+
+	current_hud_color = current_hud_color.lerp(target_hud, 1.0 - exp(-4.8 * dt))
+
 	if hud_backdrop_mat != null:
 		hud_backdrop_mat.set_shader_parameter("hud_color", current_hud_color)
 		hud_backdrop_mat.set_shader_parameter("time_sec", elapsed_sec)
 		hud_backdrop_mat.set_shader_parameter("voice_energy", voice_rms_smooth)
+		hud_backdrop_mat.set_shader_parameter("loading_pulse", load_p)
 	if floor_hud_mat != null:
 		floor_hud_mat.set_shader_parameter("hud_color", current_hud_color)
 		floor_hud_mat.set_shader_parameter("time_sec", elapsed_sec)
 		floor_hud_mat.set_shader_parameter("voice_energy", voice_rms_smooth)
 
-	# Keep robot rim light 82% pure neutral white + 18% subtle HUD tint -> TRUE robot colors!
-	rim_light.light_color = Color(0.92, 0.95, 1.0).lerp(current_hud_color, 0.18)
-	rim_light.light_energy = _damp(rim_light.light_energy, 0.62 + voice_rms_smooth * 0.22, 6.0, dt)
+	# Keep robot studio rim light 88% neutral white -> 100% authentic Unicorn & Arcee colors!
+	rim_light.light_color = Color(0.92, 0.95, 1.0).lerp(current_hud_color, 0.12)
+	rim_light.light_energy = _damp(rim_light.light_energy, 0.62 + voice_rms_smooth * 0.20, 6.0, dt)
 	floor_glow_light.light_color = current_hud_color
-	floor_glow_light.light_energy = _damp(floor_glow_light.light_energy, 0.24 + voice_rms_smooth * 0.22, 6.0, dt)
+	floor_glow_light.light_energy = _damp(floor_glow_light.light_energy, 0.24 + voice_rms_smooth * 0.20, 6.0, dt)
 
-	# Spin & pulse physical 3D hologram pedestal rings
 	ring_outer.rotation.y += dt * ring_spin
 	ring_mid.rotation.y -= dt * ring_spin * 1.4
 	ring_inner.rotation.y += dt * ring_spin * 1.9
-	var pulse := 1.0 + voice_rms_smooth * 0.05 + sin(elapsed_sec * 2.0) * 0.01
+	var pulse := 1.0 + voice_rms_smooth * 0.055 + sin(elapsed_sec * 2.0) * 0.01
 	ring_inner.scale = Vector3(pulse, 0.22, pulse)
 
-	var ring_glow := 1.9 + voice_rms_smooth * 1.1
 	for rm in ring_mats:
 		rm.albedo_color = Color(current_hud_color.r, current_hud_color.g, current_hud_color.b, 0.88)
-		rm.emission = current_hud_color
-		rm.emission_energy_multiplier = ring_glow
 
 	if particle_mat != null:
-		particle_mat.albedo_color = Color(current_hud_color.r, current_hud_color.g, current_hud_color.b, 0.82)
-		particle_mat.emission = current_hud_color
-		particle_mat.emission_energy_multiplier = 2.0 + voice_rms_smooth * 1.2
+		particle_mat.albedo_color = Color(current_hud_color.r, current_hud_color.g, current_hud_color.b, 0.84)
 	if particles != null:
-		particles.speed_scale = 0.78 + voice_rms_smooth * 0.95
+		particles.speed_scale = 0.80 + voice_rms_smooth * 0.95 + load_p * 1.2
 
 
 # ---- Helpers ----

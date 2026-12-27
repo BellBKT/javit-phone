@@ -62,11 +62,11 @@ fun GodotAvatarView(
         }
     }
 
-    val loadKey = "${avatar.id}|${avatar.filePath ?: avatar.assetPath}|$modelReloadKey"
-    LaunchedEffect(loadKey) {
+    val loadKey = "${avatar.id}|${avatar.filePath ?: avatar.assetPath}"
+    LaunchedEffect(loadKey, modelReloadKey) {
         if (lastLoadKey.value != loadKey) {
             lastLoadKey.value = loadKey
-            BkGodotBridge.loadAvatar(avatar, tuning, forceReload = true)
+            BkGodotBridge.loadAvatar(avatar, tuning, forceReload = false)
         }
     }
 

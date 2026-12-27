@@ -1,5 +1,6 @@
-; Engine configuration file for BK Phone Main v2.0.0 Embedded 3D Stage
+; Engine configuration file for BK Phone Main v2.0.3 Embedded 3D Stage
 ; Compatible with Godot Engine 4.4.1 Android Library (GL Compatibility / OpenGL ES 3)
+; NOTE: msaa_3d=0 avoids Qualcomm Adreno 660 GLES3 MSAA+FBO vertical-flip & stall bug!
 
 config_version=5
 
@@ -18,7 +19,8 @@ window/handheld/orientation=1
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-anti_aliasing/quality/msaa_3d=2
-lights_and_shadows/directional_shadow/size=1024
-lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+anti_aliasing/quality/msaa_3d=0
+anti_aliasing/quality/screen_space_aa=0
 textures/vram_compression/import_etc2_astc=true
+lights_and_shadows/directional_shadow/size=1024
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=1

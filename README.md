@@ -1,4 +1,4 @@
-# 🤖 BK Phone Main — AI Robot Companion (`v2.0.0`)
+# 🤖 BK Phone Main — AI Robot Companion (`v2.0.3`)
 ### ระบบผู้ช่วยหุ่นยนต์ AI สไตล์ Iron Man J.A.R.V.I.S. (Android Phone Main + Godot 4.4 3D Engine + Multi-Satellite ESP32-S3)
 
 ย้ายสมอง AI หลักทั้งหมดมารันบนสมาร์ตโฟน Android 100% (ออกแบบและทดสอบจริงบน **Xiaomi 11T Pro** Wi-Fi-only แนวตั้ง) ขับเคลื่อนเวทีหุ่นยนต์ 3D ด้วย **Godot Engine 4.4** เต็มรูปแบบ เชื่อมต่อไร้สายกับ **บอร์ดรอง ESP32-S3 หลายตัวพร้อมกัน** (ทั้ง **ES3C28P 2.8"** และ **ESP32-S3 Super Mini + OLED**) ควบคุมบ้านอัจฉริยะ Tuya, รีโมต IR, กล้อง AI, กล้องเฝ้าบ้าน และตั้งค่า/อัปเดต OTA บอร์ดทุกตัวได้จากในแอพเดียว
@@ -7,7 +7,7 @@
 
 ---
 
-## 📱 ภาพรวมหน้าจอและการทำงานของแอพ BK (`v2.0.0`)
+## 📱 ภาพรวมหน้าจอและการทำงานของแอพ BK (`v2.0.3`)
 
 ![BK Phone Main v1.6.3 UI Showcase](docs/images/bk_app_features_guide.jpg)
 
@@ -18,12 +18,11 @@
 - **โบกมือผ่านหัวเครื่อง (Proximity Wave):** โบกมือเหนือเซ็นเซอร์หน้าจอมือถือเพื่อปลุกคุยหรือหยุดเสียงพูดทันที
 - **เครื่องมืออินเทอร์เน็ตสด (Live Web Tools):** พยากรณ์อากาศตามพิกัด **GPS จริง** (พร้อมป้ายอากาศบนหน้าโฮม), ราคาน้ำมันไทยวันนี้, ราคาทองคำไทยวันนี้, ข่าวล่าสุด, Wikipedia, ความจำระยะยาว (LTM), งานและตั้งเตือน (`AlarmManager`)
 
-### 2. เวทีหุ่นยนต์ 3D ระดับเกมด้วย Godot Engine 4.4 (รองรับหุ่นทั้ง 4 ตัวเต็มรูปแบบ!)
-- แสดงหุ่น `.glb` ทั้ง 4 ตัว (**BK ต้นฉบับ**, **Gundam Unicorn**, **Iron Man Hulkbuster**, **Arcee Prime**) บนเวที 3D ของ **Godot 4.4 (`gl_compatibility` + 4x MSAA + ACES Tonemap + Real HDR Glow/Bloom)** *(สลับกลับเป็น Filament แบบเบาได้ในหน้าตั้งค่า)*
-- **Automatic Seamless Loop Welder (แก้ปัญหากระตุกปลายคลิป 100%):** เชื่อมรอยต่อช่วงท้ายของทุกคลิปแอนิเมชัน Mixamo กลับไปเฟรมแรกด้วย Quaternion Slerp แบบ Smoothstep พร้อมล็อกแกน X/Z ของสะโพก (`Hips`) ไม่ให้ตัวหุ่นกระโดดหรือเลื่อนหลุดแท่นตอนสลับท่า
-- **Godot 4.4 `AnimationTree` (`StateMachine` 0.65s Cubic Cross-Fade + `CalmBlend`):** ผสมท่า `IDLE` เข้าไปช่วยประคองท่าที่เร็ว (เช่น `LISTENING` 42%) และปรับความเร็วอย่างนุ่มนวล ไม่มีอาการชักหรือตัดท่าฉับ
-- **Native `LookAtModifier3D` Chain (`Spine2` → `Neck` → `Head`):** แตะหรือลากนิ้วบนเวที 3D หุ่นจะหันศีรษะและคอสบตามองตามนิ้วจริง + พยักหน้าตามความดังเสียงพูด 24kHz สดๆ + ลากหมุนดูรอบตัวแบบมีแรงเฉื่อย
-- **เวทีโฮโลแกรม 3D สไตล์ Iron Man:** วงแหวนแสง 3D หมุนสวนทางกันใต้เท้าหุ่น 3 ชั้น + อนุภาคแสง **`GPUParticles3D`** ลอยขึ้นรอบตัว + ไฟ 4 ทิศทางเปลี่ยนสีและกระพริบตามเสียงพูด + เงาตกกระทบพื้นจริง + กล้อง 3D ซูมเข้าหาอย่างนุ่มนวลเวลาฟัง/คุย
+### 2. เวทีหุ่นยนต์ 3D Iron Man J.A.R.V.I.S. ด้วย Godot Engine 4.4
+- แสดงหุ่น `.glb` (**BK ต้นฉบับ**, **Gundam Unicorn**, **Arcee Prime**) บนเวที 3D ของ **Godot 4.4 (`gl_compatibility` Adreno-Safe + Async Thread Loader)** โหลดโมเดลขนาดใหญ่บนพื้นหลังไม่ค้างหน้าจอ *(สลับกลับเป็น Filament แบบเบาได้ในหน้าตั้งค่า)*
+- **Automatic Seamless Loop Welder + SLERP Continuity:** แก้การพลิกมุม Quaternion และเชื่อมรอยต่อช่วงท้ายทุกคลิป Mixamo กลับไปเฟรมแรกอย่างนุ่มนวล พร้อมล็อกแกน X/Z ของสะโพก (`Hips`)
+- **ท่าทางโต้ตอบหลากหลาย 12 รูปแบบ:** แตะหุ่นสลับเล่น **6 ท่าพิเศษ** (*โบกมือทักทาย · ชาร์จพลังฮีโร่ · พยักหน้า 2 จังหวะ · เอียงหัวสำรวจใกล้ชิด · หมุนโชว์ตัว 360° · สแกนเรดาร์ซ้าย-ขวา*) + **4 อารมณ์ยืนพัก IDLE** + สลับท่าอัตโนมัติระหว่างพูดประโยคยาว + หันหัวและคอมองสบตาตามนิ้วจริง
+- **เวทีโฮโลแกรม Iron Man J.A.R.V.I.S. + แสงสตูดิโอ PBR สีตรงต้นฉบับ:** ผนัง Hex-Grid เรืองแสง + วงแหวน J.A.R.V.I.S. หมุน 3 ชั้น + แท่น Arc Reactor ใต้เท้า + อนุภาค **`GPUParticles3D`** + ไฟสตูดิโอสีขาวเป็นกลางและ `ProceduralSkyMaterial` IBL ให้สีหุ่นคมสดไม่เพี้ยน!
 
 ### 3. กล้อง AI แนวตั้งเต็มจอ & โหมดกล้องเฝ้าบ้าน (Front Sentry Mode)
 - **กล้อง AI สด (Live Camera Vision):** แสดงภาพแนวตั้งเต็มเวทีกลาง (บังหุ่น 3D ได้เลย) หมุนภาพตรงอัตโนมัติทั้งกล้องหน้า-หลัง ลื่น ~4.5 fps พร้อมส่งให้ Gemini Live วิเคราะห์ 1 fps และมีปุ่มสลับกล้อง + ถ่ายเก็บไว้บนจอ
@@ -86,7 +85,7 @@
 
 | บอร์ด | โฟลเดอร์ซอร์สโค้ด | เฟิร์มแวร์ล่าสุด | ไฟล์สำหรับแฟลชครั้งแรก (`0x0`) | ไฟล์อัปเดตเฉพาะแอป (`0x10000`) | วิธีตั้งค่า & อัปเดต |
 |---|---|---|---|---|---|
-| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v2.0.0`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
+| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v2.0.3`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
 | **ESP32-S3 Super Mini + OLED 0.96"** *(Flash 4MB, PSRAM 2MB)* | `firmware/s3-supermini-satellite/` | **`v0.5.2`** | `BK-S3-SuperMini-v0.5.2-factory.bin` | `BK-S3-SuperMini-v0.5.2-app.bin` | ตั้งค่าผ่านแอพ BK ได้ทันที + **แฟลช USB-OTG จากมือถือ** (ดึงจาก Release เดียวกันอัตโนมัติ) |
 
 ### 2) ตารางต่อสายบอร์ดรอง ESP32-S3 Super Mini (`v0.5.2`)
@@ -126,9 +125,8 @@
 
 ### 🦾 โมเดลหุ่นยนต์ 3D (Sketchfab + Mixamo)
 - **Gundam Unicorn** — [Sketchfab (`1410ff9dd1c94807a00b8a0936170196`)](https://sketchfab.com/3d-models/gundam-unicorn-1410ff9dd1c94807a00b8a0936170196)
-- **Iron Man - Hulkbuster** โดย **RUBEN090909** — [Sketchfab (`4aa90228961a4eb9b2f286eed1c4a462`)](https://sketchfab.com/3d-models/iron-man-hulk-buster-4aa90228961a4eb9b2f286eed1c4a462)
 - **ARCEE PRIME // The Autobot Vanguard** โดย **Atahan3D** — [Sketchfab (`9053d6dc2a0745e0a00b35748ff7a9c0`)](https://sketchfab.com/3d-models/arcee-prime-the-autobot-vanguard-9053d6dc2a0745e0a00b35748ff7a9c0)
-- **Adobe Mixamo** — แอนิเมชัน 7 ท่าเคลื่อนไหวเต็มตัว (แปลงและรวมด้วย `FBX2glTF` + `@gltf-transform/core`)
+- **Adobe Mixamo** — แอนิเมชันเคลื่อนไหวเต็มตัว (แปลงและรวมด้วย `FBX2glTF` + `@gltf-transform/core`)
 
 ### 🛠️ ฮาร์ดแวร์ เฟิร์มแวร์ และโอเพนซอร์สต้นทาง
 - **[PersonalAIBot-ESP32](https://github.com/skyliner2008/PersonalAIBot-ESP32)** โดย `skyliner2008` — โครงสร้างฮาร์ดแวร์ ES3C28P, การตั้งค่าโคเดก ES8311 (`T208`) และแรงบันดาลใจระบบแฟลชจากแอพมือถือ
