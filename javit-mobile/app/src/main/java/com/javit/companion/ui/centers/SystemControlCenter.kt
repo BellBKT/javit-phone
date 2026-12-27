@@ -1037,6 +1037,7 @@ private fun HudCameraSettingsPage(
 
     val context = LocalContext.current
     val sentryPhotos by vm.sentryPhotos.collectAsState()
+    val sentryFront by vm.sentryFrontCamera.collectAsState()
     var previewPhoto by remember { mutableStateOf<File?>(null) }
 
     BkHudCard(active = visionOn || sentryOn, modifier = Modifier.fillMaxWidth()) {
@@ -1057,8 +1058,8 @@ private fun HudCameraSettingsPage(
                 Column(Modifier.weight(1f)) {
                     Text("โหมดกล้องเฝ้าบ้าน (Sentry Motion Detection)", color = BkColors.TextPrimary, fontSize = 13.sp)
                     Text(
-                        if (sentryOn) "🔴 กำลังเฝ้าตรวจความเคลื่อนไหว • เก็บภาพแล้ว ${sentryPhotos.size} รูป"
-                        else "ปิดอยู่ • เก็บภาพแล้ว ${sentryPhotos.size} รูป",
+                        if (sentryOn) "🔴 กำลังเฝ้าตรวจ (${if (sentryFront) "กล้องหน้า" else "กล้องหลัง"}) • เก็บภาพแล้ว ${sentryPhotos.size} รูป"
+                        else "ปิดอยู่ (${if (sentryFront) "กล้องหน้า" else "กล้องหลัง"}) • เก็บภาพแล้ว ${sentryPhotos.size} รูป",
                         fontSize = 11.sp,
                         color = if (sentryOn) BkColors.Crimson else BkColors.TextSecondary
                     )
@@ -1066,6 +1067,21 @@ private fun HudCameraSettingsPage(
                 Switch(
                     checked = sentryOn,
                     onCheckedChange = { on -> requireCamera { vm.setSentryEnabled(on) } }
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = sentryFront,
+                    onClick = { vm.setSentryFrontCamera(true) },
+                    label = { Text("กล้องหน้า (แนะนำเวลาตั้งจอ)", fontSize = 11.sp, maxLines = 1) },
+                    modifier = Modifier.weight(1.2f)
+                )
+                FilterChip(
+                    selected = !sentryFront,
+                    onClick = { vm.setSentryFrontCamera(false) },
+                    label = { Text("กล้องหลัง", fontSize = 11.sp, maxLines = 1) },
+                    modifier = Modifier.weight(0.8f)
                 )
             }
 

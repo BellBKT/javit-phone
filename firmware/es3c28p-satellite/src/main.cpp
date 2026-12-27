@@ -7,7 +7,7 @@
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "1.6.0";
+constexpr const char* kFwVersion = "1.6.1";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
@@ -42,6 +42,7 @@ constexpr int kPinI2sDout  = 8;   // MCU -> ES8311 (speaker)
 constexpr int kPinPaEn     = 1;   // Active LOW!
 constexpr int kPinBootBtn  = 0;
 constexpr int kPinExtBtn   = 21;  // Free Expansion GPIO 21 (EXP_GPIO_4): wire button GPIO 21 <-> GND (Active LOW, internal pull-up)
+constexpr int kPinTouchInt = 17;  // FT6336G Interrupt (Active LOW, internal pull-up)
 constexpr int kPinTouchRst = 18;
 constexpr int kPinLcdBl    = 45;
 
@@ -157,6 +158,8 @@ static volatile bool     otaInProgress = false;
 static volatile bool     displayReconfigPending = false;
 static volatile bool     weatherRefreshNow = false;
 static volatile bool     ntpStarted = false;
+static volatile bool     forceHudRedraw = false;
+static volatile bool     touchPresent = false;
 static volatile uint32_t rebootAtMs = 0;
 static volatile uint32_t lastActivityMs = 0;
 static uint8_t           appliedPwm = 255;
@@ -318,8 +321,29 @@ static void setPaEnabled(bool on) {
     digitalWrite(kPinPaEn, on ? LOW : HIGH); // Active LOW on ES3C28P FM8002E!
 }
 
-// ---- Capacitive Touch (FT6336G 0x38) ----
+// ---- Capacitive Touch (FT6336G 0x38 + Hardware INT GPIO 17) ----
+static bool initTouchFt6336() {
+    pinMode(kPinTouchRst, OUTPUT);
+    digitalWrite(kPinTouchRst, LOW);
+    delay(15);
+    digitalWrite(kPinTouchRst, HIGH);
+    delay(300); // FT6336G datasheet requires ~300ms boot time after reset!
+    pinMode(kPinTouchInt, INPUT_PULLUP);
+    xSemaphoreTake(i2cMtx, portMAX_DELAY);
+    Wire.beginTransmission(kFt6336Addr);
+    bool ok = (Wire.endTransmission() == 0);
+    xSemaphoreGive(i2cMtx);
+    touchPresent = ok;
+    Serial.printf("[Touch] FT6336G %s (addr=0x%02X INT=GP%d RST=GP%d)\n",
+                  ok ? "FOUND" : "NOT FOUND", kFt6336Addr, kPinTouchInt, kPinTouchRst);
+    return ok;
+}
+
 static bool isScreenTouched() {
+    if (!touchPresent) return false;
+    // Fast hardware interrupt check (Active LOW while finger is down)
+    if (digitalRead(kPinTouchInt) == LOW) return true;
+    uint8_t d[5] = {0};
     xSemaphoreTake(i2cMtx, portMAX_DELAY);
     Wire.beginTransmission(kFt6336Addr);
     Wire.write(0x02);
@@ -327,10 +351,12 @@ static bool isScreenTouched() {
         xSemaphoreGive(i2cMtx);
         return false;
     }
-    Wire.requestFrom((int)kFt6336Addr, 1);
-    uint8_t pts = Wire.available() ? (Wire.read() & 0x0F) : 0;
+    int got = Wire.requestFrom((int)kFt6336Addr, 5);
+    for (int i = 0; i < got && i < 5; i++) d[i] = (uint8_t)Wire.read();
     xSemaphoreGive(i2cMtx);
-    return pts > 0;
+    if (got < 5) return false;
+    uint8_t pts = d[0] & 0x0F;
+    return (pts >= 1 && pts <= 2);
 }
 
 // ---- UDP Helpers (thread-safe across micTask & loop) ----
@@ -778,6 +804,7 @@ static String buildStatusJson() {
     j += "\"fw\":\"" + String(kFwVersion) + "\",";
     j += "\"name\":\"" + jsonEscape(cfg.boardName) + "\",";
     j += "\"ota\":true,";
+    j += "\"touch\":" + String(touchPresent ? "true" : "false") + ",";
     j += "\"ap\":" + String(state == SatState::SetupAp ? "true" : "false") + ",";
     j += "\"wifi\":" + String(wUp ? "true" : "false") + ",";
     j += "\"ssid\":\"" + jsonEscape(cfg.ssid) + "\",";
@@ -1348,7 +1375,8 @@ static void drawClassicHud() {
     uint32_t now = millis();
     const bool screensaver = isScreensaverActive();
     uint32_t minGap = screensaver ? 350 : ((state == SatState::Speaking) ? 90 : 55);
-    if (now - lastDrawMs < minGap) return;
+    if (!forceHudRedraw && now - lastDrawMs < minGap) return;
+    forceHudRedraw = false;
     lastDrawMs = now;
 
     const int W = canvas.width();
@@ -1524,13 +1552,12 @@ void setup() {
     setPaEnabled(false);
     pinMode(kPinBootBtn, INPUT_PULLUP);
     pinMode(kPinExtBtn, INPUT_PULLUP);
-    pinMode(kPinTouchRst, OUTPUT);
-    digitalWrite(kPinTouchRst, LOW); delay(10); digitalWrite(kPinTouchRst, HIGH); delay(50);
 
     i2cMtx = xSemaphoreCreateMutex();
     udpMtx = xSemaphoreCreateMutex();
     wxMtx  = xSemaphoreCreateMutex();
     Wire.begin(kPinI2cSda, kPinI2cScl, 400000);
+    initTouchFt6336();
 
     loadConfig();
     lastActivityMs = millis();
@@ -1676,20 +1703,31 @@ void loop() {
         saveConfig();
         ESP.restart();
     }
-    bool triggered = ((!btn && prevBtn && now - btnDownMs < 2000) || (touch && !prevTouch)) && (now - lastTapMs > 450);
-    if (triggered) {
-        lastActivityMs = now;
-        updateDynamicBrightness(true);
-    }
-    if (triggered && mainIp != IPAddress(0, 0, 0, 0)) {
+
+    const bool touchEdge = (touch && !prevTouch) && (now - lastTapMs > 300);
+    const bool bootEdge  = (!btn && prevBtn && now - btnDownMs < 2000) && (now - lastTapMs > 400);
+
+    if (touchEdge && isScreensaverActive()) {
+        // First tap on Clock+Weather screensaver -> WAKE immediately to Classic Robot Face!
         lastTapMs = now;
-        if (micStreaming) stopTalking();
-        else if (state == SatState::Speaking) {
-            spkRing.clear();
-            sendCtrl(CTRL_INTERRUPT);
-            state = SatState::Idle;
-        } else {
-            startTalking(true);
+        lastActivityMs = now;
+        forceHudRedraw = true;
+        updateDynamicBrightness(true);
+        Serial.println("[Touch] Woke from Clock Screensaver");
+    } else if ((touchEdge || bootEdge)) {
+        lastTapMs = now;
+        lastActivityMs = now;
+        forceHudRedraw = true;
+        updateDynamicBrightness(true);
+        if (mainIp != IPAddress(0, 0, 0, 0)) {
+            if (micStreaming) stopTalking();
+            else if (state == SatState::Speaking) {
+                spkRing.clear();
+                sendCtrl(CTRL_INTERRUPT);
+                state = SatState::Idle;
+            } else {
+                startTalking(true);
+            }
         }
     }
     prevBtn = btn;

@@ -86,6 +86,10 @@ class BkCameraEngine(
     private val _useFrontCamera = MutableStateFlow(false)
     val useFrontCamera: StateFlow<Boolean> = _useFrontCamera.asStateFlow()
 
+    /** Sentry Mode defaults to FRONT camera so a phone standing screen-out watches the room instead of the wall! */
+    private val _sentryUseFrontCamera = MutableStateFlow(true)
+    val sentryUseFrontCamera: StateFlow<Boolean> = _sentryUseFrontCamera.asStateFlow()
+
     private val _lastPreviewJpeg = MutableStateFlow<ByteArray?>(null)
     val lastPreviewJpeg: StateFlow<ByteArray?> = _lastPreviewJpeg.asStateFlow()
 
@@ -101,6 +105,8 @@ class BkCameraEngine(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
+    @Volatile private var openedFrontFacing: Boolean? = null
+    @Volatile private var cameraOpenedMs: Long = 0L
     @Volatile private var sensorOrientationDeg: Int = 90
     @Volatile private var manualSnapPending: Boolean = false
     private var lastPreviewMs = 0L
@@ -114,10 +120,25 @@ class BkCameraEngine(
 
     fun publicGalleryPathLabel(): String = "Pictures/$SENTRY_GALLERY_FOLDER"
 
+    /** Resolves which lens should be active: Vision's choice while Vision is on, otherwise Sentry's choice (default Front!). */
+    fun desiredFrontFacing(): Boolean =
+        if (_visionActive.value) _useFrontCamera.value else _sentryUseFrontCamera.value
+
+    fun setSentryFrontCamera(front: Boolean) {
+        if (_sentryUseFrontCamera.value == front) return
+        _sentryUseFrontCamera.value = front
+        prevLuma = null
+        if (_sentryActive.value && !_visionActive.value) {
+            syncCameraState()
+        }
+        log?.info("SENTRY", "Sentry camera switched to ${if (front) "FRONT" else "BACK"}")
+    }
+
     fun setVisionActive(enabled: Boolean): Boolean {
         if (enabled && !hasCameraPermission()) return false
         _visionActive.value = enabled
         if (!enabled) _lastPreviewJpeg.value = null
+        prevLuma = null
         syncCameraState()
         log?.info("CAM", if (enabled) "Live Camera Vision ON (Portrait)" else "Live Camera Vision OFF")
         return true
@@ -128,7 +149,8 @@ class BkCameraEngine(
         _sentryActive.value = enabled
         prevLuma = null
         syncCameraState()
-        log?.info("SENTRY", if (enabled) "Sentry Motion Mode ARMED -> Pictures/$SENTRY_GALLERY_FOLDER" else "Sentry Motion Mode DISARMED")
+        val lens = if (desiredFrontFacing()) "FRONT" else "BACK"
+        log?.info("SENTRY", if (enabled) "Sentry Motion Mode ARMED ($lens) -> Pictures/$SENTRY_GALLERY_FOLDER" else "Sentry Motion Mode DISARMED")
         return true
     }
 
@@ -189,8 +211,13 @@ class BkCameraEngine(
     private fun syncCameraState() {
         synchronized(lock) {
             val need = _visionActive.value || _sentryActive.value || manualSnapPending
+            val wantFront = desiredFrontFacing()
             if (!need) {
                 closeCameraLocked()
+            } else if (cameraDevice != null && openedFrontFacing != wantFront) {
+                // Lens changed (e.g. Sentry uses FRONT while Vision uses BACK) -> reopen cleanly
+                closeCameraLocked()
+                openCameraLocked()
             } else if (cameraDevice == null) {
                 openCameraLocked()
             }
@@ -201,16 +228,19 @@ class BkCameraEngine(
     private fun openCameraLocked() {
         if (!hasCameraPermission()) return
         val mgr = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
-        val wantFacing = if (_useFrontCamera.value) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        val wantFront = desiredFrontFacing()
+        val wantFacing = if (wantFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
         val camId = runCatching {
             mgr.cameraIdList.firstOrNull { id ->
                 mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == wantFacing
             } ?: mgr.cameraIdList.firstOrNull()
         }.getOrNull() ?: return
 
+        openedFrontFacing = wantFront
+        cameraOpenedMs = System.currentTimeMillis()
         sensorOrientationDeg = runCatching {
             mgr.getCameraCharacteristics(camId).get(CameraCharacteristics.SENSOR_ORIENTATION)
-        }.getOrNull() ?: if (_useFrontCamera.value) 270 else 90
+        }.getOrNull() ?: if (wantFront) 270 else 90
 
         val ht = HandlerThread("bk-cam2").apply { start() }
         val h = Handler(ht.looper)
@@ -304,12 +334,13 @@ class BkCameraEngine(
         val luma = ByteArray(yBuf.remaining())
         yBuf.get(luma)
 
+        val isFront = openedFrontFacing ?: desiredFrontFacing()
         val rotDeg = MotionDiffDetector.computePortraitRotationDeg(
             sensorOrientationDeg = sensorOrientationDeg,
             displayRotationDeg = 0,
-            isFrontCamera = _useFrontCamera.value
+            isFrontCamera = isFront
         )
-        val mirror = _useFrontCamera.value
+        val mirror = isFront
 
         var portraitJpeg: ByteArray? = null
         fun ensurePortraitJpeg(quality: Int): ByteArray? {
@@ -350,15 +381,20 @@ class BkCameraEngine(
 
         if (needSentry) {
             lastSentryCheckMs = now
-            val delta = MotionDiffDetector.computeMeanDelta(prevLuma, luma, step = 12)
-            prevLuma = luma
-            if (delta >= 14.0f && now - lastSentryTriggerMs >= 10_000L) {
-                lastSentryTriggerMs = now
-                val snap = ensurePortraitJpeg(80)
-                if (snap != null) {
-                    saveSentrySnapshot(snap)?.let { file ->
-                        log?.info("SENTRY", "Motion detected (delta=${delta.toInt()}) -> Pictures/$SENTRY_GALLERY_FOLDER/${file.name}")
-                        onSentryMotion(file)
+            // Skip first 3s after camera open so Auto-Exposure ramp-up never causes false motion alerts!
+            if (now - cameraOpenedMs < SENTRY_AE_WARMUP_MS) {
+                prevLuma = luma
+            } else {
+                val delta = MotionDiffDetector.computeMeanDelta(prevLuma, luma, step = 12)
+                prevLuma = luma
+                if (delta >= 14.0f && now - lastSentryTriggerMs >= 10_000L) {
+                    lastSentryTriggerMs = now
+                    val snap = ensurePortraitJpeg(80)
+                    if (snap != null) {
+                        saveSentrySnapshot(snap)?.let { file ->
+                            log?.info("SENTRY", "Motion detected (delta=${delta.toInt()}) -> Pictures/$SENTRY_GALLERY_FOLDER/${file.name}")
+                            onSentryMotion(file)
+                        }
                     }
                 }
             }
@@ -418,6 +454,7 @@ class BkCameraEngine(
 
     companion object {
         const val SENTRY_GALLERY_FOLDER = "BK-Sentry"
+        const val SENTRY_AE_WARMUP_MS = 3_000L
     }
 
     private fun yuv420ToJpeg(image: Image, yBytes: ByteArray, quality: Int): ByteArray? = runCatching {
@@ -478,6 +515,7 @@ class BkCameraEngine(
         runCatching { thread?.quitSafely() }
         thread = null
         handler = null
+        openedFrontFacing = null
         prevLuma = null
     }
 }
