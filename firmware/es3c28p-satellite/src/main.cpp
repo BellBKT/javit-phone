@@ -38,6 +38,7 @@ constexpr int kPinI2sWs    = 7;
 constexpr int kPinI2sDout  = 8;   // MCU -> ES8311 (speaker)
 constexpr int kPinPaEn     = 1;   // Active LOW!
 constexpr int kPinBootBtn  = 0;
+constexpr int kPinExtBtn   = 21;  // Free Expansion GPIO 21 (EXP_GPIO_4): wire button GPIO 21 <-> GND (Active LOW, internal pull-up)
 constexpr int kPinTouchRst = 18;
 constexpr int kPinLcdBl    = 45;
 
@@ -671,7 +672,7 @@ static void drawClassicHud() {
     canvas.setTextSize(1);
     canvas.drawString(btnLabel, 120, 274);
     canvas.setTextColor(0x94A3B8);
-    canvas.drawString("Touch Screen or BOOT Key", 120, 293);
+    canvas.drawString("GPIO21 / Touch / BOOT", 120, 293);
 
     canvas.pushSprite(0, 0);
 }
@@ -684,6 +685,7 @@ void setup() {
     pinMode(kPinPaEn, OUTPUT);
     setPaEnabled(false);
     pinMode(kPinBootBtn, INPUT_PULLUP);
+    pinMode(kPinExtBtn, INPUT_PULLUP);
     pinMode(kPinTouchRst, OUTPUT);
     digitalWrite(kPinTouchRst, LOW); delay(10); digitalWrite(kPinTouchRst, HIGH); delay(50);
 
@@ -797,9 +799,43 @@ void loop() {
         startTalking(true);
     }
 
-    // Big Touch Button OR Physical BOOT Button (short press = Talk/Stop, 5s hold = Reset Wi-Fi)
+    // External Physical Push-Button on free GPIO 21 (GPIO 21 <-> GND, Active LOW):
+    // - Short press (<450ms): toggle Talk (Auto-VAD) or interrupt AI speaking
+    // - Hold (>450ms): Push-to-Talk (speaks while held, releases to send immediately!)
+    static uint32_t lastTapMs = 0;
+    static bool prevExtBtn = false;
+    static uint32_t extDownMs = 0;
+    static bool extStartedTalk = false;
+    bool extBtn = (digitalRead(kPinExtBtn) == LOW);
+    if (extBtn && !prevExtBtn && (now - lastTapMs > 250)) {
+        extDownMs = now;
+        lastTapMs = now;
+        if (mainIp != IPAddress(0, 0, 0, 0)) {
+            if (micStreaming) {
+                stopTalking();
+                extStartedTalk = false;
+            } else if (state == SatState::Speaking) {
+                spkRing.clear();
+                sendCtrl(CTRL_INTERRUPT);
+                state = SatState::Idle;
+                extStartedTalk = false;
+            } else {
+                startTalking(true);
+                extStartedTalk = true;
+            }
+        }
+    } else if (!extBtn && prevExtBtn) {
+        // Released after holding > 450ms -> Push-to-Talk release finishes turn immediately!
+        if (extStartedTalk && micStreaming && (now - extDownMs > 450)) {
+            stopTalking();
+        }
+        extStartedTalk = false;
+    }
+    prevExtBtn = extBtn;
+
+    // Physical BOOT Button (short press = Talk/Stop, 5s hold = Reset Wi-Fi) + 2.8" Touch Tap
     static bool prevTouch = false, prevBtn = false;
-    static uint32_t btnDownMs = 0, lastTapMs = 0;
+    static uint32_t btnDownMs = 0;
     bool btn = (digitalRead(kPinBootBtn) == LOW);
     bool touch = isScreenTouched();
 
