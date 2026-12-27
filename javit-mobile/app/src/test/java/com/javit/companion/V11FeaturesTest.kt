@@ -208,4 +208,35 @@ class V11FeaturesTest {
         assertEquals(BkScreen.NightStand, BkScreenParser.parse("โหมดกลางคืน"))
         assertEquals(BkScreen.NightStand, BkScreenParser.parse("นาฬิกาตั้งโต๊ะ"))
     }
+
+    @Test fun cinemaHeroHomeLayoutSettingsDefaultAndPersistCleanly() {
+        val dir = Files.createTempDirectory("bk-cinema").toFile()
+        try {
+            val store = BkSettingsStore(AtomicFileStore(File(dir, "bk_settings.json")))
+            val def = store.load()
+            assertTrue(def.homeCinemaLayout)
+            assertEquals(34, def.homeGlassAlphaPct)
+            assertFalse(def.homeShowQuickDock)
+            assertFalse(def.homeShowFavoriteApps)
+            assertTrue(def.homeTranscriptAutoHide)
+
+            store.update {
+                it.copy(
+                    homeCinemaLayout = false,
+                    homeGlassAlphaPct = 120, // should clamp to 85
+                    homeShowQuickDock = true,
+                    homeShowFavoriteApps = true,
+                    homeTranscriptAutoHide = false
+                )
+            }
+            val reloaded = BkSettingsStore(AtomicFileStore(File(dir, "bk_settings.json"))).load()
+            assertFalse(reloaded.homeCinemaLayout)
+            assertEquals(85, reloaded.homeGlassAlphaPct)
+            assertTrue(reloaded.homeShowQuickDock)
+            assertTrue(reloaded.homeShowFavoriteApps)
+            assertFalse(reloaded.homeTranscriptAutoHide)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

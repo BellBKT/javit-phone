@@ -261,71 +261,267 @@ fun BkHome(
     }
 
     var dragAccum by remember { mutableFloatStateOf(0f) }
+    val glassAlpha = (settings.homeGlassAlphaPct.coerceIn(0, 85) / 100f)
+    val glassBg = Color(0xFF040F22).copy(alpha = glassAlpha)
+    val glassBorder = pal.primary.copy(alpha = (0.16f + glassAlpha * 0.62f).coerceIn(0.16f, 0.65f))
+    val godotStageActive = settings.useGodot3d && visible && !settings.avatarFaceMode && !visionActive
+
+    val showTranscript = !settings.homeTranscriptAutoHide ||
+        !hasKey ||
+        liveSpeaking ||
+        isLiveConnecting ||
+        busy ||
+        (isLiveReady && transcriptIn.isNotEmpty()) ||
+        notice.isNotEmpty()
+
+    var lastShownCard by remember { mutableStateOf<com.javit.companion.core.web.LiveHudCard?>(null) }
+    if (liveCard != null) lastShownCard = liveCard
 
     BkCyberBackground(
-        modifier = Modifier.pointerInput(Unit) {
-            detectVerticalDragGestures(
-                onDragStart = { dragAccum = 0f },
-                onVerticalDrag = { _, dragAmount ->
-                    dragAccum += dragAmount
-                    if (dragAccum < -110f) {
-                        dragAccum = 0f
-                        onApps()
-                    }
+        modifier = Modifier.fillMaxSize()
+    ) {
+        // ---- LAYER 0: Full-Bleed 100% Edge-to-Edge 3D Stage (Cinema Hero 86%!) ----
+        // Keeping GodotAvatarView permanently mounted at root prevents any SurfaceView/Fragment recreation!
+        if (settings.useGodot3d) {
+            GodotAvatarView(
+                avatar = selectedAvatar,
+                tuning = avatarTuning,
+                targetState = anim,
+                voiceRms = voiceRms,
+                accent = accent,
+                modelReloadKey = reloadKey,
+                active = godotStageActive,
+                onTapAvatar = { vm.onTapAvatar3d() },
+                onAvatarLoaded = { vm.onAvatarLoaded(it) },
+                modifier = if (settings.homeCinemaLayout) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(top = 128.dp, bottom = 216.dp)
                 }
             )
+        } else if (!visionActive && !settings.avatarFaceMode) {
+            Box(
+                modifier = if (settings.homeCinemaLayout) Modifier.fillMaxSize()
+                else Modifier.fillMaxSize().safeDrawingPadding().padding(top = 128.dp, bottom = 216.dp)
+            ) {
+                BkHoloRing(
+                    accent = accent,
+                    fast = liveSpeaking || busy || isLiveConnecting,
+                    rmsLevel = voiceRms,
+                    waveActive = isLiveReady || liveSpeaking || busy,
+                    modifier = Modifier.fillMaxSize()
+                )
+                FilamentAvatarView(
+                    avatar = selectedAvatar,
+                    tuning = avatarTuning,
+                    targetState = anim,
+                    voiceRms = voiceRms,
+                    modelReloadKey = reloadKey,
+                    active = visible && !settings.avatarFaceMode && !visionActive,
+                    onTapAvatar = { vm.onTapAvatar3d() },
+                    onAvatarLoaded = { vm.onAvatarLoaded(it) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
-    ) {
+
+        // ---- LAYER 1: Close-Up Visor Face OR Portrait Live AI Camera Viewfinder ----
+        if (!visionActive && settings.avatarFaceMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(top = 118.dp, bottom = 104.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BkHoloRing(
+                    accent = accent,
+                    fast = liveSpeaking || busy || isLiveConnecting,
+                    rmsLevel = voiceRms,
+                    waveActive = isLiveReady || liveSpeaking || busy,
+                    modifier = Modifier.fillMaxSize()
+                )
+                BkCloseUpVisorFace(
+                    animState = anim,
+                    accent = accent,
+                    voiceRms = voiceRms,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else if (visionActive) {
+            val previewBmp = remember(cameraPreview) {
+                cameraPreview?.let { bytes ->
+                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                }
+            }
+            BkHudCard(
+                active = true,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(top = 118.dp, bottom = 102.dp, start = 10.dp, end = 10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF030A16))
+                ) {
+                    if (previewBmp != null) {
+                        Image(
+                            bitmap = previewBmp,
+                            contentDescription = "Live AI Camera",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Column(
+                            Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(color = pal.primary, modifier = Modifier.size(32.dp), strokeWidth = 2.dp)
+                            Text("กำลังเปิดกล้อง AI แนวตั้ง...", color = pal.primary, fontSize = 13.sp)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .background(Color(0xA6030C1A))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(Modifier.size(9.dp).clip(CircleShape).background(BkColors.Crimson))
+                            Text(
+                                "AI VISION LIVE · ${if (cameraFrontFacing) "กล้องหน้า" else "กล้องหลัง"}",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+                        Surface(
+                            color = Color(0xCCDC2626),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.clickable { vm.toggleCameraVision() }
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "ปิดกล้อง", tint = Color.White, modifier = Modifier.size(14.dp))
+                                Text("ปิดกล้อง", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(Color(0xB8030C1A))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { vm.toggleCameraFacing() },
+                            border = BorderStroke(1.dp, pal.primary),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Cameraswitch, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("สลับกล้อง", color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { vm.captureSentrySnapshotNow() },
+                            border = BorderStroke(1.dp, BkColors.Emerald),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = BkColors.Emerald, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ถ่ายเก็บไว้", color = BkColors.Emerald, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- LAYER 2: Top Floating Frosted-Glass Overlay (Y≈4% Compact Clock + 3 Arc Gauges · Y≈13% Mode Pills) ----
         Column(
-            Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // ---- 1. Top J.A.R.V.I.S. Telemetry Header (Clock + GPS Weather + Arc Gauges) ----
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                // Compact translucent Clock + Date + GPS Weather badge (X=4%, Y=4%)
+                Surface(
+                    color = glassBg,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, glassBorder),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
-                        Text(
-                            "${settings.agentName.uppercase()} // $stateLabel",
-                            color = accent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.1.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        SimpleDateFormat("HH:mm:ss", Locale.US).format(now),
-                        fontSize = 29.sp,
-                        fontWeight = FontWeight.Light,
-                        letterSpacing = 1.4.sp,
-                        color = BkColors.TextPrimary
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            SimpleDateFormat("EEE d MMM", Locale("th", "TH")).format(now),
-                            fontSize = 11.sp,
-                            color = BkColors.TextSecondary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+                            Text(
+                                "${settings.agentName.uppercase()} // $stateLabel",
+                                color = accent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text(
+                                SimpleDateFormat(if (settings.homeCinemaLayout) "HH:mm" else "HH:mm:ss", Locale.US).format(now),
+                                fontSize = if (settings.homeCinemaLayout) 22.sp else 26.sp,
+                                fontWeight = FontWeight.Light,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 1.0.sp,
+                                color = BkColors.TextPrimary
+                            )
+                            Text(
+                                SimpleDateFormat("EEE d MMM", Locale("th", "TH")).format(now),
+                                fontSize = 10.sp,
+                                color = BkColors.TextSecondary,
+                                modifier = Modifier.padding(bottom = 3.dp)
+                            )
+                        }
                         if (homeWeather.isNotEmpty()) {
                             Text(
                                 homeWeather,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 color = BkColors.Emerald,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -346,53 +542,67 @@ fun BkHome(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BkTelemetryGauge(
-                        label = if (telemetry.charging) "CHG" else "PWR",
-                        valueText = "${telemetry.batteryPct}%",
-                        fraction = telemetry.batteryPct / 100f,
-                        accent = if (telemetry.batteryPct <= 20) BkColors.Crimson else BkColors.Cyan
-                    )
-                    BkTelemetryGauge(
-                        label = "RAM",
-                        valueText = String.format(Locale.US, "%.1fG", telemetry.freeRamGb),
-                        fraction = (telemetry.freeRamGb / telemetry.totalRamGb).coerceIn(0f, 1f),
-                        accent = BkColors.Sky
-                    )
-                    BkTelemetryGauge(
-                        label = if (isLiveReady && liveLatencyMs > 0) "LIVE" else "WIFI",
-                        valueText = when {
-                            isLiveReady && liveLatencyMs in 1..9999 -> "${liveLatencyMs}m"
-                            !telemetry.wifiConnected -> "OFF"
-                            telemetry.wifiPct >= 0 -> "${telemetry.wifiPct}%"
-                            else -> "ON"
-                        },
-                        fraction = when {
-                            isLiveReady -> 1f
-                            !telemetry.wifiConnected -> 0.05f
-                            telemetry.wifiPct >= 0 -> telemetry.wifiPct / 100f
-                            else -> 0.9f
-                        },
-                        accent = if (isLiveReady || telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
-                    )
+                Spacer(Modifier.width(8.dp))
+
+                // 3 Circular Arc Gauges (PWR / RAM / WIFI) in frosted glass cluster (X=49%, Y=4%)
+                Surface(
+                    color = glassBg,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, glassBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BkTelemetryGauge(
+                            label = if (telemetry.charging) "CHG" else "PWR",
+                            valueText = "${telemetry.batteryPct}%",
+                            fraction = telemetry.batteryPct / 100f,
+                            accent = if (telemetry.batteryPct <= 20) BkColors.Crimson else BkColors.Cyan
+                        )
+                        BkTelemetryGauge(
+                            label = "RAM",
+                            valueText = String.format(Locale.US, "%.1fG", telemetry.freeRamGb),
+                            fraction = (telemetry.freeRamGb / telemetry.totalRamGb).coerceIn(0f, 1f),
+                            accent = BkColors.Sky
+                        )
+                        BkTelemetryGauge(
+                            label = if (isLiveReady && liveLatencyMs > 0) "LIVE" else "WIFI",
+                            valueText = when {
+                                isLiveReady && liveLatencyMs in 1..9999 -> "${liveLatencyMs}m"
+                                !telemetry.wifiConnected -> "OFF"
+                                telemetry.wifiPct >= 0 -> "${telemetry.wifiPct}%"
+                                else -> "ON"
+                            },
+                            fraction = when {
+                                isLiveReady -> 1f
+                                !telemetry.wifiConnected -> 0.05f
+                                telemetry.wifiPct >= 0 -> telemetry.wifiPct / 100f
+                                else -> 0.9f
+                            },
+                            accent = if (isLiveReady || telemetry.wifiConnected) BkColors.Emerald else BkColors.Amber
+                        )
+                    }
                 }
             }
 
-            // ---- 2. Tactical Status & Mode Strip ----
+            // Horizontal Mode Pills Strip (X=4%, Y=13%, translucent Glass)
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 item {
                     HudPill(
                         text = when {
                             isLiveReady -> "Gemini Live: เปิด"
                             isLiveConnecting -> "กำลังต่อ Live..."
-                            else -> "คุยสด Live: ปิด"
+                            else -> "คุยสด Live"
                         },
                         icon = if (isLiveReady) Icons.Default.GraphicEq else Icons.Default.MicOff,
                         accent = if (isLiveReady) BkColors.Emerald else BkColors.TextSecondary,
                         active = isLiveReady || isLiveConnecting,
+                        glassAlpha = glassAlpha,
                         onClick = { requireMic { vm.toggleLiveVoice() } }
                     )
                 }
@@ -402,7 +612,18 @@ fun BkHome(
                         icon = Icons.Default.Videocam,
                         accent = if (visionActive) BkColors.Crimson else pal.primary,
                         active = visionActive,
+                        glassAlpha = glassAlpha,
                         onClick = { requireCamera { requireMic { vm.toggleCameraVision() } } }
+                    )
+                }
+                item {
+                    HudPill(
+                        text = "หุ่น: ${selectedAvatar.displayName.take(15)} (${avatars.size})",
+                        icon = Icons.Default.SmartToy,
+                        accent = pal.primary,
+                        active = true,
+                        glassAlpha = glassAlpha,
+                        onClick = { showAvatarSheet = true }
                     )
                 }
                 item {
@@ -411,6 +632,7 @@ fun BkHome(
                         icon = Icons.Default.NightlightRound,
                         accent = pal.secondary,
                         active = false,
+                        glassAlpha = glassAlpha,
                         onClick = { vm.actionBus.openScreen(BkScreen.NightStand) }
                     )
                 }
@@ -420,27 +642,8 @@ fun BkHome(
                         icon = Icons.Default.Hearing,
                         accent = if (standbyArmed) BkColors.Emerald else BkColors.TextSecondary,
                         active = standbyArmed,
+                        glassAlpha = glassAlpha,
                         onClick = { requireMic { vm.setStandbyWakeEnabled(!settings.standbyWakeEnabled) } }
-                    )
-                }
-                if (sentryActive) {
-                    item {
-                        HudPill(
-                            text = "Sentry เฝ้าบ้าน",
-                            icon = Icons.Default.Security,
-                            accent = BkColors.Crimson,
-                            active = true,
-                            onClick = onSettings
-                        )
-                    }
-                }
-                item {
-                    HudPill(
-                        text = "หุ่น: ${selectedAvatar.displayName.take(16)} (${avatars.size})",
-                        icon = Icons.Default.SmartToy,
-                        accent = pal.primary,
-                        active = true,
-                        onClick = { showAvatarSheet = true }
                     )
                 }
                 item {
@@ -449,30 +652,9 @@ fun BkHome(
                         icon = Icons.Default.Visibility,
                         accent = BkColors.Amber,
                         active = settings.avatarFaceMode,
+                        glassAlpha = glassAlpha,
                         onClick = { vm.toggleAvatarFaceMode() }
                     )
-                }
-                if (onlineSats > 0) {
-                    item {
-                        HudPill(
-                            text = "บอร์ดรอง ($onlineSats)",
-                            icon = Icons.Default.Sensors,
-                            accent = BkColors.Cyan,
-                            active = true,
-                            onClick = onSettings
-                        )
-                    }
-                }
-                if (!isLauncher) {
-                    item {
-                        HudPill(
-                            text = "ตั้ง BK เป็นหน้าโฮมหลัก",
-                            icon = Icons.Default.Home,
-                            accent = BkColors.Amber,
-                            active = true,
-                            onClick = { openHomeLauncherSettings(context) }
-                        )
-                    }
                 }
                 if (smartState.configured) {
                     val onCount = smartState.devices.count { it.isOn(1) }
@@ -483,236 +665,144 @@ fun BkHome(
                             icon = Icons.Default.Lightbulb,
                             accent = BkColors.Cyan,
                             active = onCount > 0,
+                            glassAlpha = glassAlpha,
                             onClick = onSmartHome
                         )
                     }
                 }
-            }
-
-            // ---- 3. Center Hero BK Stage (ZERO Black Box! Transparent 3D + AR Eyes/Mouth OR Close-Up Face) ----
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                // Keep Godot 4.4 stage persistently mounted when enabled so switching Camera/Settings/NightStand
-                // pauses & hides SurfaceView cleanly with 0ms resume and never destroys the Godot engine!
-                val godotStageActive = settings.useGodot3d && visible && !settings.avatarFaceMode && !visionActive
-                if (settings.useGodot3d) {
-                    GodotAvatarView(
-                        avatar = selectedAvatar,
-                        tuning = avatarTuning,
-                        targetState = anim,
-                        voiceRms = voiceRms,
-                        accent = accent,
-                        modelReloadKey = reloadKey,
-                        active = godotStageActive,
-                        onTapAvatar = { vm.onTapAvatar3d() },
-                        onAvatarLoaded = { vm.onAvatarLoaded(it) },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                if (visionActive) {
-                    // Full-Stage Portrait Live AI Camera Viewfinder (covers 3D avatar cleanly!)
-                    val previewBmp = remember(cameraPreview) {
-                        cameraPreview?.let { bytes ->
-                            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-                        }
-                    }
-                    BkHudCard(
-                        active = true,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(vertical = 2.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color(0xFF030A16))
-                        ) {
-                            if (previewBmp != null) {
-                                Image(
-                                    bitmap = previewBmp,
-                                    contentDescription = "Live AI Camera",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Column(
-                                    Modifier.align(Alignment.Center),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CircularProgressIndicator(color = pal.primary, modifier = Modifier.size(32.dp), strokeWidth = 2.dp)
-                                    Text("กำลังเปิดกล้อง AI แนวตั้ง...", color = pal.primary, fontSize = 13.sp)
-                                }
-                            }
-
-                            // Top HUD Live Vision Badge + Close button
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .background(Color(0xA6030C1A))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(Modifier.size(9.dp).clip(CircleShape).background(BkColors.Crimson))
-                                    Text(
-                                        "AI VISION LIVE · ${if (cameraFrontFacing) "กล้องหน้า" else "กล้องหลัง"}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.8.sp
-                                    )
-                                }
-                                Surface(
-                                    color = Color(0xCCDC2626),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.clickable { vm.toggleCameraVision() }
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Default.Close, contentDescription = "ปิดกล้อง", tint = Color.White, modifier = Modifier.size(14.dp))
-                                        Text("ปิดกล้อง", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-
-                            // Bottom Tactical Control Bar (Flip Camera + Quick Snapshot to Gallery)
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .background(Color(0xB8030C1A))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedButton(
-                                    onClick = { vm.toggleCameraFacing() },
-                                    border = BorderStroke(1.dp, pal.primary),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.Cameraswitch, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("สลับกล้อง", color = Color.White, fontSize = 12.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = { vm.captureSentrySnapshotNow() },
-                                    border = BorderStroke(1.dp, BkColors.Emerald),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = BkColors.Emerald, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("ถ่ายเก็บไว้", color = BkColors.Emerald, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                } else if (!settings.useGodot3d || settings.avatarFaceMode) {
-                    BkHoloRing(
-                        accent = accent,
-                        fast = liveSpeaking || busy || isLiveConnecting,
-                        rmsLevel = voiceRms,
-                        waveActive = isLiveReady || liveSpeaking || busy,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (settings.avatarFaceMode) {
-                        BkCloseUpVisorFace(
-                            animState = anim,
-                            accent = accent,
-                            voiceRms = voiceRms,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        FilamentAvatarView(
-                            avatar = selectedAvatar,
-                            tuning = avatarTuning,
-                            targetState = anim,
-                            voiceRms = voiceRms,
-                            modelReloadKey = reloadKey,
-                            active = visible && !settings.avatarFaceMode && !visionActive,
-                            onTapAvatar = { vm.onTapAvatar3d() },
-                            onAvatarLoaded = { vm.onAvatarLoaded(it) },
-                            modifier = Modifier.fillMaxSize()
+                if (sentryActive) {
+                    item {
+                        HudPill(
+                            text = "Sentry เฝ้าบ้าน",
+                            icon = Icons.Default.Security,
+                            accent = BkColors.Crimson,
+                            active = true,
+                            glassAlpha = glassAlpha,
+                            onClick = onSettings
                         )
                     }
                 }
-
-                // Floating Holographic Data Card (Weather / Oil / Gold / News / Sentry) — auto-dismisses smoothly!
-                var lastShownCard by remember { mutableStateOf<com.javit.companion.core.web.LiveHudCard?>(null) }
-                if (liveCard != null) lastShownCard = liveCard
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = liveCard != null,
-                    enter = fadeIn() + slideInVertically { it / 2 },
-                    exit = fadeOut() + slideOutVertically { it / 2 },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                ) {
-                    val card = lastShownCard
-                    if (card != null) {
-                        FloatingHudDataCard(
-                            card = card,
-                            onDismiss = { vm.dismissLiveCard() },
-                            modifier = Modifier.fillMaxWidth()
+                if (onlineSats > 0) {
+                    item {
+                        HudPill(
+                            text = "บอร์ดรอง ($onlineSats)",
+                            icon = Icons.Default.Sensors,
+                            accent = BkColors.Cyan,
+                            active = true,
+                            glassAlpha = glassAlpha,
+                            onClick = onSettings
+                        )
+                    }
+                }
+                if (!isLauncher) {
+                    item {
+                        HudPill(
+                            text = "ตั้งเป็นหน้าโฮมหลัก",
+                            icon = Icons.Default.Home,
+                            accent = BkColors.Amber,
+                            active = true,
+                            glassAlpha = glassAlpha,
+                            onClick = { openHomeLauncherSettings(context) }
                         )
                     }
                 }
             }
+        }
 
-            // ---- 4. Holographic Live Transcript HUD ----
-            BkHudCard(
-                active = isLiveReady || liveSpeaking || busy,
+        // ---- LAYER 3: Bottom Floating Overlay (Auto-Hide Transcript + Optional Docks + 3-Button Arc-Reactor Mic Row) ----
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragAccum = 0f },
+                        onVerticalDrag = { _, dragAmount ->
+                            dragAccum += dragAmount
+                            if (dragAccum < -95f) {
+                                dragAccum = 0f
+                                onApps()
+                            }
+                        }
+                    )
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            // Floating Holographic Data Card (Weather / Oil / Gold / News / Sentry) — auto-dismisses smoothly!
+            androidx.compose.animation.AnimatedVisibility(
+                visible = liveCard != null,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    contentAlignment = Alignment.Center
+                val card = lastShownCard
+                if (card != null) {
+                    FloatingHudDataCard(
+                        card = card,
+                        onDismiss = { vm.dismissLiveCard() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // Auto-Hide Live Transcript (Y≈85% — hidden when quiet so 3D robot stage stays 86% clear!)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showTranscript,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    color = Color(0xFF040F22).copy(alpha = (glassAlpha + 0.16f).coerceIn(0.32f, 0.85f)),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isLiveReady || liveSpeaking || busy) accent.copy(alpha = 0.65f) else glassBorder
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (!hasKey) {
-                        Button(onClick = onSettings) { Text("ใส่ Gemini API Key เพื่อปลุก BK") }
-                    } else {
-                        val line = when {
-                            liveSpeaking && transcriptOut.isNotEmpty() -> transcriptOut
-                            transcriptIn.isNotEmpty() && isLiveReady -> "คุณ: $transcriptIn"
-                            isLiveConnecting -> "กำลังเชื่อมต่อ $liveModel..."
-                            busy -> "กำลังดึงข้อมูลและเรียกเครื่องมือ..."
-                            notice.isNotEmpty() -> notice
-                            isLiveReady -> messages.lastOrNull()?.text ?: "Gemini Live พร้อมแล้ว พูดคุยกับ ${settings.agentName} ได้ทันที!"
-                            else -> messages.lastOrNull()?.text ?: "แตะปุ่มไมค์กลางเพื่อคุยสดกับ ${settings.agentName}"
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!hasKey) {
+                            Button(onClick = onSettings) { Text("ใส่ Gemini API Key เพื่อปลุก BK") }
+                        } else {
+                            val line = when {
+                                liveSpeaking && transcriptOut.isNotEmpty() -> transcriptOut
+                                transcriptIn.isNotEmpty() && isLiveReady -> "คุณ: $transcriptIn"
+                                isLiveConnecting -> "กำลังเชื่อมต่อ $liveModel..."
+                                busy -> "กำลังดึงข้อมูลและเรียกเครื่องมือ..."
+                                notice.isNotEmpty() -> notice
+                                isLiveReady -> messages.lastOrNull()?.text ?: "Gemini Live พร้อมแล้ว พูดคุยกับ ${settings.agentName} ได้ทันที!"
+                                else -> messages.lastOrNull()?.text ?: "แตะปุ่มไมค์กลางเพื่อคุยสดกับ ${settings.agentName}"
+                            }
+                            Text(
+                                line,
+                                color = if (notice.isNotEmpty() && !isLiveReady && !busy) BkColors.Amber else BkColors.TextPrimary,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(
-                            line,
-                            color = if (notice.isNotEmpty() && !isLiveReady && !busy) BkColors.Amber else BkColors.TextPrimary,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
             }
 
-            // ---- 5. Pinned Favorite Apps Row (Real Launcher Dock) ----
-            if (favoriteApps.isNotEmpty()) {
-                BkHudCard(modifier = Modifier.fillMaxWidth()) {
+            // Optional Favorite Apps Strip (hidden by default in Cinema Hero 86% spec; toggleable in Settings)
+            if ((settings.homeShowFavoriteApps || !settings.homeCinemaLayout) && favoriteApps.isNotEmpty()) {
+                Surface(
+                    color = glassBg,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, glassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -742,35 +832,49 @@ fun BkHome(
                 }
             }
 
-            // ---- 6. Stark Chamfered Quick Dock + Arc-Reactor Live Mic Core ----
-            BkHudCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+            // Optional Quick Shortcuts Dock (hidden by default in Cinema Hero 86% spec; toggleable in Settings)
+            if (settings.homeShowQuickDock || !settings.homeCinemaLayout) {
+                Surface(
+                    color = glassBg,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, glassBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Shortcut(Icons.Default.Call, "โทรศัพท์") { start(context, Intent(Intent.ACTION_DIAL)) }
-                    Shortcut(Icons.AutoMirrored.Filled.Message, "ข้อความ") {
-                        start(context, Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        Shortcut(Icons.Default.Call, "โทรศัพท์") { start(context, Intent(Intent.ACTION_DIAL)) }
+                        Shortcut(Icons.AutoMirrored.Filled.Message, "ข้อความ") {
+                            start(context, Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING))
+                        }
+                        Shortcut(Icons.Default.PhotoCamera, "กล้อง") {
+                            start(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+                        }
+                        Shortcut(Icons.Default.Lightbulb, "ไฟบ้าน Tuya", tint = BkColors.Cyan, onClick = onSmartHome)
+                        Shortcut(Icons.Default.Apps, "แอปทั้งหมด", onClick = onApps)
                     }
-                    Shortcut(Icons.Default.PhotoCamera, "กล้อง") {
-                        start(context, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
-                    }
-                    Shortcut(Icons.Default.Lightbulb, "ไฟบ้าน Tuya", tint = BkColors.Cyan, onClick = onSmartHome)
-                    Shortcut(Icons.Default.Apps, "แอปทั้งหมด", onClick = onApps)
                 }
             }
 
+            // Bottom 3-Button Arc-Reactor Mic Row (Y=89%: Keyboard/Chat · Arc-Reactor Live Mic · Settings)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Shortcut(Icons.Default.Keyboard, "พิมพ์", onClick = onChat)
+                Surface(
+                    color = glassBg,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, glassBorder)
+                ) {
+                    Shortcut(Icons.Default.Keyboard, "พิมพ์", onClick = onChat)
+                }
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(70.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
@@ -787,23 +891,23 @@ fun BkHome(
                             containerColor = accent,
                             contentColor = BkColors.Void
                         ),
-                        modifier = Modifier.size(58.dp)
+                        modifier = Modifier.size(56.dp)
                     ) {
                         Icon(
                             if (isLiveReady || isLiveConnecting) Icons.Default.Stop else Icons.Default.Mic,
                             contentDescription = if (isLiveReady) "หยุดคุยสด" else "เริ่มคุยสด Gemini 4 Live",
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(29.dp)
                         )
                     }
                 }
-                Shortcut(Icons.Default.Settings, "ตั้งค่า", onClick = onSettings)
+                Surface(
+                    color = glassBg,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, glassBorder)
+                ) {
+                    Shortcut(Icons.Default.Settings, "ตั้งค่า", onClick = onSettings)
+                }
             }
-
-            Text(
-                "⌃ ปัดขึ้นเพื่อเปิดแอปทั้งหมด · แตะหุ่นเพื่อทักทาย",
-                color = BkColors.TextSecondary.copy(alpha = 0.65f),
-                fontSize = 10.sp
-            )
         }
 
         if (showAvatarSheet) {
@@ -1024,13 +1128,15 @@ private fun HudPill(
     icon: ImageVector,
     accent: Color,
     active: Boolean,
+    glassAlpha: Float = 0.34f,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        color = if (active) accent.copy(alpha = 0.16f) else BkColors.Panel,
+        color = if (active) accent.copy(alpha = (0.14f + glassAlpha * 0.25f).coerceIn(0.14f, 0.36f))
+        else Color(0xFF040F22).copy(alpha = glassAlpha.coerceIn(0.08f, 0.85f)),
         shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.72f) else BkColors.Border)
+        border = BorderStroke(1.dp, if (active) accent.copy(alpha = 0.72f) else BkColors.Border.copy(alpha = 0.65f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

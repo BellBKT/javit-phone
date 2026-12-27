@@ -9,8 +9,8 @@ extends Node3D
 ## 4. 0-Clip Living Hologram Hover Fallback: even non-rigged static models hover, breathe, lean & react to voice!
 ## 5. Multi-Touch Pinch-to-Zoom + Vertical Pitch Drag + Voice Gesture Control + Optional Front-Camera Face Look-At!
 
-const HERO_TARGET_HEIGHT: float = 2.12
-const HERO_MAX_WIDTH: float = 1.50
+const HERO_TARGET_HEIGHT: float = 2.26
+const HERO_MAX_WIDTH: float = 1.28
 
 
 class BkExpressiveRigModifier extends SkeletonModifier3D:
@@ -499,7 +499,7 @@ func _make_holo_ring(inner_r: float, outer_r: float, y_pos: float) -> MeshInstan
 
 func _build_camera() -> void:
 	camera = Camera3D.new()
-	camera.fov = 38.0
+	camera.fov = 40.0
 	camera.near = 0.08
 	camera.far = 60.0
 	camera.position = cam_pos_cur
@@ -1364,32 +1364,37 @@ func _process(delta: float) -> void:
 			cam_pitch_target = _damp(cam_pitch_target, 0.0, 1.6, dt)
 	cam_pitch_cur = _damp(cam_pitch_cur, cam_pitch_target, 6.5, dt)
 
-	# 7. Smooth Cinematic Camera Dolly Zoom (composed with user 2-finger pinch zoom & vertical pitch)
-	var goal_cam := Vector3(0.0, 1.22, 3.68)
-	var goal_look := Vector3(0.0, 1.10, 0.0)
+	# 7. Smooth Cinematic Camera Dolly Zoom (auto-adapts to 9:20 Full-Bleed Cinema Hero 86% & Classic boxed viewports!)
+	var vp := get_viewport().get_visible_rect().size
+	var aspect := clampf(vp.x / maxf(vp.y, 1.0), 0.38, 1.20)
+	var aspect_pad := clampf((0.68 - aspect) * 2.10, 0.0, 0.56)
+	var look_y_pad := clampf((0.68 - aspect) * 0.32, 0.0, 0.08)
+
+	var goal_cam := Vector3(0.0, 1.24 + look_y_pad, 3.62 + aspect_pad)
+	var goal_look := Vector3(0.0, 1.12 + look_y_pad, 0.0)
 	if special_gesture_id == 3: # Curious Inspect close-up
-		goal_cam = Vector3(0.0, 1.34, 3.08)
-		goal_look = Vector3(0.0, 1.24, 0.0)
+		goal_cam = Vector3(0.0, 1.36 + look_y_pad, 3.04 + aspect_pad * 0.85)
+		goal_look = Vector3(0.0, 1.24 + look_y_pad, 0.0)
 	elif special_gesture_id == 1: # Hero Power-Up dramatic low angle
-		goal_cam = Vector3(0.0, 1.08, 3.45)
-		goal_look = Vector3(0.0, 1.22, 0.0)
+		goal_cam = Vector3(0.0, 1.10 + look_y_pad, 3.40 + aspect_pad * 0.92)
+		goal_look = Vector3(0.0, 1.22 + look_y_pad, 0.0)
 	else:
 		match active_state:
 			"LISTENING":
-				goal_cam = Vector3(0.0, 1.30, 3.24)
-				goal_look = Vector3(0.0, 1.20, 0.0)
+				goal_cam = Vector3(0.0, 1.32 + look_y_pad, 3.22 + aspect_pad * 0.88)
+				goal_look = Vector3(0.0, 1.20 + look_y_pad, 0.0)
 			"SPEAKING":
-				goal_cam = Vector3(0.0, 1.28, 3.30 - voice_rms_smooth * 0.06)
-				goal_look = Vector3(0.0, 1.18, 0.0)
+				goal_cam = Vector3(0.0, 1.30 + look_y_pad, 3.28 + aspect_pad * 0.90 - voice_rms_smooth * 0.06)
+				goal_look = Vector3(0.0, 1.18 + look_y_pad, 0.0)
 			"THINKING":
-				goal_cam = Vector3(0.14, 1.24, 3.74)
-				goal_look = Vector3(0.0, 1.14, 0.0)
+				goal_cam = Vector3(0.14, 1.26 + look_y_pad, 3.68 + aspect_pad)
+				goal_look = Vector3(0.0, 1.15 + look_y_pad, 0.0)
 			"HAPPY", "WAVING":
-				goal_cam = Vector3(0.0, 1.26, 3.44)
-				goal_look = Vector3(0.0, 1.16, 0.0)
+				goal_cam = Vector3(0.0, 1.28 + look_y_pad, 3.40 + aspect_pad * 0.92)
+				goal_look = Vector3(0.0, 1.16 + look_y_pad, 0.0)
 
-	goal_cam.z = clampf(goal_cam.z * user_zoom_cur, 1.95, 5.20)
-	goal_cam.y = clampf(goal_cam.y + cam_pitch_cur, 0.72, 1.88)
+	goal_cam.z = clampf(goal_cam.z * user_zoom_cur, 1.95, 5.60)
+	goal_cam.y = clampf(goal_cam.y + cam_pitch_cur, 0.72, 1.92)
 	goal_cam.x += sin(elapsed_sec * 0.50) * 0.03
 	goal_cam.y += sin(elapsed_sec * 0.80) * 0.018
 	cam_pos_cur = cam_pos_cur.lerp(goal_cam, 1.0 - exp(-2.8 * dt))

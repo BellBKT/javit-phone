@@ -1089,6 +1089,56 @@ private fun HudCameraSettingsPage(
                     onCheckedChange = { on -> vm.updateSettings { it.copy(sfxEnabled = on) } }
                 )
             }
+
+            HorizontalDivider(color = BkColors.Border)
+            Text("จัดวางหน้าจอหลัก (Cinema Hero 86%):", fontSize = 12.sp, color = BkColors.Cyan, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("โหมดโชว์หุ่นเต็มจอ Full-Bleed 86% (แนะนำ)", color = BkColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("ขยายเวที Godot 3D เต็มหน้าจอ + HUD ลอยกระจกใส", fontSize = 10.sp, color = BkColors.TextSecondary)
+                }
+                Switch(
+                    checked = settings.homeCinemaLayout,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(homeCinemaLayout = on) } }
+                )
+            }
+            Column {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("ความทึบพื้นหลังการ์ด HUD (Glass)", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    Text("${settings.homeGlassAlphaPct}%", fontSize = 11.sp, color = BkColors.Cyan, fontFamily = FontFamily.Monospace)
+                }
+                Slider(
+                    value = settings.homeGlassAlphaPct.toFloat(),
+                    onValueChange = { v -> vm.updateSettings { it.copy(homeGlassAlphaPct = v.roundToInt()) } },
+                    valueRange = 0f..85f
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("ซ่อนซับไตเติลอัตโนมัติเวลาเงียบ", color = BkColors.TextPrimary, fontSize = 12.sp)
+                    Text("โผล่เฉพาะตอนกำลังพูด/ฟัง เพื่อไม่บังตัวหุ่น", fontSize = 10.sp, color = BkColors.TextSecondary)
+                }
+                Switch(
+                    checked = settings.homeTranscriptAutoHide,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(homeTranscriptAutoHide = on) } }
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("แสดงแถบทางลัด (โทร/ข้อความ/กล้อง/ไฟบ้าน/แอป)", color = BkColors.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = settings.homeShowQuickDock,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(homeShowQuickDock = on) } }
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("แสดงแถบแอปโปรดบนหน้าหลัก", color = BkColors.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = settings.homeShowFavoriteApps,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(homeShowFavoriteApps = on) } }
+                )
+            }
+
+            HorizontalDivider(color = BkColors.Border)
             Button(
                 onClick = { vm.actionBus.openScreen(BkScreen.NightStand) },
                 modifier = Modifier.fillMaxWidth()

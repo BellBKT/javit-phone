@@ -50,7 +50,12 @@ data class BkSettings(
     val phoneNightEndHour: Int = 6,         // 0..23
     val phoneNightBrightnessPct: Int = 12,  // 5..60% window brightness in Night Stand
     val useGodot3d: Boolean = true,         // Option 2: Godot 4.4 Pro 3D Stage (false = lightweight Filament fallback)
-    val faceTrackingEnabled: Boolean = false // Optional front-camera hardware face tracking for robot Look-At
+    val faceTrackingEnabled: Boolean = false, // Optional front-camera hardware face tracking for robot Look-At
+    val homeCinemaLayout: Boolean = true,   // Full-Bleed 86% Cinema Hero Home Screen (false = classic boxed layout)
+    val homeGlassAlphaPct: Int = 34,        // 0..85% translucent frosted glass alpha for floating HUD overlays
+    val homeShowQuickDock: Boolean = false, // Optional bottom quick shortcuts dock (hidden by default for 86% robot stage)
+    val homeShowFavoriteApps: Boolean = false, // Optional favorite apps strip on Home (hidden by default for 86% robot stage)
+    val homeTranscriptAutoHide: Boolean = true // Auto-hide live transcript when quiet so robot stage stays unobstructed
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -85,7 +90,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         phoneIdleClockSec = raw.phoneIdleClockSec.coerceIn(0, 3600),
         phoneNightStartHour = raw.phoneNightStartHour.coerceIn(0, 23),
         phoneNightEndHour = raw.phoneNightEndHour.coerceIn(0, 23),
-        phoneNightBrightnessPct = raw.phoneNightBrightnessPct.coerceIn(5, 60)
+        phoneNightBrightnessPct = raw.phoneNightBrightnessPct.coerceIn(5, 60),
+        homeGlassAlphaPct = raw.homeGlassAlphaPct.coerceIn(0, 85)
     )
 
     private fun loadUnlocked(): BkSettings {
@@ -137,7 +143,12 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     phoneNightEndHour = o.optInt("phoneNightEndHour", 6),
                     phoneNightBrightnessPct = o.optInt("phoneNightBrightnessPct", 12),
                     useGodot3d = o.optBoolean("useGodot3d", true),
-                    faceTrackingEnabled = o.optBoolean("faceTrackingEnabled", false)
+                    faceTrackingEnabled = o.optBoolean("faceTrackingEnabled", false),
+                    homeCinemaLayout = o.optBoolean("homeCinemaLayout", true),
+                    homeGlassAlphaPct = o.optInt("homeGlassAlphaPct", 34),
+                    homeShowQuickDock = o.optBoolean("homeShowQuickDock", false),
+                    homeShowFavoriteApps = o.optBoolean("homeShowFavoriteApps", false),
+                    homeTranscriptAutoHide = o.optBoolean("homeTranscriptAutoHide", true)
                 )
             )
         } catch (_: Exception) {
@@ -184,6 +195,11 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("phoneNightBrightnessPct", s.phoneNightBrightnessPct)
             .put("useGodot3d", s.useGodot3d)
             .put("faceTrackingEnabled", s.faceTrackingEnabled)
+            .put("homeCinemaLayout", s.homeCinemaLayout)
+            .put("homeGlassAlphaPct", s.homeGlassAlphaPct)
+            .put("homeShowQuickDock", s.homeShowQuickDock)
+            .put("homeShowFavoriteApps", s.homeShowFavoriteApps)
+            .put("homeTranscriptAutoHide", s.homeTranscriptAutoHide)
         return store.writeText(o.toString())
     }
 
