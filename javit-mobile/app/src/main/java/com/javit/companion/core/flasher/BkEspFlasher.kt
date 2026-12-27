@@ -260,13 +260,19 @@ class BkEspFlasher(private val context: Context?) {
                 }
             }
 
+            // Clear ESP32-S3 FORCE_DOWNLOAD_BOOT latch (RTC_CNTL_OPTION1_REG 0x6000812C = 0) before reboot!
+            if (!isPlainEsp32) {
+                val clearLatch = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(0x6000812C).putInt(0).putInt(1).putInt(0).array()
+                romCommand(transport, CMD_WRITE_REG, clearLatch, timeoutMs = 1000)
+            }
             // FLASH_DEFL_END: 0 = reboot into new firmware!
             onProgress(FlashProgress("กำลังรีสตาร์ตบอร์ดเข้าเฟิร์มแวร์ใหม่...", 98, chipName, running = true))
             val endPayload = leInt32(0)
             romCommand(transport, CMD_FLASH_DEFL_END, endPayload, timeoutMs = 3000)
             transport.hardReset()
 
-            val msg = "แฟลช $chipName สำเร็จ (${firmwareBytes.size / 1024} KB @ 0x${flashOffset.toString(16)})!"
+            val msg = "แฟลช $chipName สำเร็จ (${firmwareBytes.size / 1024} KB)! หากจอไม่ติดให้ถอดสาย USB แล้วเสียบไฟใหม่ 1 ครั้ง"
             onProgress(FlashProgress("แฟลชสำเร็จแล้ว!", 100, msg, done = true))
             Result.success(msg)
         } catch (e: Throwable) {
@@ -560,6 +566,7 @@ class BkEspFlasher(private val context: Context?) {
         const val CMD_FLASH_DATA = 0x03
         const val CMD_FLASH_END = 0x04
         const val CMD_SYNC = 0x08
+        const val CMD_WRITE_REG = 0x09
         const val CMD_READ_REG = 0x0A
         const val CMD_SPI_ATTACH = 0x0D
         const val CMD_FLASH_DEFL_BEGIN = 0x10
@@ -571,7 +578,7 @@ class BkEspFlasher(private val context: Context?) {
                 id = "es3c28p_satellite",
                 titleTh = "บอร์ดเดิม ES3C28P 2.8\" → โหมด Satellite (แนะนำ!)",
                 boardTh = "ES3C28P (ESP32-S3-N16R8 + จอ 2.8\" + ES8311 + ทัช)",
-                descriptionTh = "แปลงบอร์ดหลักเดิมให้เป็นบอร์ดลูกไร้สาย มีคำปลุก Jarvis / Hi ESP / Alexa (ESP-SR WakeNet9) + จอ 2.8\" Iron Man + ทัชจอหรือกด BOOT พูดได้ทันที เชื่อมต่อมือถือ BK ผ่าน UDP :47810 + ตั้ง Wi-Fi ผ่านเว็บ",
+                descriptionTh = "แปลงบอร์ดหลักเดิมให้เป็นบอร์ดลูกไร้สาย หน้าหุ่นโหมดคลาสสิค (ไม่ต้องใส่ SD Card!) + คำปลุก Jarvis/Hi ESP/Alexa + ปุ่มกดพูดบนจอ 2.8\" & ปุ่ม BOOT + เชื่อม BK ผ่าน UDP :47810",
                 fileName = "BK-ES3C28P-Satellite-factory.bin",
                 downloadUrl = "https://github.com/BellBKT/javit-phone/releases/download/bk-latest/BK-ES3C28P-Satellite-factory.bin",
                 flashOffset = 0x0L,

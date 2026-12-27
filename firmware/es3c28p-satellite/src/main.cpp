@@ -1,16 +1,15 @@
 /**
- * BK ES3C28P 2.8" Satellite Firmware v1.4.1 (ESP-SR WakeNet9 + Touch + ES8311 Full-Duplex)
- * Converts the original ES3C28P (ESP32-S3-N16R8 + ILI9341 2.8" + FT6336G + ES8311 + FM8002E)
- * into a hands-free wireless voice satellite for BK Phone Main (UDP :47810 / :47811).
- *
- * Features:
- * - Offline ESP-SR WakeNet9 Wake Word ("Jarvis" / "Hi ESP" / "Alexa") + pleasant 2-tone wake chime
- * - Tap 2.8" touchscreen or press BOOT (GPIO 0) to talk/interrupt anytime (Auto-VAD 1.5s silence stop)
+ * BK ES3C28P 2.8" Classic Satellite Firmware v1.4.2 (NO SD CARD NEEDED!)
+ * - Exact proven LGFX_ES3C28P display config (SPI2_HOST, 240x320 Portrait, invert=false, 5kHz BL PWM ch 0)
+ * - Classic Mode LineArt Robot Face (lineart.565, 65KB) embedded directly in internal Flash — ZERO SD card required!
+ * - Animated blinking eyes, voice-reactive moving jaw, pulsing/spinning Arc Reactor
+ * - Offline ESP-SR WakeNet9 ("Jarvis" / "Hi ESP" / "Alexa") + 2-tone wake chime
+ * - Big on-screen Touch Talk Button + physical BOOT button (GPIO 0) fallback anytime
  * - Proven ES8311 audio init (including T208 anti-mute) + FM8002E PA (GPIO 1 Active LOW)
- * - Web Portal (`BK-ES3C28P-Setup` @ 192.168.4.1) for Wi-Fi, Wake Word, Threshold, Volume, Mic Gain & Wi-Fi OTA
  */
 
 #include <Arduino.h>
+#define LGFX_USE_V1
 #include <LovyanGFX.hpp>
 #include <Preferences.h>
 #include <Update.h>
@@ -22,12 +21,14 @@
 #include <esp_heap_caps.h>
 #include <math.h>
 
+#include "LineArtFx.h"
 #include "SatWakeWord.h"
 #include "SatelliteProtocol.h"
+#include "lineart_data.h"
 
 using namespace satproto;
 
-// ---- Verified ES3C28P Pinout ----
+// ---- Verified ES3C28P Pinout (from BellBKT/javit-robot-es3c28p pins_config.h & LGFX_ES3C28P.hpp) ----
 constexpr int kPinI2cSda   = 16;
 constexpr int kPinI2cScl   = 15;
 constexpr int kPinI2sMclk  = 4;
@@ -43,47 +44,63 @@ constexpr int kPinLcdBl    = 45;
 constexpr uint8_t kEs8311Addr  = 0x18;
 constexpr uint8_t kFt6336Addr  = 0x38;
 
-// ---- LovyanGFX Display Driver for ES3C28P ILI9341 ----
+// ---- Exact LGFX_ES3C28P Display Driver (SPI2_HOST, 240x320 Portrait, invert=false) ----
 class Es3c28pDisplay : public lgfx::LGFX_Device {
     lgfx::Panel_ILI9341 _panel;
     lgfx::Bus_SPI       _bus;
     lgfx::Light_PWM     _light;
 public:
     Es3c28pDisplay() {
-        auto cfg = _bus.config();
-        cfg.spi_host   = SPI3_HOST;
-        cfg.spi_mode   = 0;
-        cfg.freq_write = 40000000;
-        cfg.freq_read  = 16000000;
-        cfg.pin_sclk   = 12;
-        cfg.pin_mosi   = 11;
-        cfg.pin_miso   = 13;
-        cfg.pin_dc     = 46;
-        _bus.config(cfg);
-        _panel.setBus(&_bus);
-
-        auto pcfg = _panel.config();
-        pcfg.pin_cs        = 10;
-        pcfg.pin_rst       = -1;
-        pcfg.pin_busy      = -1;
-        pcfg.panel_width   = 240;
-        pcfg.panel_height  = 320;
-        pcfg.invert        = true;
-        pcfg.rgb_order     = false; // BGR
-        _panel.config(pcfg);
-
-        auto lcfg = _light.config();
-        lcfg.pin_bl      = kPinLcdBl;
-        lcfg.invert      = false;
-        lcfg.freq        = 44100;
-        lcfg.pwm_channel = 7;
-        _light.config(lcfg);
-        _panel.setLight(&_light);
+        {
+            auto cfg = _bus.config();
+            cfg.spi_host    = SPI2_HOST;
+            cfg.spi_mode    = 0;
+            cfg.freq_write  = 40000000;
+            cfg.freq_read   = 16000000;
+            cfg.spi_3wire   = false;
+            cfg.use_lock    = true;
+            cfg.dma_channel = SPI_DMA_CH_AUTO;
+            cfg.pin_sclk    = 12;
+            cfg.pin_mosi    = 11;
+            cfg.pin_miso    = 13;
+            cfg.pin_dc      = 46;
+            _bus.config(cfg);
+            _panel.setBus(&_bus);
+        }
+        {
+            auto cfg = _panel.config();
+            cfg.pin_cs           = 10;
+            cfg.pin_rst          = -1;
+            cfg.pin_busy         = -1;
+            cfg.panel_width      = 240;
+            cfg.panel_height     = 320;
+            cfg.offset_x         = 0;
+            cfg.offset_y         = 0;
+            cfg.offset_rotation  = 0;
+            cfg.dummy_read_pixel = 8;
+            cfg.dummy_read_bits  = 1;
+            cfg.readable         = true;
+            cfg.invert           = false;
+            cfg.rgb_order        = false;
+            cfg.dlen_16bit       = false;
+            cfg.bus_shared       = false;
+            _panel.config(cfg);
+        }
+        {
+            auto cfg = _light.config();
+            cfg.pin_bl      = kPinLcdBl;
+            cfg.invert      = false;
+            cfg.freq        = 5000;
+            cfg.pwm_channel = 0;
+            _light.config(cfg);
+            _panel.setLight(&_light);
+        }
         setPanel(&_panel);
     }
 };
 
 static Es3c28pDisplay lcd;
+static LGFX_Sprite canvas(&lcd);
 static Preferences prefs;
 static WebServer web(80);
 static WiFiUDP udp;
@@ -99,7 +116,7 @@ struct SatConfig {
     char wake[24]    = "jarvis"; // jarvis | hiesp | alexa | off
     float wakeThresh = 0.55f;
     uint8_t volume   = 85;
-    uint8_t micGain  = 5;        // 0..7
+    uint8_t micGain  = 5;
 };
 static SatConfig cfg;
 
@@ -109,12 +126,17 @@ static volatile bool     micStreaming = false;
 static volatile bool     chimeRequested = false;
 static volatile uint32_t lastSpkRxMs = 0;
 static volatile uint32_t lastMainSeenMs = 0;
-static volatile float    liveLevel = 0.0f;
+static volatile float    micLevel = 0.0f;
+static volatile float    speechLevel = 0.0f;
 static IPAddress         mainIp(0, 0, 0, 0);
 static uint16_t          txSeq = 1;
 static uint32_t          talkStartMs = 0;
 static uint32_t          lastVoiceMs = 0;
 static bool              heardVoice = false;
+
+// Blink state for Classic LineArt face
+static uint32_t nextBlinkMs = 2500;
+static uint32_t blinkStartMs = 0;
 
 // ---- PSRAM Speaker Ring Buffer (480 KB = 10s @ 24kHz PCM16) ----
 struct RingBuf {
@@ -163,7 +185,7 @@ struct RingBuf {
 };
 static RingBuf spkRing;
 
-// ---- ES8311 I2C Helpers (exact proven sequence from ES8311.cpp including T208 anti-mute) ----
+// ---- ES8311 I2C Helpers ----
 static bool esWrite(uint8_t reg, uint8_t val) {
     xSemaphoreTake(i2cMtx, portMAX_DELAY);
     Wire.beginTransmission(kEs8311Addr);
@@ -235,13 +257,13 @@ static bool initEs8311() {
 static bool initI2s() {
     i2s_config_t icfg = {};
     icfg.mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_RX);
-    icfg.sample_rate = kSpkRate; // 24000 Hz
+    icfg.sample_rate = kSpkRate;
     icfg.bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT;
     icfg.channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT;
     icfg.communication_format = I2S_COMM_FORMAT_STAND_I2S;
     icfg.intr_alloc_flags = ESP_INTR_FLAG_LEVEL1;
     icfg.dma_buf_count = 8;
-    icfg.dma_buf_len = 240; // 10 ms @ 24kHz
+    icfg.dma_buf_len = 240;
     icfg.use_apll = false;
     icfg.tx_desc_auto_clear = true;
     icfg.fixed_mclk = kSpkRate * 256;
@@ -257,8 +279,7 @@ static bool initI2s() {
 }
 
 static void setPaEnabled(bool on) {
-    // Active LOW on ES3C28P FM8002E!
-    digitalWrite(kPinPaEn, on ? LOW : HIGH);
+    digitalWrite(kPinPaEn, on ? LOW : HIGH); // Active LOW on ES3C28P FM8002E!
 }
 
 // ---- Capacitive Touch (FT6336G 0x38) ----
@@ -316,12 +337,11 @@ static void stopTalking() {
     sendCtrl(CTRL_STOP);
 }
 
-// ---- Pleasant 2-Tone Wake Chime (880Hz -> 1320Hz, 120ms @ 24kHz Stereo) ----
 static void playWakeChime(int16_t* stereoOut) {
     setPaEnabled(true);
     const float freqs[2] = { 880.0f, 1320.0f };
     for (int tone = 0; tone < 2; tone++) {
-        const int samples = 1440; // 60 ms @ 24kHz
+        const int samples = 1440;
         for (int off = 0; off < samples; off += 480) {
             int n = min(480, samples - off);
             for (int i = 0; i < n; i++) {
@@ -338,7 +358,7 @@ static void playWakeChime(int16_t* stereoOut) {
     lastSpkRxMs = millis();
 }
 
-// ---- Audio Task (Core 1): Full-duplex Mic TX (24k->16k) + WakeNet9 Feed + Speaker RX (24k) ----
+// ---- Audio Task (Core 1) ----
 static void audioTask(void*) {
     int16_t* stereoIn  = (int16_t*)heap_caps_malloc(480 * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     int16_t* mono16    = (int16_t*)malloc(kMicFrameSamples * sizeof(int16_t));
@@ -348,14 +368,12 @@ static void audioTask(void*) {
     bool paOn = false;
 
     while (true) {
-        // 0. Play wake confirmation chime when triggered by WakeNet9
         if (chimeRequested) {
             chimeRequested = false;
             paOn = true;
             playWakeChime(stereoOut);
         }
 
-        // 1. Speaker playback (24kHz mono -> stereo)
         size_t got = spkRing.read((uint8_t*)monoSpk, kSpkFrameSamples * sizeof(int16_t));
         if (got >= 4) {
             if (!paOn) { setPaEnabled(true); paOn = true; }
@@ -367,11 +385,12 @@ static void audioTask(void*) {
                 stereoOut[i * 2 + 1] = s;
                 acc += (uint64_t)((int32_t)s * s);
             }
-            liveLevel = fminf(1.0f, sqrtf((float)acc / (float)samples) / 9000.0f);
+            speechLevel = fminf(1.0f, sqrtf((float)acc / (float)samples) / 9000.0f);
             size_t written = 0;
             i2s_write(I2S_NUM_0, stereoOut, samples * 4, &written, pdMS_TO_TICKS(30));
             lastSpkRxMs = millis();
         } else {
+            speechLevel *= 0.80f;
             if (paOn && millis() - lastSpkRxMs > 1200) {
                 setPaEnabled(false);
                 paOn = false;
@@ -379,7 +398,6 @@ static void audioTask(void*) {
             }
         }
 
-        // 2. Mic capture (24kHz stereo -> 16kHz mono 320 samples)
         size_t bytesRead = 0;
         if (i2s_read(I2S_NUM_0, stereoIn, 480 * 4, &bytesRead, pdMS_TO_TICKS(25)) == ESP_OK && bytesRead >= 480 * 4) {
             uint64_t lAcc = 0, rAcc = 0;
@@ -405,7 +423,7 @@ static void audioTask(void*) {
             float rms = sqrtf((float)rmsAcc / (float)kMicFrameSamples);
 
             if (micStreaming && mainIp != IPAddress(0, 0, 0, 0)) {
-                liveLevel = fminf(1.0f, rms / 6000.0f);
+                micLevel = fminf(1.0f, rms / 6000.0f);
                 sendUdp(mainIp, MSG_MIC, mono16, kMicFrameSamples * sizeof(int16_t));
 
                 uint32_t now = millis();
@@ -419,17 +437,16 @@ static void audioTask(void*) {
                     stopTalking();
                 }
             } else {
-                // Feed offline WakeNet9 when idle & connected to BK Phone (and speaker is quiet)
+                micLevel *= 0.85f;
                 if (state == SatState::Idle && !paOn && strcasecmp(cfg.wake, "off") != 0 && wakeWord.ready()) {
                     wakeWord.feed(mono16, kMicFrameSamples);
                 }
-                if (!paOn) liveLevel *= 0.85f;
             }
         }
     }
 }
 
-// ---- Web Setup & Wi-Fi OTA Server ----
+// ---- Web Setup & Wi-Fi OTA ----
 static void saveConfig() {
     prefs.begin("bksat", false);
     prefs.putString("ssid", cfg.ssid);
@@ -463,11 +480,11 @@ static void setupWebServer() {
             return String("<option value='") + val + "'" + (sel ? " selected" : "") + ">" + lbl + "</option>";
         };
         String html = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>BK ES3C28P Satellite</title>"
+            "<title>BK ES3C28P Classic Satellite</title>"
             "<style>body{background:#040d1d;color:#e2f4ff;font-family:sans-serif;padding:18px;max-width:460px;margin:auto}"
             "input,select,button{width:100%;padding:10px;margin:6px 0;border-radius:8px;border:1px solid #0ea5e9;background:#091d38;color:#fff;box-sizing:border-box}"
             "button{background:#0284c7;font-weight:bold;cursor:pointer}.card{border:1px solid #164e63;padding:14px;border-radius:12px;margin:12px 0}</style></head><body>"
-            "<h2>🤖 BK ES3C28P Satellite v1.4.1 (WakeNet9)</h2>"
+            "<h2>🤖 BK ES3C28P Classic Satellite v1.4.2</h2>"
             "<div class='card'><form method='POST' action='/save'>"
             "<label>Wi-Fi SSID</label><input name='ssid' value='" + String(cfg.ssid) + "'>"
             "<label>Wi-Fi Password</label><input name='pass' type='password' value='" + String(cfg.pass) + "'>"
@@ -475,7 +492,7 @@ static void setupWebServer() {
             "<label>HMAC Key (เว้นว่างได้)</label><input name='key' value='" + String(cfg.key) + "'>"
             "<label>คำปลุกออฟไลน์ (ESP-SR WakeNet9)</label><select name='wake'>" +
             opt("jarvis", "Jarvis (จาวิส)") + opt("hiesp", "Hi ESP (ไฮ อีเอสพี)") +
-            opt("alexa", "Alexa (อเล็กซ่า)") + opt("off", "ปิดคำปลุก (ใช้ทัชจอ/ปุ่ม BOOT)") + "</select>"
+            opt("alexa", "Alexa (อเล็กซ่า)") + opt("off", "ปิดคำปลุก (ใช้ปุ่มกดจอ/BOOT)") + "</select>"
             "<label>ความไวคำปลุก (0.45 ไวสุด - 0.85 ยากสุด)</label><input name='wthr' type='number' step='0.05' min='0.45' max='0.85' value='" + String(cfg.wakeThresh, 2) + "'>"
             "<label>Volume (0-100)</label><input name='vol' type='number' min='0' max='100' value='" + String(cfg.volume) + "'>"
             "<label>Mic Gain (0-7)</label><input name='mic' type='number' min='0' max='7' value='" + String(cfg.micGain) + "'>"
@@ -529,75 +546,141 @@ static void setupWebServer() {
     web.begin();
 }
 
-// ---- Iron Man 2.8" HUD Renderer ----
-static void drawHud(bool forceClear = false) {
-    static SatState lastSt = (SatState)255;
+// ---- 240x320 Portrait Classic Mode Renderer (Embedded lineart.565 + Big Touch Talk Button) ----
+static void drawClassicHud() {
     static uint32_t lastDrawMs = 0;
     uint32_t now = millis();
-    if (!forceClear && state == lastSt && now - lastDrawMs < 110) return;
-    bool stateChanged = (state != lastSt) || forceClear;
-    lastSt = state;
+    if (now - lastDrawMs < 55) return; // ~18 FPS silky smooth
     lastDrawMs = now;
 
-    uint32_t accent = 0x00E5FF;
-    const char* title = "BK SATELLITE";
-    char subBuf[64];
-    const char* sub = "TAP SCREEN TO TALK";
+    const float t = now / 1000.0f;
+    canvas.fillScreen(0x0000); // Pure black matches Classic lineart.565 seamlessly!
+
+    // 1. Compute Classic LineArt animation params (blinking eyes, moving jaw, pulsing/spinning reactor)
+    lineart::Params p;
     switch (state) {
-        case SatState::SetupAp:        accent = 0xF59E0B; title = "SETUP WI-FI AP"; sub = "BK-ES3C28P-Setup (192.168.4.1)"; break;
-        case SatState::ConnectingWifi: accent = 0x38BDF8; title = "CONNECTING WI-FI"; sub = cfg.ssid; break;
-        case SatState::SearchingBk:    accent = 0x00E5FF; title = "SEARCHING BK PHONE"; sub = "UDP :47810 AUTO-DISCOVERY"; break;
-        case SatState::Idle:
-            accent = 0x10B981;
-            title = "BK ONLINE READY";
-            if (wakeWord.ready() && strcasecmp(cfg.wake, "off") != 0) {
-                snprintf(subBuf, sizeof(subBuf), "SAY \"%s\" OR TAP SCREEN", SatWakeWord::modelToLabel(wakeWord.model()));
-                sub = subBuf;
-            } else {
-                sub = "TAP SCREEN OR BOOT TO TALK";
-            }
+        case SatState::Talking:
+            p.eyeGain = 430 + (int)(fminf(1.0f, micLevel * 2.5f) * 70.0f);
+            p.reactGain = 200 + (int)(80.0f * sinf(t * 5.0f));
             break;
-        case SatState::Talking:        accent = 0x00E5FF; title = "LISTENING..."; sub = "SPEAK NOW (AUTO-STOP)"; break;
-        case SatState::Speaking:       accent = 0xA855F7; title = "BK SPEAKING"; sub = "TAP TO INTERRUPT"; break;
+        case SatState::ConnectingWifi:
+        case SatState::SearchingBk:
+            p.eyeGain = 190 + (int)(90.0f * sinf(t * 7.0f));
+            p.reactGain = 320;
+            p.spin = true;
+            p.spinPhase = t * 4.0f;
+            break;
+        case SatState::Speaking: {
+            float lv = fminf(1.0f, speechLevel * 2.2f);
+            p.eyeGain = 330;
+            p.jaw = (int)(lv * 3.4f);
+            p.reactGain = 120 + (int)(300.0f * lv);
+            break;
+        }
+        case SatState::SetupAp:
+            p.eyeGain = 180 + (int)(60.0f * sinf(t * 3.0f));
+            p.reactGain = 100;
+            p.spin = true;
+            p.spinPhase = t * 2.0f;
+            break;
+        default: // Idle breathing
+            p.eyeGain = 256 + (int)(35.0f * sinf(t * 2.1f));
+            p.reactGain = 90 + (int)(90.0f * sinf(t * 1.96f));
+            break;
     }
 
-    if (stateChanged) {
-        lcd.fillScreen(0x040D1D);
-        lcd.drawRect(4, 4, 312, 232, 0x0E3A5D);
-        lcd.setTextColor(accent, 0x040D1D);
-        lcd.setTextDatum(TC_DATUM);
-        lcd.setTextSize(2);
-        lcd.drawString(title, 160, 14);
-        lcd.setTextColor(0x94A3B8, 0x040D1D);
-        lcd.setTextSize(1);
-        lcd.drawString(sub, 160, 212);
+    // Periodic natural eye blink every 2.5–6s
+    if (!blinkStartMs && (int32_t)(now - nextBlinkMs) >= 0) blinkStartMs = now ? now : 1;
+    if (blinkStartMs) {
+        uint32_t k = now - blinkStartMs;
+        if (k >= 180) {
+            blinkStartMs = 0;
+            nextBlinkMs = now + 2500 + (esp_random() % 3500);
+        } else {
+            float ph = (float)k / 180.0f;
+            p.blink = (int)(100.0f * (ph < 0.5f ? ph * 2.0f : (1.0f - ph) * 2.0f));
+        }
     }
 
-    int cx = 160, cy = 118;
-    int rPulse = 46 + (int)(liveLevel * 22.0f) + (int)(sinf(now * 0.004f) * 3.0f);
-    lcd.fillCircle(cx, cy, 72, 0x040D1D);
-    lcd.drawCircle(cx, cy, 64, 0x0B2B4B);
-    lcd.drawCircle(cx, cy, rPulse, accent);
-    lcd.drawCircle(cx, cy, rPulse - 4, accent);
-    lcd.fillCircle(cx, cy, 18 + (int)(liveLevel * 10.0f), accent);
+    // Blit Classic LineArt robot face centered horizontally at x=23, y=32 (194x172 -> y=32..204)
+    uint16_t* fb = (uint16_t*)canvas.getBuffer();
+    if (fb) {
+        lineart::compose(kLineArt565, fb + 32 * 240 + 23, 240, p);
+    }
 
-    lcd.setTextDatum(BC_DATUM);
-    lcd.setTextColor(0x64748B, 0x040D1D);
-    lcd.setTextSize(1);
-    char info[64];
+    // 2. Top Status Header (y=0..26)
+    uint32_t accent = 0x00E5FF;
+    const char* badge = "READY";
+    switch (state) {
+        case SatState::SetupAp:        accent = 0xF59E0B; badge = "SETUP AP"; break;
+        case SatState::ConnectingWifi: accent = 0x38BDF8; badge = "WI-FI..."; break;
+        case SatState::SearchingBk:    accent = 0x00E5FF; badge = "FIND BK"; break;
+        case SatState::Idle:           accent = 0x10B981; badge = "ONLINE"; break;
+        case SatState::Talking:        accent = 0x00E5FF; badge = "LISTENING"; break;
+        case SatState::Speaking:       accent = 0xA855F7; badge = "SPEAKING"; break;
+    }
+    canvas.setTextSize(1);
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextColor(0x00E5FF);
+    canvas.drawString("BK CLASSIC SAT", 8, 8);
+    canvas.setTextDatum(TR_DATUM);
+    canvas.setTextColor(accent);
+    canvas.drawString(badge, 232, 8);
+    canvas.drawFastHLine(8, 24, 224, 0x0B2B4B);
+
+    // 3. Info Strip below robot (y=210..242)
+    canvas.setTextDatum(TC_DATUM);
+    char line1[48], line2[48];
     if (state == SatState::SetupAp) {
-        snprintf(info, sizeof(info), "AP: 192.168.4.1  |  ES3C28P v1.4.1");
+        snprintf(line1, sizeof(line1), "Wi-Fi: BK-ES3C28P-Setup");
+        snprintf(line2, sizeof(line2), "Open http://192.168.4.1");
+    } else if (state == SatState::SearchingBk || state == SatState::ConnectingWifi) {
+        snprintf(line1, sizeof(line1), "IP: %s", WiFi.localIP().toString().c_str());
+        snprintf(line2, sizeof(line2), "Searching BK Phone :47810");
     } else {
-        snprintf(info, sizeof(info), "IP: %s | BK: %s | %ddBm",
-                 WiFi.localIP().toString().c_str(),
-                 mainIp == IPAddress(0,0,0,0) ? "SEARCH" : mainIp.toString().c_str(),
-                 WiFi.RSSI());
+        if (wakeWord.ready() && strcasecmp(cfg.wake, "off") != 0) {
+            snprintf(line1, sizeof(line1), "WAKE: \"%s\"  |  %ddBm", SatWakeWord::modelToLabel(wakeWord.model()), WiFi.RSSI());
+        } else {
+            snprintf(line1, sizeof(line1), "BK: %s  |  %ddBm", mainIp.toString().c_str(), WiFi.RSSI());
+        }
+        snprintf(line2, sizeof(line2), "IP: %s", WiFi.localIP().toString().c_str());
     }
-    lcd.drawString(info, 160, 200);
+    canvas.setTextColor(0xE2F4FF);
+    canvas.drawString(line1, 120, 212);
+    canvas.setTextColor(0x64748B);
+    canvas.drawString(line2, 120, 228);
+
+    // 4. BIG ON-SCREEN PRESS-TO-TALK BUTTON (y=252..308, x=18..222)
+    uint32_t btnFill = 0x062038;
+    uint32_t btnBorder = accent;
+    const char* btnLabel = "TAP / BOOT TO TALK";
+    if (state == SatState::SetupAp) {
+        btnFill = 0x2A1B04; btnLabel = "CONNECT SETUP WI-FI";
+    } else if (state == SatState::Talking) {
+        btnFill = 0x064E3B; btnBorder = 0x10B981; btnLabel = "LISTENING (TAP STOP)";
+    } else if (state == SatState::Speaking) {
+        btnFill = 0x3B0764; btnBorder = 0xC084FC; btnLabel = "SPEAKING (TAP STOP)";
+    } else if (state == SatState::Idle) {
+        btnFill = 0x082F49; btnBorder = 0x00E5FF; btnLabel = "[ PRESS TO TALK ]";
+    }
+    canvas.fillRoundRect(16, 252, 208, 56, 14, btnFill);
+    canvas.drawRoundRect(16, 252, 208, 56, 14, btnBorder);
+    canvas.drawRoundRect(17, 253, 206, 54, 13, btnBorder);
+    canvas.setTextDatum(MC_DATUM);
+    canvas.setTextColor(0xFFFFFF);
+    canvas.setTextSize(1);
+    canvas.drawString(btnLabel, 120, 274);
+    canvas.setTextColor(0x94A3B8);
+    canvas.drawString("Touch Screen or BOOT Key", 120, 293);
+
+    canvas.pushSprite(0, 0);
 }
 
 void setup() {
     Serial.begin(115200);
+    delay(200);
+    Serial.println("\n[BK-ES3C28P] Booting Classic Satellite v1.4.2 (No SD Card)...");
+
     pinMode(kPinPaEn, OUTPUT);
     setPaEnabled(false);
     pinMode(kPinBootBtn, INPUT_PULLUP);
@@ -608,15 +691,19 @@ void setup() {
     Wire.begin(kPinI2cSda, kPinI2cScl, 400000);
 
     lcd.init();
-    lcd.setRotation(1);
-    lcd.setBrightness(220);
+    lcd.setRotation(0); // Native 240x320 PORTRAIT (matches Classic Mode!)
+    lcd.setBrightness(235);
+    canvas.setColorDepth(16);
+    canvas.setPsram(true);
+    canvas.createSprite(240, 320);
+    Serial.println("[LCD] ILI9341 240x320 Portrait SPI2 initialized!");
 
     loadConfig();
     spkRing.init(480000);
-    initI2s();
-    initEs8311();
+    bool i2sOk = initI2s();
+    bool esOk  = initEs8311();
+    Serial.printf("[Audio] I2S=%d ES8311=%d vol=%d gain=%d\n", i2sOk, esOk, cfg.volume, cfg.micGain);
 
-    // Start ESP-SR WakeNet9 ("Jarvis" / "Hi ESP" / "Alexa") from partition 'model'
     if (strcasecmp(cfg.wake, "off") != 0) {
         wakeWord.begin(cfg.wake, cfg.wakeThresh);
     }
@@ -625,16 +712,18 @@ void setup() {
         state = SatState::SetupAp;
         WiFi.mode(WIFI_AP);
         WiFi.softAP("BK-ES3C28P-Setup");
+        Serial.println("[WiFi] Setup AP started: BK-ES3C28P-Setup (192.168.4.1)");
     } else {
         state = SatState::ConnectingWifi;
         WiFi.mode(WIFI_STA);
         WiFi.begin(cfg.ssid, cfg.pass);
+        Serial.printf("[WiFi] Connecting to %s...\n", cfg.ssid);
     }
 
     setupWebServer();
     udp.begin(kSatPort);
     xTaskCreatePinnedToCore(audioTask, "audio", 8192, nullptr, 5, nullptr, 1);
-    drawHud(true);
+    drawClassicHud();
 }
 
 void loop() {
@@ -645,6 +734,7 @@ void loop() {
         if (WiFi.status() == WL_CONNECTED) {
             state = SatState::SearchingBk;
             if (cfg.host[0] != '\0') mainIp.fromString(cfg.host);
+            Serial.printf("[WiFi] Connected! IP=%s\n", WiFi.localIP().toString().c_str());
         } else if (now > 18000) {
             state = SatState::SetupAp;
             WiFi.mode(WIFI_AP);
@@ -703,10 +793,11 @@ void loop() {
 
     // Offline WakeNet9 trigger ("Jarvis" / "Hi ESP" / "Alexa")
     if (wakeWord.takeDetection() && state == SatState::Idle && mainIp != IPAddress(0, 0, 0, 0)) {
+        Serial.println("[Wake] Triggered!");
         startTalking(true);
     }
 
-    // BOOT Button (short press = Talk/Stop, 5s hold = Reset Wi-Fi) + 2.8" Touch Tap
+    // Big Touch Button OR Physical BOOT Button (short press = Talk/Stop, 5s hold = Reset Wi-Fi)
     static bool prevTouch = false, prevBtn = false;
     static uint32_t btnDownMs = 0, lastTapMs = 0;
     bool btn = (digitalRead(kPinBootBtn) == LOW);
@@ -722,11 +813,17 @@ void loop() {
     if (triggered && mainIp != IPAddress(0, 0, 0, 0)) {
         lastTapMs = now;
         if (micStreaming) stopTalking();
-        else startTalking(false);
+        else if (state == SatState::Speaking) {
+            spkRing.clear();
+            sendCtrl(CTRL_INTERRUPT);
+            state = SatState::Idle;
+        } else {
+            startTalking(true);
+        }
     }
     prevBtn = btn;
     prevTouch = touch;
 
-    drawHud(false);
-    delay(8);
+    drawClassicHud();
+    delay(6);
 }
