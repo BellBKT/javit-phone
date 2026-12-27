@@ -39,9 +39,23 @@ object BkGodotBridge {
     private var plugin: BkGodotBridgePlugin? = null
 
     private val godotReady = AtomicBoolean(false)
+    /** Godot 4.4 Android native engine (`libgodot_android.so`) uses process-global C++ singletons that SIGTRAP if initialized twice after destroy. */
+    private val engineEverInitialized = AtomicBoolean(false)
+    private val engineDestroyedInProcess = AtomicBoolean(false)
     private var current = GodotStageCommand()
     private var lastVoiceEmitMs = 0L
     private var lastFaceEmitMs = 0L
+
+    /** Returns true only if `libgodot_android.so` can be safely hosted without triggering a second native setup in a zombie process. */
+    fun canSafelyHostGodot(): Boolean = !engineDestroyedInProcess.get()
+
+    fun hasEngineEverInitialized(): Boolean = engineEverInitialized.get()
+
+    fun markEngineDestroyed() {
+        if (engineEverInitialized.get()) {
+            engineDestroyedInProcess.set(true)
+        }
+    }
 
     @Volatile
     var onTapCallback: (() -> Unit)? = null
@@ -56,6 +70,7 @@ object BkGodotBridge {
         synchronized(lock) {
             plugin = p
             godotReady.set(false)
+            engineEverInitialized.set(true)
         }
         Log.i(TAG, "BkGodotBridgePlugin attached to Godot engine")
     }
@@ -65,7 +80,23 @@ object BkGodotBridge {
             if (plugin === p) {
                 plugin = null
                 godotReady.set(false)
+                engineDestroyedInProcess.set(true)
             }
+        }
+    }
+
+    /** Re-asserts stage visibility & current animation state when returning from another app or Home chooser. */
+    fun refreshStageOnResume() {
+        val snap: GodotStageCommand
+        val p: BkGodotBridgePlugin?
+        synchronized(lock) {
+            if (!godotReady.get()) return
+            snap = current
+            p = plugin
+        }
+        if (snap.active) {
+            p?.emitStageActive(true)
+            p?.emitAvatarState(snap.stateName)
         }
     }
 

@@ -58,6 +58,7 @@ import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.ui.avatar3d.AvatarAnimState
 import com.javit.companion.ui.avatar3d.BkAvatarCatalog
 import com.javit.companion.ui.avatar3d.BkCloseUpVisorFace
+import com.javit.companion.ui.avatar3d.BkGodotBridge
 import com.javit.companion.ui.avatar3d.FilamentAvatarView
 import com.javit.companion.ui.avatar3d.GodotAvatarView
 import com.javit.companion.ui.nav.BkScreen
@@ -265,7 +266,8 @@ fun BkHome(
     val glassBg = Color(0xFF040F22).copy(alpha = glassAlpha)
     val topGlassBg = Color(0xFF030B1A).copy(alpha = (glassAlpha + 0.36f).coerceIn(0.64f, 0.92f))
     val glassBorder = pal.primary.copy(alpha = (0.28f + glassAlpha * 0.60f).coerceIn(0.32f, 0.78f))
-    val godotStageActive = settings.useGodot3d && visible && !settings.avatarFaceMode && !visionActive
+    val useGodotSafe = settings.useGodot3d && BkGodotBridge.canSafelyHostGodot()
+    val godotStageActive = useGodotSafe && visible && !settings.avatarFaceMode && !visionActive
 
     val showTranscript = !settings.homeTranscriptAutoHide ||
         !hasKey ||
@@ -283,7 +285,8 @@ fun BkHome(
     ) {
         // ---- LAYER 0: Full-Bleed 100% Edge-to-Edge 3D Stage (Cinema Hero 86%!) ----
         // Keeping GodotAvatarView permanently mounted at root prevents any SurfaceView/Fragment recreation!
-        if (settings.useGodot3d) {
+        // If Android ever reused a zombie process after Recents clear, seamlessly fall back to Filament so robot NEVER blacks out!
+        if (useGodotSafe) {
             GodotAvatarView(
                 avatar = selectedAvatar,
                 tuning = avatarTuning,

@@ -148,14 +148,22 @@ private fun attachGodotFragmentIfReady(
     if (activity.findViewById<View>(GODOT_CONTAINER_ID) == null) return
     val fm = activity.supportFragmentManager
     if (fm.isDestroyed) return
+    // Safety guard: never invoke GodotLib.setup() a second time in a zombie process where Godot already tore down!
+    if (!BkGodotBridge.canSafelyHostGodot()) {
+        Log.w(GODOT_TAG, "Skipping GodotFragment attach because native Godot engine already tore down in this process")
+        return
+    }
 
     runCatching {
         container.translationX = if (active) 0f else OFFSCREEN_HIDE_PX
         val existing = fm.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
         if (existing != null) {
-            (activity as? MainActivity)?.registerGodotFragment(existing)
-            configureGodotSurface(existing)
-            return
+            if (existing.isAdded && existing.view != null) {
+                (activity as? MainActivity)?.registerGodotFragment(existing)
+                configureGodotSurface(existing)
+                BkGodotBridge.refreshStageOnResume()
+                return
+            }
         }
         val frag = GodotFragment()
         (activity as? MainActivity)?.registerGodotFragment(frag)

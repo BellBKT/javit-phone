@@ -4,8 +4,12 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.view.MotionEvent
+import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
+import androidx.core.view.allViews
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.fragment.app.FragmentActivity
@@ -93,6 +97,28 @@ class MainActivity : FragmentActivity(), GodotHost {
         lastUserTouchMs = System.currentTimeMillis()
         if (intent.hasCategory(Intent.CATEGORY_HOME)) homeSignal++
         applyWindowMode(intent)
+        wakeGodotSurface()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        wakeGodotSurface()
+    }
+
+    private fun wakeGodotSurface() {
+        val frag = godotFragmentRef ?: return
+        val root = frag.view ?: return
+        root.post {
+            for (v in root.allViews) {
+                if (v is SurfaceView) {
+                    v.setZOrderOnTop(false)
+                    if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
+                    v.requestLayout()
+                    v.invalidate()
+                }
+            }
+            BkGodotBridge.refreshStageOnResume()
+        }
     }
 
     private fun setNightStandWindowMode(active: Boolean, brightnessPct: Int, dimNow: Boolean) {
@@ -124,7 +150,9 @@ class MainActivity : FragmentActivity(), GodotHost {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        // Pass null to prevent FragmentManager from auto-restoring a dead GodotFragment before Compose mounts its container
+        // (prevents GodotLib.setup() SIGTRAP double-init crash after Recents clear / Launcher restart!)
+        super.onCreate(null)
         applyWindowMode(intent)
         setContent {
             JavitCompanionApp(
@@ -133,6 +161,22 @@ class MainActivity : FragmentActivity(), GodotHost {
                 onMarkInteraction = { lastUserTouchMs = System.currentTimeMillis() },
                 onApplyNightStandWindow = { active, pct, dimNow -> setNightStandWindowMode(active, pct, dimNow) }
             )
+        }
+    }
+
+    override fun onDestroy() {
+        val hadGodot = godotFragmentRef != null || BkGodotBridge.hasEngineEverInitialized()
+        if (hadGodot) {
+            BkGodotBridge.markEngineDestroyed()
+        }
+        godotFragmentRef = null
+        super.onDestroy()
+        // Godot 4.4's native C++ engine (`libgodot_android.so`) cannot be re-initialized in the same zombie Linux process
+        // after Activity destroy (Recents swipe). Exiting cleanly here lets Android spawn a fresh process on next Home tap!
+        if (hadGodot && isFinishing) {
+            window?.decorView?.postDelayed({
+                Process.killProcess(Process.myPid())
+            }, 120L)
         }
     }
 }
@@ -271,7 +315,7 @@ fun JavitCompanionApp(
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v2.2.1", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v2.2.2", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )
