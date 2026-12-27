@@ -859,6 +859,7 @@ private fun AvatarLauncherSettingsPage(
     onPickGlb: () -> Unit,
     onPickHistory: () -> Unit
 ) {
+    val settings by vm.settings.collectAsState()
     val allAvatars by vm.avatars.collectAsState()
     val selAvatarId by vm.selectedAvatarId.collectAsState()
     val tuning by vm.selectedAvatarTuning.collectAsState()
