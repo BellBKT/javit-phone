@@ -10,6 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -23,13 +25,14 @@ import org.godotengine.godot.GodotFragment
 private const val GODOT_TAG = "GodotAvatarView"
 private const val GODOT_FRAGMENT_TAG = "bk_godot_3d_stage"
 private const val GODOT_CONTAINER_ID = 0x424B3344 // stable container id ("BK3D")
+private const val OFFSCREEN_HIDE_PX = 12_000f
 
 /**
  * Embedded **Godot Engine 4.4** 3D Robot Stage inside Jetpack Compose:
- * - Waits until `FragmentContainerView` is attached to the Activity window before committing
- *   `GodotFragment` (avoids `No view found for id` crash during initial Compose layout).
- * - Keeps `GodotFragment` alive across screen switches, toggling `SurfaceView` visibility &
- *   pausing Godot rendering (~0% GPU) for instant 0ms resume on return!
+ * - Waits until `FragmentContainerView` is attached to the Activity window before committing `GodotFragment`.
+ * - NEVER sets `SurfaceView.visibility = View.GONE` (which destroys Android's EGL BufferQueue and causes
+ *   permanent black screens when returning from Face Mode / Camera / Settings). Instead keeps EGL alive and
+ *   shifts container off-screen (`translationX`) + pauses Godot's `_process()` for instant 0ms resume!
  */
 @Composable
 fun GodotAvatarView(
@@ -47,6 +50,7 @@ fun GodotAvatarView(
     val latestTap by rememberUpdatedState(onTapAvatar)
     val latestLoaded by rememberUpdatedState(onAvatarLoaded)
     val latestActive by rememberUpdatedState(active)
+    val lastLoadKey = remember { mutableStateOf("") }
 
     DisposableEffect(Unit) {
         BkGodotBridge.onTapCallback = { latestTap() }
@@ -58,8 +62,12 @@ fun GodotAvatarView(
         }
     }
 
-    LaunchedEffect(avatar.id, avatar.filePath, avatar.assetPath, modelReloadKey) {
-        BkGodotBridge.loadAvatar(avatar, tuning, forceReload = modelReloadKey > 0)
+    val loadKey = "${avatar.id}|${avatar.filePath ?: avatar.assetPath}|$modelReloadKey"
+    LaunchedEffect(loadKey) {
+        if (lastLoadKey.value != loadKey) {
+            lastLoadKey.value = loadKey
+            BkGodotBridge.loadAvatar(avatar, tuning, forceReload = true)
+        }
     }
 
     LaunchedEffect(tuning) {
@@ -92,7 +100,9 @@ fun GodotAvatarView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                visibility = if (latestActive) View.VISIBLE else View.GONE
+                // Keep View.VISIBLE always so Android never destroys Godot's EGL SurfaceView BufferQueue!
+                visibility = View.VISIBLE
+                translationX = if (latestActive) 0f else OFFSCREEN_HIDE_PX
 
                 addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) {
@@ -102,15 +112,19 @@ fun GodotAvatarView(
                     }
 
                     override fun onViewDetachedFromWindow(v: View) {
-                        // Keep GodotFragment instance alive so returning to Home resumes in 0ms
+                        // Keep GodotFragment alive across Compose recompositions
                     }
                 })
             }
         },
         update = { container ->
-            val targetVis = if (active) View.VISIBLE else View.GONE
-            if (container.visibility != targetVis) {
-                container.visibility = targetVis
+            // Slide off-screen instead of View.GONE so returning from Face Mode / Camera NEVER blacks out!
+            val targetTx = if (active) 0f else OFFSCREEN_HIDE_PX
+            if (container.translationX != targetTx) {
+                container.translationX = targetTx
+            }
+            if (container.visibility != View.VISIBLE) {
+                container.visibility = View.VISIBLE
             }
             val activity = container.context.findFragmentActivity() ?: return@AndroidView
             if (container.isAttachedToWindow) {
@@ -118,7 +132,7 @@ fun GodotAvatarView(
                 if (frag == null) {
                     container.post { attachGodotFragmentIfReady(container, activity, active) }
                 } else {
-                    configureGodotSurface(frag, active)
+                    configureGodotSurface(frag)
                 }
             }
         }
@@ -136,10 +150,11 @@ private fun attachGodotFragmentIfReady(
     if (fm.isDestroyed) return
 
     runCatching {
+        container.translationX = if (active) 0f else OFFSCREEN_HIDE_PX
         val existing = fm.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
         if (existing != null) {
             (activity as? MainActivity)?.registerGodotFragment(existing)
-            configureGodotSurface(existing, active)
+            configureGodotSurface(existing)
             return
         }
         val frag = GodotFragment()
@@ -147,21 +162,20 @@ private fun attachGodotFragmentIfReady(
         fm.beginTransaction()
             .replace(GODOT_CONTAINER_ID, frag, GODOT_FRAGMENT_TAG)
             .commitAllowingStateLoss()
-        container.postDelayed({ configureGodotSurface(frag, active) }, 150L)
-        container.postDelayed({ configureGodotSurface(frag, active) }, 600L)
+        container.postDelayed({ configureGodotSurface(frag) }, 150L)
+        container.postDelayed({ configureGodotSurface(frag) }, 600L)
     }.onFailure { e ->
         Log.e(GODOT_TAG, "Failed to attach GodotFragment", e)
     }
 }
 
-private fun configureGodotSurface(frag: GodotFragment, active: Boolean) {
+private fun configureGodotSurface(frag: GodotFragment) {
     val root = frag.view ?: return
-    val vis = if (active) View.VISIBLE else View.GONE
     for (v in root.allViews) {
         if (v is SurfaceView) {
-            // Keep Godot behind Compose overlays so FloatingHudDataCard & HUD controls render cleanly on top
+            // Keep Godot behind Compose HUD overlays and ALWAYS View.VISIBLE so EGL never disconnects
             v.setZOrderOnTop(false)
-            if (v.visibility != vis) v.visibility = vis
+            if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
         }
     }
 }
