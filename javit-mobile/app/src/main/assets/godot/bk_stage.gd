@@ -64,15 +64,13 @@ var floor_glow_light: OmniLight3D
 var stage_turntable: Node3D
 var model_holder: Node3D
 
-# Iron Man J.A.R.V.I.S. Hologram HUD & Pedestal
+# Iron Man J.A.R.V.I.S. Hologram HUD + Fine Matrix Digital Rain
 var hud_backdrop_mat: ShaderMaterial
 var floor_hud_mat: ShaderMaterial
 var ring_outer: MeshInstance3D
 var ring_mid: MeshInstance3D
 var ring_inner: MeshInstance3D
 var ring_mats: Array[StandardMaterial3D] = []
-var particles: GPUParticles3D
-var particle_mat: StandardMaterial3D
 
 # Loaded avatar runtime handles
 var current_model_root: Node3D = null
@@ -122,6 +120,8 @@ var special_gesture_dur: float = 0.0
 
 # Camera, orbit & interactive touch Look-At
 var elapsed_sec: float = 0.0
+var rain_phase_sec: float = 0.0
+var rain_speed_cur: float = 1.0
 var orbit_yaw_rad: float = 0.0
 var orbit_target_rad: float = 0.0
 var orbit_idle_sec: float = 10.0
@@ -225,7 +225,7 @@ func _build_studio_pbr_environment() -> void:
 
 
 func _build_iron_man_hud_chamber() -> void:
-	# ---- A. Iron Man J.A.R.V.I.S. Holographic HUD Backdrop Wall (Shader-Native Soft Bloom!) ----
+	# ---- A. Iron Man J.A.R.V.I.S. Hologram HUD + Fine Matrix Digital Rain Backdrop ----
 	var bg_shader := Shader.new()
 	bg_shader.code = """
 shader_type spatial;
@@ -233,8 +233,61 @@ render_mode unshaded, cull_disabled, depth_draw_never;
 
 uniform vec3 hud_color : source_color = vec3(0.0, 0.88, 1.0);
 uniform float time_sec = 0.0;
+uniform float rain_time = 0.0;
 uniform float voice_energy = 0.0;
 uniform float loading_pulse = 0.0;
+
+float hash11(float p) {
+	p = fract(p * 0.1031);
+	p *= p + 33.33;
+	p *= p + p;
+	return fract(p);
+}
+
+float hash21(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+// Fine 3x5 procedural cybernetic Matrix glyph inside each tiny cell
+float matrix_glyph(vec2 cell_uv, float seed) {
+	// Keep crisp padding around each tiny character
+	if (cell_uv.x < 0.18 || cell_uv.x > 0.82 || cell_uv.y < 0.14 || cell_uv.y > 0.86) {
+		return 0.0;
+	}
+	vec2 g = floor((cell_uv - vec2(0.18, 0.14)) / vec2(0.64, 0.72) * vec2(3.0, 5.0));
+	float bit_val = hash21(g + vec2(floor(seed * 19.0), floor(seed * 47.0)));
+	// Bias slightly toward clean strokes so glyphs read as crisp micro-characters
+	return step(0.46, bit_val);
+}
+
+// Subtle small-scale Matrix Digital Rain (delicate enough that the 3D robot stays the hero!)
+vec2 matrix_rain_layer(vec2 uv, float cols, float rows, float t) {
+	vec2 scaled = vec2(uv.x * cols, uv.y * rows);
+	vec2 cell_id = floor(scaled);
+	vec2 cell_uv = fract(scaled);
+
+	float col_seed = hash11(cell_id.x + 17.3);
+	float col_speed = 0.95 + col_seed * 1.45;
+	float col_phase = hash11(cell_id.x * 3.7 + 5.1) * rows * 1.6;
+	float stream_len = 8.0 + hash11(cell_id.x * 9.1) * 11.0;
+
+	// Falling downward: top of UV is y=0, bottom is y=1
+	float head_pos = mod(t * col_speed + col_phase, rows + stream_len);
+	float dist_behind = head_pos - cell_id.y;
+	if (dist_behind < 0.0 || dist_behind > stream_len) {
+		return vec2(0.0);
+	}
+
+	float trail = pow(1.0 - dist_behind / stream_len, 2.2);
+	float is_head = smoothstep(1.2, 0.0, dist_behind);
+	// Slowly cycle glyphs as data streams down
+	float glyph_tick = floor(t * (2.5 + col_seed * 3.0) + cell_id.y * 0.37);
+	float g = matrix_glyph(cell_uv, hash21(vec2(cell_id.x, cell_id.y + glyph_tick)));
+
+	return vec2(g * trail, g * is_head);
+}
 
 float hex_dist(vec2 p) {
 	p = abs(p);
@@ -260,46 +313,53 @@ void fragment() {
 	float ang = atan(d.y, d.x);
 
 	// Deep Stark Workshop dark-navy radial depth
-	vec3 bg = mix(vec3(0.015, 0.052, 0.115), vec3(0.004, 0.010, 0.024), clamp(r * 0.92, 0.0, 1.0));
+	vec3 bg = mix(vec3(0.013, 0.045, 0.100), vec3(0.003, 0.009, 0.020), clamp(r * 0.94, 0.0, 1.0));
 
-	// Illuminated Hex-Grid across Stark lab wall
-	float hx = hex_grid(p * 7.5 + vec2(0.0, time_sec * 0.04));
+	// Subtle Hex-Grid across Stark chamber
+	float hx = hex_grid(p * 7.8 + vec2(0.0, time_sec * 0.035));
 	float hex_mask = smoothstep(1.38, 0.14, r);
-	vec3 col = bg + hud_color * hx * hex_mask * 0.11;
+	vec3 col = bg + hud_color * hx * hex_mask * 0.085;
 
-	// Giant J.A.R.V.I.S. Rotating Segmented Hologram Rings with shader-native soft glow halos
+	// Fine Matrix Digital Rain (2 subtle depth layers, softer behind robot center so robot pops!)
+	float center_soft = mix(0.32, 0.92, smoothstep(0.18, 0.68, r));
+	float edge_fade = smoothstep(1.42, 0.82, r) * smoothstep(0.02, 0.14, UV.y) * smoothstep(0.98, 0.82, UV.y);
+	vec2 rain_near = matrix_rain_layer(UV, 46.0, 62.0, rain_time);
+	vec2 rain_far = matrix_rain_layer(UV + vec2(0.37, 0.19), 66.0, 88.0, rain_time * 0.65);
+
+	float rain_trail = (rain_near.x * 0.28 + rain_far.x * 0.14) * center_soft * edge_fade * (1.0 + voice_energy * 0.45 + loading_pulse * 0.65);
+	float rain_head = (rain_near.y * 0.42 + rain_far.y * 0.18) * center_soft * edge_fade * (1.0 + voice_energy * 0.35);
+	col += hud_color * rain_trail + mix(hud_color, vec3(0.85, 1.0, 0.96), 0.55) * rain_head;
+
+	// Giant J.A.R.V.I.S. Rotating Segmented Hologram Rings
 	float spin_mul = 1.0 + loading_pulse * 3.5;
 	float pulse = 1.0 + voice_energy * 0.045;
 
 	float d1 = abs(r - 0.72 * pulse);
 	float tick1 = step(0.45, fract((ang + time_sec * 0.14 * spin_mul) * 20.0 / 6.28318));
-	float ring1 = (smoothstep(0.008, 0.002, d1) + exp(-d1 * 55.0) * 0.35) * (0.28 + 0.72 * tick1);
+	float ring1 = (smoothstep(0.008, 0.002, d1) + exp(-d1 * 55.0) * 0.32) * (0.28 + 0.72 * tick1);
 
 	float d2 = abs(r - 0.57 * pulse);
 	float seg2 = smoothstep(0.14, 0.24, sin(ang * 3.0 - time_sec * 0.52 * spin_mul)) * step(-0.2, cos(ang * 6.0 - time_sec * 0.52 * spin_mul));
-	float ring2 = (smoothstep(0.014, 0.003, d2) + exp(-d2 * 40.0) * 0.45) * (0.18 + 0.82 * seg2);
+	float ring2 = (smoothstep(0.014, 0.003, d2) + exp(-d2 * 40.0) * 0.42) * (0.18 + 0.82 * seg2);
 
 	float d3 = abs(r - (0.41 + sin(ang * 12.0 + time_sec * 3.0) * 0.008 * (0.3 + voice_energy + loading_pulse)));
 	float seg3 = smoothstep(-0.1, 0.2, sin(ang * 5.0 + time_sec * 0.8 * spin_mul));
-	float ring3 = (smoothstep(0.008, 0.002, d3) + exp(-d3 * 55.0) * 0.38) * (0.25 + 0.75 * seg3);
+	float ring3 = (smoothstep(0.008, 0.002, d3) + exp(-d3 * 55.0) * 0.35) * (0.25 + 0.75 * seg3);
 
-	// Soft Arc-Reactor ambient aura behind robot chest
-	float core_aura = exp(-r * 3.2) * (0.18 + voice_energy * 0.24 + loading_pulse * 0.28);
+	float core_aura = exp(-r * 3.2) * (0.16 + voice_energy * 0.22 + loading_pulse * 0.28);
 
-	// Precision hairlines + vertical radar scan beam
 	float cross_h = smoothstep(0.0035, 0.0, abs(d.y)) * smoothstep(0.90, 0.44, r) * smoothstep(0.32, 0.46, r);
 	float cross_v = smoothstep(0.0035, 0.0, abs(d.x)) * smoothstep(0.90, 0.44, r) * smoothstep(0.32, 0.46, r);
 	float scan_y = fract(time_sec * (0.15 + loading_pulse * 0.45)) * 2.2 - 1.1;
-	float scan_line = exp(-abs(p.y - scan_y) * 22.0) * (0.16 + loading_pulse * 0.22) * hex_mask;
+	float scan_line = exp(-abs(p.y - scan_y) * 22.0) * (0.14 + loading_pulse * 0.22) * hex_mask;
 
-	// Corner tactical Stark HUD brackets
 	vec2 ap = abs(p);
 	float bx = smoothstep(0.008, 0.002, abs(ap.x - 0.76)) * step(0.58, ap.y) * step(ap.y, 0.82);
 	float by = smoothstep(0.008, 0.002, abs(ap.y - 0.82)) * step(0.54, ap.x) * step(ap.x, 0.76);
-	float brackets = clamp(bx + by, 0.0, 1.0) * 0.62;
+	float brackets = clamp(bx + by, 0.0, 1.0) * 0.58;
 
-	float hud_sum = ring1 * 0.62 + ring2 * 0.88 + ring3 * 0.74 + (cross_h + cross_v) * 0.35 + brackets + scan_line;
-	col += hud_color * (hud_sum * (0.95 + voice_energy * 0.45) + core_aura);
+	float hud_sum = ring1 * 0.58 + ring2 * 0.84 + ring3 * 0.70 + (cross_h + cross_v) * 0.32 + brackets + scan_line;
+	col += hud_color * (hud_sum * (0.92 + voice_energy * 0.45) + core_aura);
 
 	ALBEDO = col;
 }
@@ -307,6 +367,7 @@ void fragment() {
 	hud_backdrop_mat = ShaderMaterial.new()
 	hud_backdrop_mat.shader = bg_shader
 	hud_backdrop_mat.set_shader_parameter("hud_color", theme_accent)
+	hud_backdrop_mat.set_shader_parameter("rain_time", 0.0)
 
 	var bg_quad := QuadMesh.new()
 	bg_quad.size = Vector2(5.4, 6.2)
@@ -386,40 +447,6 @@ void fragment() {
 	stage_turntable.add_child(ring_outer)
 	stage_turntable.add_child(ring_mid)
 	stage_turntable.add_child(ring_inner)
-
-	# Crisp Floating Stark Hologram Energy Sparks
-	particles = GPUParticles3D.new()
-	particles.amount = 32
-	particles.lifetime = 3.6
-	particles.preprocess = 1.0
-	particles.position = Vector3(0.0, 0.05, 0.0)
-
-	var p_proc := ParticleProcessMaterial.new()
-	p_proc.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_RING
-	p_proc.emission_ring_radius = 1.20
-	p_proc.emission_ring_inner_radius = 0.72
-	p_proc.emission_ring_height = 0.12
-	p_proc.direction = Vector3(0.0, 1.0, 0.0)
-	p_proc.spread = 12.0
-	p_proc.initial_velocity_min = 0.24
-	p_proc.initial_velocity_max = 0.56
-	p_proc.gravity = Vector3(0.0, 0.06, 0.0)
-	p_proc.scale_min = 0.45
-	p_proc.scale_max = 1.0
-	particles.process_material = p_proc
-
-	var p_mesh := SphereMesh.new()
-	p_mesh.radius = 0.010
-	p_mesh.height = 0.020
-	p_mesh.radial_segments = 8
-	p_mesh.rings = 4
-	particle_mat = StandardMaterial3D.new()
-	particle_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	particle_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	particle_mat.albedo_color = Color(0.25, 0.92, 1.0, 0.85)
-	p_mesh.material = particle_mat
-	particles.draw_pass_1 = p_mesh
-	stage_turntable.add_child(particles)
 
 	model_holder = Node3D.new()
 	model_holder.name = "ModelHolder"
@@ -509,8 +536,6 @@ func _on_bridge_voice_rms(rms: float) -> void:
 
 func _on_bridge_stage_active(active: bool) -> void:
 	stage_active = active
-	if particles != null:
-		particles.emitting = active
 
 
 func _on_bridge_theme_accent(r: float, g: float, b: float) -> void:
@@ -1274,14 +1299,26 @@ func _update_iron_man_hud_and_lights(dt: float) -> void:
 				target_hud = Color(1.0, 0.24, 0.20)
 				ring_spin = 1.7
 
+	var rain_spd := 1.0
+	if active_state == "THINKING":
+		rain_spd = 2.15
+	elif active_state == "LISTENING":
+		rain_spd = 1.45
+	elif active_state == "SPEAKING":
+		rain_spd = 1.25 + voice_rms_smooth * 0.85
 	if is_loading_async:
 		ring_spin = 2.6
+		rain_spd = 2.8
+
+	rain_speed_cur = _damp(rain_speed_cur, rain_spd, 3.5, dt)
+	rain_phase_sec += dt * rain_speed_cur
 
 	current_hud_color = current_hud_color.lerp(target_hud, 1.0 - exp(-4.8 * dt))
 
 	if hud_backdrop_mat != null:
 		hud_backdrop_mat.set_shader_parameter("hud_color", current_hud_color)
 		hud_backdrop_mat.set_shader_parameter("time_sec", elapsed_sec)
+		hud_backdrop_mat.set_shader_parameter("rain_time", rain_phase_sec)
 		hud_backdrop_mat.set_shader_parameter("voice_energy", voice_rms_smooth)
 		hud_backdrop_mat.set_shader_parameter("loading_pulse", load_p)
 	if floor_hud_mat != null:
@@ -1303,11 +1340,6 @@ func _update_iron_man_hud_and_lights(dt: float) -> void:
 
 	for rm in ring_mats:
 		rm.albedo_color = Color(current_hud_color.r, current_hud_color.g, current_hud_color.b, 0.88)
-
-	if particle_mat != null:
-		particle_mat.albedo_color = Color(current_hud_color.r, current_hud_color.g, current_hud_color.b, 0.84)
-	if particles != null:
-		particles.speed_scale = 0.80 + voice_rms_smooth * 0.95 + load_p * 1.2
 
 
 # ---- Helpers ----
