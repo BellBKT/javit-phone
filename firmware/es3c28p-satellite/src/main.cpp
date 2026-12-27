@@ -107,6 +107,7 @@ static WebServer web(80);
 static WiFiUDP udp;
 static SatWakeWord wakeWord;
 static SemaphoreHandle_t i2cMtx = nullptr;
+static SemaphoreHandle_t udpMtx = nullptr;
 
 // ---- Config & Runtime State ----
 struct SatConfig {
@@ -125,6 +126,8 @@ enum class SatState : uint8_t { SetupAp, ConnectingWifi, SearchingBk, Idle, Talk
 static volatile SatState state = SatState::SetupAp;
 static volatile bool     micStreaming = false;
 static volatile bool     chimeRequested = false;
+static volatile bool     paActive = false;
+static volatile bool     spkEndHint = false;
 static volatile uint32_t lastSpkRxMs = 0;
 static volatile uint32_t lastMainSeenMs = 0;
 static volatile float    micLevel = 0.0f;
@@ -298,13 +301,15 @@ static bool isScreenTouched() {
     return pts > 0;
 }
 
-// ---- UDP Helpers ----
+// ---- UDP Helpers (thread-safe across micTask & loop) ----
 static void sendUdp(IPAddress ip, MsgType type, const void* payload, uint16_t len) {
     uint8_t pkt[kMaxPacket];
     size_t n = buildPacket(pkt, type, txSeq++, payload, len, cfg.key);
+    xSemaphoreTake(udpMtx, portMAX_DELAY);
     udp.beginPacket(ip, kMainPort);
     udp.write(pkt, n);
     udp.endPacket();
+    xSemaphoreGive(udpMtx);
 }
 
 static void sendCtrl(CtrlCode code) {
@@ -359,25 +364,92 @@ static void playWakeChime(int16_t* stereoOut) {
     lastSpkRxMs = millis();
 }
 
-// ---- Audio Task (Core 1) ----
-static void audioTask(void*) {
-    int16_t* stereoIn  = (int16_t*)heap_caps_malloc(480 * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int16_t* mono16    = (int16_t*)malloc(kMicFrameSamples * sizeof(int16_t));
+static void udpRxTask(void*) {
+    uint8_t buf[kMaxPacket];
+    while (true) {
+        int n = 0;
+        IPAddress remote;
+        xSemaphoreTake(udpMtx, portMAX_DELAY);
+        int pktSize = udp.parsePacket();
+        if (pktSize > 0) {
+            n = udp.read(buf, sizeof(buf));
+            remote = udp.remoteIP();
+        }
+        xSemaphoreGive(udpMtx);
+
+        if (pktSize <= 0) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+        uint32_t now = millis();
+        Header h;
+        const uint8_t* payload = nullptr;
+        if (n > 0 && parsePacket(buf, (size_t)n, h, payload, cfg.key)) {
+            lastMainSeenMs = now;
+            if (h.type == MSG_HELLO_ACK) {
+                mainIp = remote;
+                if (state == SatState::SearchingBk) state = SatState::Idle;
+            } else if (h.type == MSG_SPK && !micStreaming) {
+                mainIp = remote;
+                state = SatState::Speaking;
+                lastSpkRxMs = now;
+                spkEndHint = false;
+                spkRing.write(payload, h.len);
+            } else if (h.type == MSG_CTRL && h.len >= 1) {
+                uint8_t code = payload[0];
+                if (code == CTRL_SPEAK_START) {
+                    micStreaming = false;
+                    spkEndHint = false;
+                    state = SatState::Speaking;
+                    lastSpkRxMs = now;
+                } else if (code == CTRL_SPEAK_END) {
+                    spkEndHint = true;
+                    if (spkRing.count == 0 && !paActive) state = SatState::Idle;
+                } else if (code == CTRL_ERROR) {
+                    micStreaming = false;
+                    state = SatState::Idle;
+                }
+            }
+        }
+    }
+}
+
+// ---- Dedicated Speaker Task (Core 0, Priority 6): ZERO blocking from i2s_read or LCD SPI! ----
+constexpr size_t kSpkPrebufBytes = 9600; // 200 ms jitter prebuffer @ 24kHz 16-bit mono
+
+static void spkTask(void*) {
     int16_t* monoSpk   = (int16_t*)malloc(kSpkFrameSamples * sizeof(int16_t));
     int16_t* stereoOut = (int16_t*)heap_caps_malloc(kSpkFrameSamples * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    int micSlot = 0;
-    bool paOn = false;
+    bool playing = false;
 
     while (true) {
         if (chimeRequested) {
             chimeRequested = false;
-            paOn = true;
+            paActive = true;
             playWakeChime(stereoOut);
+            playing = false;
+        }
+
+        // Wait for 200ms jitter buffer before starting playback (prevents choppy stutter over Wi-Fi!)
+        if (!playing) {
+            size_t avail = spkRing.count;
+            if (avail >= kSpkPrebufBytes || (avail >= 960 && (spkEndHint || millis() - lastSpkRxMs > 250))) {
+                playing = true;
+                if (!paActive) { setPaEnabled(true); paActive = true; }
+            } else {
+                speechLevel *= 0.80f;
+                if (paActive && millis() - lastSpkRxMs > 900) {
+                    setPaEnabled(false);
+                    paActive = false;
+                    if (state == SatState::Speaking) state = SatState::Idle;
+                }
+                vTaskDelay(pdMS_TO_TICKS(8));
+                continue;
+            }
         }
 
         size_t got = spkRing.read((uint8_t*)monoSpk, kSpkFrameSamples * sizeof(int16_t));
         if (got >= 4) {
-            if (!paOn) { setPaEnabled(true); paOn = true; }
             size_t samples = got / 2;
             uint64_t acc = 0;
             for (size_t i = 0; i < samples; i++) {
@@ -388,19 +460,30 @@ static void audioTask(void*) {
             }
             speechLevel = fminf(1.0f, sqrtf((float)acc / (float)samples) / 9000.0f);
             size_t written = 0;
-            i2s_write(I2S_NUM_0, stereoOut, samples * 4, &written, pdMS_TO_TICKS(30));
+            i2s_write(I2S_NUM_0, stereoOut, samples * 4, &written, pdMS_TO_TICKS(60));
             lastSpkRxMs = millis();
         } else {
-            speechLevel *= 0.80f;
-            if (paOn && millis() - lastSpkRxMs > 1200) {
-                setPaEnabled(false);
-                paOn = false;
-                if (state == SatState::Speaking) state = SatState::Idle;
-            }
+            // Buffer drained: wait briefly for next Wi-Fi packet before exiting playback state
+            playing = false;
+            spkEndHint = false;
+            vTaskDelay(pdMS_TO_TICKS(6));
         }
+    }
+}
 
+// ---- Dedicated Mic & WakeNet9 Task (Core 1, Priority 5): never blocks spkTask! ----
+static void micTask(void*) {
+    int16_t* stereoIn = (int16_t*)heap_caps_malloc(480 * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int16_t* mono16   = (int16_t*)malloc(kMicFrameSamples * sizeof(int16_t));
+    int micSlot = 0;
+
+    while (true) {
         size_t bytesRead = 0;
-        if (i2s_read(I2S_NUM_0, stereoIn, 480 * 4, &bytesRead, pdMS_TO_TICKS(25)) == ESP_OK && bytesRead >= 480 * 4) {
+        if (i2s_read(I2S_NUM_0, stereoIn, 480 * 4, &bytesRead, pdMS_TO_TICKS(40)) == ESP_OK && bytesRead >= 480 * 4) {
+            if (paActive && !micStreaming) {
+                micLevel *= 0.85f;
+                continue;
+            }
             uint64_t lAcc = 0, rAcc = 0;
             for (int i = 0; i < 480; i += 4) {
                 lAcc += abs(stereoIn[i * 2]);
@@ -439,7 +522,7 @@ static void audioTask(void*) {
                 }
             } else {
                 micLevel *= 0.85f;
-                if (state == SatState::Idle && !paOn && strcasecmp(cfg.wake, "off") != 0 && wakeWord.ready()) {
+                if (state == SatState::Idle && !paActive && strcasecmp(cfg.wake, "off") != 0 && wakeWord.ready()) {
                     wakeWord.feed(mono16, kMicFrameSamples);
                 }
             }
@@ -610,7 +693,8 @@ static void setupWebServer() {
 static void drawClassicHud() {
     static uint32_t lastDrawMs = 0;
     uint32_t now = millis();
-    if (now - lastDrawMs < 55) return; // ~18 FPS silky smooth
+    uint32_t minGap = (state == SatState::Speaking) ? 90 : 55;
+    if (now - lastDrawMs < minGap) return;
     lastDrawMs = now;
 
     const float t = now / 1000.0f;
@@ -749,6 +833,7 @@ void setup() {
     digitalWrite(kPinTouchRst, LOW); delay(10); digitalWrite(kPinTouchRst, HIGH); delay(50);
 
     i2cMtx = xSemaphoreCreateMutex();
+    udpMtx = xSemaphoreCreateMutex();
     Wire.begin(kPinI2cSda, kPinI2cScl, 400000);
 
     lcd.init();
@@ -760,7 +845,7 @@ void setup() {
     Serial.println("[LCD] ILI9341 240x320 Portrait SPI2 initialized!");
 
     loadConfig();
-    spkRing.init(480000);
+    spkRing.init(720000); // 15 seconds @ 24kHz PCM16 in PSRAM!
     bool i2sOk = initI2s();
     bool esOk  = initEs8311();
     Serial.printf("[Audio] I2S=%d ES8311=%d vol=%d gain=%d\n", i2sOk, esOk, cfg.volume, cfg.micGain);
@@ -772,18 +857,22 @@ void setup() {
     if (cfg.ssid[0] == '\0') {
         state = SatState::SetupAp;
         WiFi.mode(WIFI_AP_STA); // AP+STA lets /scan list nearby 2.4GHz Wi-Fi without dropping Setup AP!
+        WiFi.setSleep(false);
         WiFi.softAP("BK-ES3C28P-Setup");
         Serial.println("[WiFi] Setup AP started: BK-ES3C28P-Setup (192.168.4.1)");
     } else {
         state = SatState::ConnectingWifi;
         WiFi.mode(WIFI_STA);
+        WiFi.setSleep(false);   // CRITICAL: disable Wi-Fi modem sleep so 24kHz UDP audio never stutters!
         WiFi.begin(cfg.ssid, cfg.pass);
         Serial.printf("[WiFi] Connecting to %s...\n", cfg.ssid);
     }
 
     setupWebServer();
     udp.begin(kSatPort);
-    xTaskCreatePinnedToCore(audioTask, "audio", 8192, nullptr, 5, nullptr, 1);
+    xTaskCreatePinnedToCore(udpRxTask, "udprx", 4096, nullptr, 7, nullptr, 0);
+    xTaskCreatePinnedToCore(spkTask,   "spk",   6144, nullptr, 6, nullptr, 0);
+    xTaskCreatePinnedToCore(micTask,   "mic",   6144, nullptr, 5, nullptr, 1);
     drawClassicHud();
 }
 
@@ -819,38 +908,7 @@ void loop() {
         }
     }
 
-    int pktSize = udp.parsePacket();
-    while (pktSize > 0) {
-        uint8_t buf[kMaxPacket];
-        int n = udp.read(buf, sizeof(buf));
-        Header h;
-        const uint8_t* payload = nullptr;
-        if (n > 0 && parsePacket(buf, (size_t)n, h, payload, cfg.key)) {
-            lastMainSeenMs = now;
-            if (h.type == MSG_HELLO_ACK) {
-                mainIp = udp.remoteIP();
-                if (state == SatState::SearchingBk) state = SatState::Idle;
-            } else if (h.type == MSG_SPK && !micStreaming) {
-                mainIp = udp.remoteIP();
-                state = SatState::Speaking;
-                lastSpkRxMs = now;
-                spkRing.write(payload, h.len);
-            } else if (h.type == MSG_CTRL && h.len >= 1) {
-                uint8_t code = payload[0];
-                if (code == CTRL_SPEAK_START) {
-                    micStreaming = false;
-                    state = SatState::Speaking;
-                    lastSpkRxMs = now;
-                } else if (code == CTRL_SPEAK_END) {
-                    if (spkRing.count == 0) state = SatState::Idle;
-                } else if (code == CTRL_ERROR) {
-                    micStreaming = false;
-                    state = SatState::Idle;
-                }
-            }
-        }
-        pktSize = udp.parsePacket();
-    }
+    // UDP RX now runs continuously on Core 0 (udpRxTask, priority 7) so LCD SPI never drops audio packets!
 
     // Offline WakeNet9 trigger ("Jarvis" / "Hi ESP" / "Alexa")
     if (wakeWord.takeDetection() && state == SatState::Idle && mainIp != IPAddress(0, 0, 0, 0)) {
@@ -920,5 +978,5 @@ void loop() {
     prevTouch = touch;
 
     drawClassicHud();
-    delay(6);
+    delay(8);
 }

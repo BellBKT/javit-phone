@@ -207,7 +207,8 @@ class SatelliteHub(
         while (pos < pcm24k.size) {
             val n = minOf(SatelliteProtocol.SPK_FRAME_SAMPLES, pcm24k.size - pos)
             if (burst > 0) {
-                try { Thread.sleep(1) } catch (_: InterruptedException) { break }
+                // Smooth 6ms pacing per 20ms audio frame (3.3x real-time, never overflows ESP32 lwIP UDP RX!)
+                try { Thread.sleep(6) } catch (_: InterruptedException) { break }
             }
             val payload = SatelliteProtocol.pcm16ToBytes(pcm24k, pos, n)
             if (sendRaw(peer.address, SatelliteProtocol.MSG_SPK, payload)) {
