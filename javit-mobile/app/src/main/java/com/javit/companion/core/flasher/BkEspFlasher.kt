@@ -629,7 +629,7 @@ class BkEspFlasher(private val context: Context?) {
                 flashOffset = 0x0L,
                 isFactory = true,
                 boardType = "ES3C28P",
-                latestVersion = "1.6.1",
+                latestVersion = "1.6.2",
                 otaAppFileName = "BK-ES3C28P-Satellite-app.bin",
                 otaAppUrl = "https://github.com/BellBKT/javit-phone/releases/download/bk-latest/BK-ES3C28P-Satellite-app.bin"
             ),

@@ -12,8 +12,8 @@ android {
         applicationId = "com.javit.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "1.6.1"
+        versionCode = 33
+        versionName = "1.6.2"
     }
 
     // Release signing comes only from the environment (CI secrets); never from a file in the repo.

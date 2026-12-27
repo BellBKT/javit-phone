@@ -160,5 +160,11 @@ class BkIrAndFlasherTest {
         assertEquals("JAVIT-satellite-v0.6.0-factory.bin", resolvedMini.fileName)
         assertEquals("https://example.com/JAVIT-satellite-v0.6.0-factory.bin", resolvedMini.downloadUrl)
         assertEquals("https://example.com/JAVIT-satellite-v0.6.0-app.bin", resolvedMini.otaAppUrl)
+
+        // Phone auto-night window handles midnight wrap (22:00 -> 06:00) cleanly
+        assertTrue(com.javit.companion.core.settings.BkSettingsStore.isHourInWindow(23, 22, 6))
+        assertTrue(com.javit.companion.core.settings.BkSettingsStore.isHourInWindow(3, 22, 6))
+        assertTrue(!com.javit.companion.core.settings.BkSettingsStore.isHourInWindow(12, 22, 6))
+        assertTrue(!com.javit.companion.core.settings.BkSettingsStore.isHourInWindow(6, 22, 6))
     }
 }

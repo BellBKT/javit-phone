@@ -3,10 +3,15 @@ package com.javit.companion
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import com.javit.companion.core.ai.LiveConnectionState
+import com.javit.companion.core.settings.BkSettingsStore
+import kotlinx.coroutines.delay
+import java.util.Calendar
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,11 +53,36 @@ import com.javit.companion.viewmodel.JavitViewModel
 
 class MainActivity : ComponentActivity() {
     private var homeSignal by mutableIntStateOf(0)
+    private var lastUserTouchMs by mutableLongStateOf(System.currentTimeMillis())
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev?.action == MotionEvent.ACTION_DOWN) {
+            lastUserTouchMs = System.currentTimeMillis()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        lastUserTouchMs = System.currentTimeMillis()
         if (intent.hasCategory(Intent.CATEGORY_HOME)) homeSignal++
         applyWindowMode(intent)
+    }
+
+    private fun setNightStandWindowMode(active: Boolean, brightnessPct: Int, dimNow: Boolean) {
+        if (active) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        val lp = window.attributes
+        val target = if (active && dimNow) {
+            (brightnessPct.coerceIn(5, 60) / 100f)
+        } else {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        if (lp.screenBrightness != target) {
+            lp.screenBrightness = target
+            window.attributes = lp
+        }
     }
 
     /** As the home screen BK must not sit on top of the lock screen or keep the display on unless voice-woken. */
@@ -71,22 +101,94 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applyWindowMode(intent)
         setContent {
-            JavitCompanionApp(homeSignal)
+            JavitCompanionApp(
+                homeSignal = homeSignal,
+                lastUserTouchMs = lastUserTouchMs,
+                onMarkInteraction = { lastUserTouchMs = System.currentTimeMillis() },
+                onApplyNightStandWindow = { active, pct, dimNow -> setNightStandWindowMode(active, pct, dimNow) }
+            )
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
+fun JavitCompanionApp(
+    homeSignal: Int = 0,
+    lastUserTouchMs: Long = System.currentTimeMillis(),
+    onMarkInteraction: () -> Unit = {},
+    onApplyNightStandWindow: (active: Boolean, brightnessPct: Int, dimNow: Boolean) -> Unit = { _, _, _ -> },
+    vm: JavitViewModel = viewModel()
+) {
     val activeScreen by vm.actionBus.screen.collectAsState()
     val settings by vm.settings.collectAsState()
     val favoritePkgs by vm.favoritePackages.collectAsState()
     val connStatus by vm.connectionStatus.collectAsState()
     val devState by vm.deviceState.collectAsState()
+    val visionActive by vm.cameraVisionActive.collectAsState()
+    val liveState by vm.liveState.collectAsState()
+    val liveSpeaking by vm.liveSpeaking.collectAsState()
+    val latestTouchMs by rememberUpdatedState(lastUserTouchMs)
 
     LaunchedEffect(homeSignal) {
         if (homeSignal > 0) vm.actionBus.goHome()
+    }
+
+    // Auto-Idle AMOLED Clock Screensaver & Auto-Night Stand Schedule on Phone Home!
+    LaunchedEffect(
+        activeScreen,
+        settings.phoneIdleClockSec,
+        settings.phoneNightAuto,
+        settings.phoneNightStartHour,
+        settings.phoneNightEndHour,
+        visionActive,
+        liveState,
+        liveSpeaking
+    ) {
+        if (activeScreen != BkScreen.Home) return@LaunchedEffect
+        val autoEnabled = settings.phoneIdleClockSec > 0 || settings.phoneNightAuto
+        if (!autoEnabled) return@LaunchedEffect
+        while (true) {
+            delay(2_000L)
+            if (visionActive || liveSpeaking || liveState == LiveConnectionState.READY || liveState == LiveConnectionState.CONNECTING) {
+                continue
+            }
+            val now = System.currentTimeMillis()
+            val idleMs = now - latestTouchMs
+            val curHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val inNightWindow = settings.phoneNightAuto && BkSettingsStore.isHourInWindow(
+                curHour,
+                settings.phoneNightStartHour,
+                settings.phoneNightEndHour
+            )
+            val hitIdle = settings.phoneIdleClockSec > 0 && idleMs >= settings.phoneIdleClockSec * 1000L
+            val hitNight = inNightWindow && idleMs >= 30_000L
+            if (hitIdle || hitNight) {
+                vm.actionBus.openScreen(BkScreen.NightStand)
+                break
+            }
+        }
+    }
+
+    // Apply low-glare window brightness while in AMOLED Night Stand during night hours (restore immediately on exit!)
+    LaunchedEffect(
+        activeScreen,
+        settings.phoneNightAuto,
+        settings.phoneNightStartHour,
+        settings.phoneNightEndHour,
+        settings.phoneNightBrightnessPct
+    ) {
+        if (activeScreen == BkScreen.NightStand) {
+            val curHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val dimNow = !settings.phoneNightAuto || BkSettingsStore.isHourInWindow(
+                curHour,
+                settings.phoneNightStartHour,
+                settings.phoneNightEndHour
+            )
+            onApplyNightStandWindow(true, settings.phoneNightBrightnessPct, dimNow)
+        } else {
+            onApplyNightStandWindow(false, settings.phoneNightBrightnessPct, false)
+        }
     }
 
     ProvideBkHudTheme(settings.hudTheme) {
@@ -113,8 +215,17 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
         )
 
         if (activeScreen == BkScreen.NightStand) {
-            BackHandler { vm.actionBus.goHome() }
-            BkNightStandScreen(vm = vm, onExit = { vm.actionBus.goHome() })
+            BackHandler {
+                onMarkInteraction()
+                vm.actionBus.goHome()
+            }
+            BkNightStandScreen(
+                vm = vm,
+                onExit = {
+                    onMarkInteraction()
+                    vm.actionBus.goHome()
+                }
+            )
         } else if (activeScreen != BkScreen.Home && activeScreen !is BkScreen.Apps) {
             BackHandler { vm.actionBus.goHome() }
             Scaffold(
@@ -134,7 +245,7 @@ fun JavitCompanionApp(homeSignal: Int = 0, vm: JavitViewModel = viewModel()) {
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v1.4.4", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v1.6.2", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )

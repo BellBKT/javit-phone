@@ -3,6 +3,7 @@ package com.javit.companion.ui.home
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,6 +91,10 @@ fun BkNightStandScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() }
+            ) { onExit() }
             .safeDrawingPadding()
             .padding(22.dp)
     ) {
@@ -236,7 +241,7 @@ fun BkNightStandScreen(
                     .clickable { onExit() }
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Text("กลับหน้า HUD", color = dimSub, fontSize = 12.sp)
+                Text("แตะหน้าจอเพื่อกลับ 3D", color = dimSub, fontSize = 12.sp)
             }
         }
     }

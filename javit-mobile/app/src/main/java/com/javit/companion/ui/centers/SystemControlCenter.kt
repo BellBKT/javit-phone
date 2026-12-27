@@ -1032,6 +1032,88 @@ private fun HudCameraSettingsPage(
                 Spacer(Modifier.width(8.dp))
                 Text("เปิดโหมดนาฬิกาตั้งโต๊ะกลางคืน (AMOLED Night Stand)")
             }
+
+            HorizontalDivider(color = BkColors.Border)
+            Text("พักจอมือถือเป็นนาฬิกา AMOLED อัตโนมัติ (เมื่อไม่ได้แตะหน้าโฮม):", fontSize = 11.sp, color = BkColors.Cyan, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(0 to "ปิด", 60 to "1 นาที", 180 to "3 นาที", 300 to "5 นาที", 600 to "10 นาที").forEach { (sec, lbl) ->
+                    FilterChip(
+                        selected = settings.phoneIdleClockSec == sec,
+                        onClick = { vm.updateSettings { it.copy(phoneIdleClockSec = sec) } },
+                        label = { Text(lbl, fontSize = 9.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("เข้านาฬิกากลางคืน + หรี่แสงจอมือถืออัตโนมัติ", color = BkColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (settings.phoneNightAuto) "ทำงาน ${"%02d".format(settings.phoneNightStartHour)}:00 – ${"%02d".format(settings.phoneNightEndHour)}:00 น. (แสงจอ ${settings.phoneNightBrightnessPct}% · แตะจอตื่นทันที)"
+                        else "ปิดอยู่ (แตะปุ่มด้านบนเพื่อเข้าเองได้ตลอดเวลา)",
+                        fontSize = 10.sp,
+                        color = BkColors.TextSecondary
+                    )
+                }
+                Switch(
+                    checked = settings.phoneNightAuto,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(phoneNightAuto = on) } }
+                )
+            }
+            if (settings.phoneNightAuto) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(color = Color(0xFF071A34), shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(phoneNightStartHour = (it.phoneNightStartHour + 23) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Remove, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("เริ่มกลางคืน", fontSize = 9.sp, color = BkColors.TextSecondary)
+                                Text("${"%02d".format(settings.phoneNightStartHour)}:00", fontSize = 12.sp, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(phoneNightStartHour = (it.phoneNightStartHour + 1) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Add, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                        }
+                    }
+                    Surface(color = Color(0xFF071A34), shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(phoneNightEndHour = (it.phoneNightEndHour + 23) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Remove, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("สิ้นสุดกลางคืน", fontSize = 9.sp, color = BkColors.TextSecondary)
+                                Text("${"%02d".format(settings.phoneNightEndHour)}:00", fontSize = 12.sp, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(phoneNightEndHour = (it.phoneNightEndHour + 1) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Add, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("ความสว่างจอมือถือตอนกลางคืน", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    Text("${settings.phoneNightBrightnessPct}%", fontSize = 11.sp, color = BkColors.Amber, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = settings.phoneNightBrightnessPct.toFloat(),
+                    onValueChange = { v -> vm.updateSettings { it.copy(phoneNightBrightnessPct = v.roundToInt()) } },
+                    valueRange = 5f..60f
+                )
+            }
         }
     }
 

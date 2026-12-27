@@ -43,7 +43,12 @@ data class BkSettings(
     val agentGender: String = "male", // male ("ครับ"), female ("ค่ะ/คะ"), neutral
     val userName: String = "",
     val personaStyle: String = "jarvis",
-    val googleSearchEnabled: Boolean = true
+    val googleSearchEnabled: Boolean = true,
+    val phoneIdleClockSec: Int = 0,         // 0=off, 60/180/300/600s auto AMOLED clock screensaver on Home
+    val phoneNightAuto: Boolean = false,    // Auto enter AMOLED Night Stand + dim screen during night hours
+    val phoneNightStartHour: Int = 22,      // 0..23
+    val phoneNightEndHour: Int = 6,         // 0..23
+    val phoneNightBrightnessPct: Int = 12   // 5..60% window brightness in Night Stand
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -74,7 +79,11 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         agentName = raw.agentName.trim().take(32).ifBlank { "BK" },
         agentGender = raw.agentGender.trim().lowercase().takeIf { it in setOf("male", "female", "neutral") } ?: "male",
         userName = raw.userName.trim().take(48),
-        personaStyle = raw.personaStyle.trim().lowercase().takeIf { it in setOf("jarvis", "friendly", "concise") } ?: "jarvis"
+        personaStyle = raw.personaStyle.trim().lowercase().takeIf { it in setOf("jarvis", "friendly", "concise") } ?: "jarvis",
+        phoneIdleClockSec = raw.phoneIdleClockSec.coerceIn(0, 3600),
+        phoneNightStartHour = raw.phoneNightStartHour.coerceIn(0, 23),
+        phoneNightEndHour = raw.phoneNightEndHour.coerceIn(0, 23),
+        phoneNightBrightnessPct = raw.phoneNightBrightnessPct.coerceIn(5, 60)
     )
 
     private fun loadUnlocked(): BkSettings {
@@ -119,7 +128,12 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     agentGender = o.optString("agentGender", "male"),
                     userName = o.optString("userName", ""),
                     personaStyle = o.optString("personaStyle", "jarvis"),
-                    googleSearchEnabled = o.optBoolean("googleSearchEnabled", true)
+                    googleSearchEnabled = o.optBoolean("googleSearchEnabled", true),
+                    phoneIdleClockSec = o.optInt("phoneIdleClockSec", 0),
+                    phoneNightAuto = o.optBoolean("phoneNightAuto", false),
+                    phoneNightStartHour = o.optInt("phoneNightStartHour", 22),
+                    phoneNightEndHour = o.optInt("phoneNightEndHour", 6),
+                    phoneNightBrightnessPct = o.optInt("phoneNightBrightnessPct", 12)
                 )
             )
         } catch (_: Exception) {
@@ -159,6 +173,22 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("userName", s.userName)
             .put("personaStyle", s.personaStyle)
             .put("googleSearchEnabled", s.googleSearchEnabled)
+            .put("phoneIdleClockSec", s.phoneIdleClockSec)
+            .put("phoneNightAuto", s.phoneNightAuto)
+            .put("phoneNightStartHour", s.phoneNightStartHour)
+            .put("phoneNightEndHour", s.phoneNightEndHour)
+            .put("phoneNightBrightnessPct", s.phoneNightBrightnessPct)
         return store.writeText(o.toString())
+    }
+
+    companion object {
+        /** Returns true if `hour` (0..23) falls inside [startHour, endHour), handling midnight wrap (e.g. 22 -> 6). */
+        fun isHourInWindow(hour: Int, startHour: Int, endHour: Int): Boolean {
+            if (startHour == endHour) return false
+            val h = ((hour % 24) + 24) % 24
+            val s = ((startHour % 24) + 24) % 24
+            val e = ((endHour % 24) + 24) % 24
+            return if (s < e) h in s until e else (h >= s || h < e)
+        }
     }
 }
