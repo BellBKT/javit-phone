@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +99,7 @@ fun BkHome(
     val standbyArmed by vm.standbyGateArmed.collectAsState()
     val visionActive by vm.cameraVisionActive.collectAsState()
     val sentryActive by vm.cameraSentryActive.collectAsState()
+    val cameraFrontFacing by vm.cameraFrontFacing.collectAsState()
     val cameraPreview by vm.cameraPreviewJpeg.collectAsState()
     val micRms by vm.wakeLiveRms.collectAsState()
     val speakerRms by vm.liveSpeakerRms.collectAsState()
@@ -480,36 +482,8 @@ fun BkHome(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                BkHoloRing(
-                    accent = accent,
-                    fast = liveSpeaking || busy || isLiveConnecting,
-                    rmsLevel = voiceRms,
-                    waveActive = isLiveReady || liveSpeaking || busy,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (settings.avatarFaceMode) {
-                    BkCloseUpVisorFace(
-                        animState = anim,
-                        accent = accent,
-                        voiceRms = voiceRms,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    FilamentAvatarView(
-                        avatar = selectedAvatar,
-                        tuning = avatarTuning,
-                        targetState = anim,
-                        voiceRms = voiceRms,
-                        modelReloadKey = reloadKey,
-                        active = visible && !settings.avatarFaceMode,
-                        onTapAvatar = { vm.onTapAvatar3d() },
-                        onAvatarLoaded = { vm.onAvatarLoaded(it) },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                // C1: Compact Stark Live Camera Vision PiP thumbnail when Vision is active
                 if (visionActive) {
+                    // Full-Stage Portrait Live AI Camera Viewfinder (covers 3D avatar cleanly!)
                     val previewBmp = remember(cameraPreview) {
                         cameraPreview?.let { bytes ->
                             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
@@ -518,43 +492,131 @@ fun BkHome(
                     BkHudCard(
                         active = true,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .width(106.dp)
-                            .height(126.dp)
+                            .fillMaxSize()
+                            .padding(vertical = 2.dp)
                     ) {
-                        Box(Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF030A16))
+                        ) {
                             if (previewBmp != null) {
                                 Image(
                                     bitmap = previewBmp,
-                                    contentDescription = "Live Vision",
+                                    contentDescription = "Live AI Camera",
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("CAM...", color = pal.primary, fontSize = 10.sp)
+                                Column(
+                                    Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(color = pal.primary, modifier = Modifier.size(32.dp), strokeWidth = 2.dp)
+                                    Text("กำลังเปิดกล้อง AI แนวตั้ง...", color = pal.primary, fontSize = 13.sp)
                                 }
                             }
+
+                            // Top HUD Live Vision Badge + Close button
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .background(Color(0xA6030C1A))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(Modifier.size(9.dp).clip(CircleShape).background(BkColors.Crimson))
+                                    Text(
+                                        "AI VISION LIVE · ${if (cameraFrontFacing) "กล้องหน้า" else "กล้องหลัง"}",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.8.sp
+                                    )
+                                }
+                                Surface(
+                                    color = Color(0xCCDC2626),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.clickable { vm.toggleCameraVision() }
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "ปิดกล้อง", tint = Color.White, modifier = Modifier.size(14.dp))
+                                        Text("ปิดกล้อง", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            // Bottom Tactical Control Bar (Flip Camera + Quick Snapshot to Gallery)
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .background(Color(0xAA000000))
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .background(Color(0xB8030C1A))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("VISION", color = BkColors.Crimson, fontSize = 8.sp, fontWeight = FontWeight.Bold)
-                                Icon(
-                                    Icons.Default.Cameraswitch,
-                                    contentDescription = "สลับกล้อง",
-                                    tint = Color.White,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { vm.toggleCameraFacing() }
-                                )
+                                OutlinedButton(
+                                    onClick = { vm.toggleCameraFacing() },
+                                    border = BorderStroke(1.dp, pal.primary),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Cameraswitch, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("สลับกล้อง", color = Color.White, fontSize = 12.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.captureSentrySnapshotNow() },
+                                    border = BorderStroke(1.dp, BkColors.Emerald),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = BkColors.Emerald, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("ถ่ายเก็บไว้", color = BkColors.Emerald, fontSize = 12.sp)
+                                }
                             }
                         }
+                    }
+                } else {
+                    BkHoloRing(
+                        accent = accent,
+                        fast = liveSpeaking || busy || isLiveConnecting,
+                        rmsLevel = voiceRms,
+                        waveActive = isLiveReady || liveSpeaking || busy,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (settings.avatarFaceMode) {
+                        BkCloseUpVisorFace(
+                            animState = anim,
+                            accent = accent,
+                            voiceRms = voiceRms,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        FilamentAvatarView(
+                            avatar = selectedAvatar,
+                            tuning = avatarTuning,
+                            targetState = anim,
+                            voiceRms = voiceRms,
+                            modelReloadKey = reloadKey,
+                            active = visible && !settings.avatarFaceMode && !visionActive,
+                            onTapAvatar = { vm.onTapAvatar3d() },
+                            onAvatarLoaded = { vm.onAvatarLoaded(it) },
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
 

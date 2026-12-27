@@ -86,8 +86,50 @@ class BkIrAndFlasherTest {
         val esp32Begin = BkEspFlasher.buildFlashBeginPayload(65536, 16, 4096, 0x0L, includeEncryptedWord = false)
         assertEquals(16, esp32Begin.size)
 
-        // Catalog includes ES3C28P Satellite + Super Mini OLED
-        assertTrue(BkEspFlasher.FIRMWARE_CATALOG.any { it.id == "es3c28p_satellite" })
+        // Catalog includes ES3C28P Satellite (with OTA app URL) + Super Mini OLED
+        val es3c = BkEspFlasher.FIRMWARE_CATALOG.firstOrNull { it.id == "es3c28p_satellite" }
+        assertNotNull(es3c)
+        assertNotNull(es3c!!.otaAppUrl)
+        assertTrue(es3c.otaAppUrl!!.endsWith("BK-ES3C28P-Satellite-app.bin"))
         assertTrue(BkEspFlasher.FIRMWARE_CATALOG.any { it.id == "s3_supermini_oled" })
+    }
+
+    @Test fun cameraPortraitRotationAndSatelliteVersionParsingWork() {
+        // Rear camera sensor 90° -> rotate 90° clockwise for portrait
+        assertEquals(90, com.javit.companion.core.camera.MotionDiffDetector.computePortraitRotationDeg(90, 0, false))
+        // Front camera sensor 270° -> rotate 270° for portrait
+        assertEquals(270, com.javit.companion.core.camera.MotionDiffDetector.computePortraitRotationDeg(270, 0, true))
+
+        // Semver comparison for OTA update badge
+        assertTrue(com.javit.companion.core.satellite.SatelliteRemoteClient.compareSemver("1.4.4", "1.5.0") < 0)
+        assertEquals(0, com.javit.companion.core.satellite.SatelliteRemoteClient.compareSemver("v1.5.0", "1.5.0"))
+        assertTrue(com.javit.companion.core.satellite.SatelliteRemoteClient.compareSemver("1.5.1", "1.5.0") > 0)
+
+        // Parse ES3C28P v1.5.0 JSON status
+        val es3cJson = """{"board":"ES3C28P","fw":"1.5.0","name":"ES3C28P ห้องนอน","ota":true,"wake":"jarvis","wthr":0.55,"vol":85,"mic":5,"rot":1,"brt":75,"inv":1}"""
+        val parsedEs3c = com.javit.companion.core.satellite.SatelliteRemoteClient.parseStatusJson("192.168.1.40", es3cJson)
+        assertEquals("ES3C28P", parsedEs3c.boardType)
+        assertEquals("1.5.0", parsedEs3c.firmwareVersion)
+        assertEquals("ES3C28P ห้องนอน", parsedEs3c.name)
+        assertEquals(1, parsedEs3c.rotation)
+        assertEquals(75, parsedEs3c.brightness)
+        assertTrue(parsedEs3c.otaSupported)
+
+        // Parse S3 Super Mini v0.5.2 JSON status
+        val miniJson = """{"wake":"hiesp","wthr":0.60,"vol":80,"oled":true,"oflip":1,"obrt":70,"lbrt":50,"nauto":1,"nstart":22,"nend":6,"nbrt":10}"""
+        val parsedMini = com.javit.companion.core.satellite.SatelliteRemoteClient.parseStatusJson("192.168.1.41", miniJson, "javit-sat")
+        assertEquals("S3_SUPER_MINI", parsedMini.boardType)
+        assertEquals("hiesp", parsedMini.wake)
+        assertEquals(2, parsedMini.rotation) // oflip=1 -> 180°
+        assertEquals(70, parsedMini.brightness)
+        assertEquals(50, parsedMini.ledBrightness)
+        assertTrue(parsedMini.hasOled)
+
+        // Legacy ES3C28P v1.4.3 HTML fallback detection
+        val legacyHtml = "<html><title>BK ES3C28P Classic Satellite</title><h2>BK ES3C28P Classic Satellite v1.4.3</h2><form action='/ota'></form></html>"
+        val parsedLegacy = com.javit.companion.core.satellite.SatelliteRemoteClient.parseLegacyHtml("192.168.1.42", legacyHtml)
+        assertEquals("ES3C28P", parsedLegacy.boardType)
+        assertEquals("1.4.3", parsedLegacy.firmwareVersion)
+        assertTrue(parsedLegacy.otaSupported)
     }
 }

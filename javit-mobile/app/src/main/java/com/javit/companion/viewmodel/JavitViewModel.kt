@@ -42,8 +42,10 @@ import com.javit.companion.core.log.BkEventLog
 import com.javit.companion.core.memory.BkMemoryStore
 import com.javit.companion.core.routines.BkRoutine
 import com.javit.companion.core.routines.BkRoutineStore
+import com.javit.companion.core.satellite.SatelliteBoardConfig
 import com.javit.companion.core.satellite.SatelliteHub
 import com.javit.companion.core.satellite.SatelliteProtocol
+import com.javit.companion.core.satellite.SatelliteRemoteClient
 import com.javit.companion.core.settings.BkSettings
 import com.javit.companion.core.settings.BkSettingsStore
 import com.javit.companion.core.studio.BkWebStudioServer
@@ -110,10 +112,22 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val irStore = BkIrStore(AtomicFileStore(File(application.filesDir, "ir_remotes.json")))
     val irBlaster = BkIrBlaster(application, eventLog, irStore)
     val espFlasher = BkEspFlasher(application)
+    val satelliteRemote = SatelliteRemoteClient()
     private val _usbBoards = MutableStateFlow<List<DetectedUsbBoard>>(emptyList())
     val usbBoards = _usbBoards.asStateFlow()
     private val _flashProgress = MutableStateFlow(FlashProgress("พร้อมใช้งาน", 0))
     val flashProgress = _flashProgress.asStateFlow()
+    private val _boardConfigs = MutableStateFlow<Map<String, SatelliteBoardConfig>>(emptyMap())
+    val boardConfigs = _boardConfigs.asStateFlow()
+    private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
+        mapOf(
+            SatelliteBoardConfig.BOARD_ES3C28P to "1.5.0",
+            SatelliteBoardConfig.BOARD_S3_MINI to "0.5.2"
+        )
+    )
+    val latestBoardVersions = _latestBoardVersions.asStateFlow()
+    private val _boardConfigBusy = MutableStateFlow(false)
+    val boardConfigBusy = _boardConfigBusy.asStateFlow()
     val backupManager = BkBackupManager(application.filesDir)
     val avatarCatalog = BkAvatarCatalog(
         internalAvatarsDir = File(application.filesDir, "avatars"),
@@ -197,10 +211,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 kind = "SENTRY",
                 tag = "SENTRY MOTION ALERT",
                 title = "ตรวจพบความเคลื่อนไหวหน้ากล้อง!",
-                subtitle = "บันทึกภาพแล้ว: ${file.name}"
+                subtitle = "บันทึกในแกลเลอรี Pictures/BK-Sentry แล้ว (${file.name})"
             )
             if (_settings.value.autoSpeak) {
-                audio.voice.speak("ตรวจพบความเคลื่อนไหวหน้ากล้อง บันทึกภาพไว้แล้วครับ")
+                audio.voice.speak("ตรวจพบความเคลื่อนไหวหน้ากล้อง บันทึกภาพลงแกลเลอรีแล้วครับ")
             }
         }
     )
@@ -209,6 +223,27 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val cameraFrontFacing = cameraEngine.useFrontCamera
     val cameraPreviewJpeg = cameraEngine.lastPreviewJpeg
     val sentryEventCount = cameraEngine.sentryEventCount
+    val sentryPhotos = cameraEngine.sentryPhotos
+
+    fun captureSentrySnapshotNow() {
+        val ok = cameraEngine.requestManualSnapshot()
+        _notice.value = if (ok) "กำลังถ่ายภาพบันทึกลงแกลเลอรี Pictures/BK-Sentry..."
+        else "ยังไม่ได้อนุญาตสิทธิ์กล้อง"
+    }
+
+    fun deleteSentryPhoto(file: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            cameraEngine.deleteSentryFile(file)
+            _notice.value = "ลบภาพ ${file.name} แล้ว"
+        }
+    }
+
+    fun clearAllSentryPhotos() {
+        viewModelScope.launch(Dispatchers.IO) {
+            cameraEngine.clearAllSentryFiles()
+            _notice.value = "ล้างภาพกล้องเฝ้าบ้านในแอพแล้ว"
+        }
+    }
 
     private fun cameraVisionTool(): Tool = Tool(
         name = "camera_vision",
@@ -813,6 +848,97 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 _notice.value = res.exceptionOrNull()?.message ?: "อัปเดต OTA ไม่สำเร็จ"
             }
+        }
+    }
+
+    /** 1-Tap Wi-Fi OTA: downloads the matched `-app.bin` from GitHub Releases and flashes the selected board over Wi-Fi! */
+    fun downloadAndFlashCatalogOta(boardIp: String, item: FirmwareCatalogItem) {
+        if (_flashProgress.value.running) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val dl = espFlasher.downloadOtaApp(item) { _flashProgress.value = it }
+            val file = dl.getOrNull() ?: return@launch
+            val bytes = runCatching { file.readBytes() }.getOrElse {
+                _flashProgress.value = FlashProgress("อ่านไฟล์ OTA ไม่ได้", 0, error = it.message ?: "IO error")
+                return@launch
+            }
+            val res = espFlasher.flashViaWifiOta(boardIp, bytes) { _flashProgress.value = it }
+            if (res.isSuccess) {
+                sfx.play(BkSfxKind.TOOL_OK)
+                _notice.value = res.getOrThrow()
+                delay(5_000L)
+                fetchSatelliteConfig(boardIp)
+            } else {
+                _notice.value = res.exceptionOrNull()?.message ?: "อัปเดต OTA ไม่สำเร็จ"
+            }
+        }
+    }
+
+    // ---- Unified Satellite Remote Config & Live Firmware Version Checker ----
+    fun refreshAllSatelliteConfigs() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _boardConfigBusy.value = true
+            // 1. Check latest release versions on GitHub (best-effort)
+            val gh = satelliteRemote.fetchLatestGithubVersions()
+            if (gh.isNotEmpty()) {
+                _latestBoardVersions.value = _latestBoardVersions.value + gh
+            }
+            // 2. Query every discovered satellite board for its current firmware version & settings
+            val peers = satellitePeers.value
+            val updated = _boardConfigs.value.toMutableMap()
+            for (p in peers) {
+                val res = satelliteRemote.fetchBoardConfig(p.ip, p.label, p.firmwareVersion)
+                if (res.isSuccess) {
+                    updated[p.ip] = res.getOrThrow()
+                }
+            }
+            _boardConfigs.value = updated
+            _boardConfigBusy.value = false
+        }
+    }
+
+    fun fetchSatelliteConfig(ip: String, label: String = "", versionHint: String = "") {
+        val cleanIp = ip.trim()
+        if (cleanIp.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _boardConfigBusy.value = true
+            val res = satelliteRemote.fetchBoardConfig(cleanIp, label, versionHint)
+            if (res.isSuccess) {
+                val cfg = res.getOrThrow()
+                _boardConfigs.value = _boardConfigs.value + (cleanIp to cfg)
+                _notice.value = "โหลดค่า ${cfg.name} (${if (cfg.firmwareVersion.isNotBlank()) "v${cfg.firmwareVersion}" else "ออนไลน์"}) แล้ว"
+            } else {
+                _notice.value = "อ่านค่าบอร์ด $cleanIp ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
+            }
+            _boardConfigBusy.value = false
+        }
+    }
+
+    fun saveSatelliteConfig(cfg: SatelliteBoardConfig) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _boardConfigBusy.value = true
+            val res = satelliteRemote.saveBoardConfig(cfg)
+            if (res.isSuccess) {
+                _boardConfigs.value = _boardConfigs.value + (cfg.ip to cfg)
+                sfx.play(BkSfxKind.TOOL_OK)
+                _notice.value = res.getOrThrow()
+            } else {
+                _notice.value = res.exceptionOrNull()?.message ?: "ส่งการตั้งค่าไม่สำเร็จ"
+            }
+            _boardConfigBusy.value = false
+        }
+    }
+
+    fun beepSatellite(ip: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = satelliteRemote.playTestBeep(ip)
+            _notice.value = res.getOrElse { "ทดสอบเสียงไม่สำเร็จ: ${it.message}" }
+        }
+    }
+
+    fun rebootSatellite(ip: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = satelliteRemote.rebootBoard(ip)
+            _notice.value = res.getOrElse { "สั่งรีสตาร์ตไม่สำเร็จ: ${it.message}" }
         }
     }
 

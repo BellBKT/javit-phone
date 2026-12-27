@@ -1,0 +1,339 @@
+package com.javit.companion.core.satellite
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * Unified configuration & status snapshot for ANY BK/JAVIT ESP32 satellite board:
+ * - ES3C28P 2.8" Classic Satellite (`v1.4.2+` / full remote API on `v1.5.0+`)
+ * - ESP32-S3 Super Mini + OLED (`v0.5.2` / `v0.4.2`)
+ */
+data class SatelliteBoardConfig(
+    val ip: String,
+    val boardType: String = BOARD_ES3C28P, // ES3C28P | S3_SUPER_MINI | UNKNOWN
+    val name: String = "ESP32 Satellite",
+    val firmwareVersion: String = "",
+    val otaSupported: Boolean = false,
+    val remoteConfigSupported: Boolean = true,
+    val ssid: String = "",
+    val rssi: Int = 0,
+    val mainLinked: Boolean = false,
+    val wake: String = "jarvis",          // jarvis | hiesp | alexa | off
+    val wakeThresh: Float = 0.55f,
+    val volume: Int = 85,
+    val micGain: Int = 5,                 // ES3C28P (0..7)
+    val rotation: Int = 0,                // ES3C28P: 0..3 (0/90/180/270°); S3 Mini: 0 or 2 (0°/180°)
+    val brightness: Int = 90,             // 10..100% (ES3C28P LCD / S3 Mini OLED)
+    val ledBrightness: Int = 80,          // S3 Mini RGB LED 0..100%
+    val invert: Boolean = true,           // ES3C28P IPS panel invert
+    val hasOled: Boolean = false,         // S3 Mini SSD1306
+    val nightAuto: Boolean = true,        // S3 Mini auto night dim
+    val nightStart: Int = 22,
+    val nightEnd: Int = 6,
+    val nightBright: Int = 10,
+    val host: String = "",
+    val key: String = ""
+) {
+    fun boardDisplayName(): String = when (boardType) {
+        BOARD_ES3C28P -> "ES3C28P 2.8\" Classic"
+        BOARD_S3_MINI -> if (hasOled) "ESP32-S3 Super Mini + OLED" else "ESP32-S3 Super Mini"
+        else -> "ESP32 Satellite"
+    }
+
+    companion object {
+        const val BOARD_ES3C28P = "ES3C28P"
+        const val BOARD_S3_MINI = "S3_SUPER_MINI"
+        const val BOARD_UNKNOWN = "UNKNOWN"
+    }
+}
+
+/**
+ * HTTP Remote Control & Firmware Version Client for BK/JAVIT ESP32 Satellite Boards.
+ * Speaks the unified `/api/status`, `/api/save`, `/api/beep`, `/api/reboot` protocol used by BOTH:
+ * - ES3C28P 2.8" Classic Satellite (`v1.5.0+`) + graceful HTML fallback for `v1.4.2–v1.4.4`
+ * - ESP32-S3 Super Mini (`v0.5.2` / `v0.4.2`)
+ */
+class SatelliteRemoteClient {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun fetchBoardConfig(ip: String, fallbackLabel: String = "", fallbackVersion: String = ""): Result<SatelliteBoardConfig> =
+        withContext(Dispatchers.IO) {
+            val cleanIp = ip.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+            if (cleanIp.isBlank()) return@withContext Result.failure(IllegalArgumentException("ไม่มี IP บอร์ด"))
+
+            runCatching {
+                // 1. Try unified JSON endpoint `/api/status`
+                val statusReq = Request.Builder().url("http://$cleanIp/api/status").get().build()
+                val statusResp = runCatching {
+                    http.newCall(statusReq).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string().orEmpty() else null
+                    }
+                }.getOrNull()
+
+                if (!statusResp.isNullOrBlank() && statusResp.trimStart().startsWith("{")) {
+                    var parsed = parseStatusJson(cleanIp, statusResp, fallbackLabel, fallbackVersion)
+                    if (parsed.firmwareVersion.isBlank()) {
+                        // S3 Super Mini v0.5.2 omits `fw` from /api/status -> peek HTML `/` title or infer cleanly
+                        val html = runCatching {
+                            http.newCall(Request.Builder().url("http://$cleanIp/").get().build()).execute().use { r ->
+                                if (r.isSuccessful) r.body?.string().orEmpty().take(4096) else ""
+                            }
+                        }.getOrDefault("")
+                        val htmlVer = parseVersionFromHtml(html)
+                        val inferred = when {
+                            htmlVer.isNotBlank() -> htmlVer
+                            parsed.boardType == SatelliteBoardConfig.BOARD_S3_MINI && (statusResp.contains("\"oflip\"") || statusResp.contains("\"obrt\"")) -> "0.5.2"
+                            parsed.boardType == SatelliteBoardConfig.BOARD_S3_MINI -> "0.4.2"
+                            else -> fallbackVersion
+                        }
+                        if (inferred.isNotBlank()) parsed = parsed.copy(firmwareVersion = inferred)
+                    }
+                    return@runCatching parsed
+                }
+
+                // 2. Fallback: older ES3C28P firmware (v1.4.2–v1.4.4) only serves HTML on `/` + `/ota`
+                val html = http.newCall(Request.Builder().url("http://$cleanIp/").get().build()).execute().use { r ->
+                    if (!r.isSuccessful) error("บอร์ดตอบกลับ HTTP ${r.code}")
+                    r.body?.string().orEmpty()
+                }
+                parseLegacyHtml(cleanIp, html, fallbackLabel, fallbackVersion)
+            }
+        }
+
+    suspend fun saveBoardConfig(cfg: SatelliteBoardConfig): Result<String> = withContext(Dispatchers.IO) {
+        val cleanIp = cfg.ip.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+        if (cleanIp.isBlank()) return@withContext Result.failure(IllegalArgumentException("ไม่มี IP บอร์ด"))
+
+        runCatching {
+            val form = FormBody.Builder()
+                .add("wake", cfg.wake)
+                .add("wthr", String.format(Locale.US, "%.2f", cfg.wakeThresh.coerceIn(0.45f, 0.85f)))
+                .add("vol", cfg.volume.coerceIn(0, 100).toString())
+                .add("host", cfg.host.trim())
+                .add("key", cfg.key.trim())
+
+            if (cfg.boardType == SatelliteBoardConfig.BOARD_ES3C28P) {
+                form.add("name", cfg.name.trim().ifBlank { "ES3C28P" })
+                form.add("mic", cfg.micGain.coerceIn(0, 7).toString())
+                form.add("rot", (cfg.rotation and 3).toString())
+                form.add("brt", cfg.brightness.coerceIn(10, 100).toString())
+                form.add("inv", if (cfg.invert) "1" else "0")
+            } else {
+                // ESP32-S3 Super Mini v0.5.2 field names!
+                form.add("oflip", if (cfg.rotation == 2 || cfg.rotation == 1) "1" else "0")
+                form.add("obrt", cfg.brightness.coerceIn(0, 100).toString())
+                form.add("lbrt", cfg.ledBrightness.coerceIn(0, 100).toString())
+                form.add("nauto", if (cfg.nightAuto) "1" else "0")
+                form.add("nstart", cfg.nightStart.coerceIn(0, 23).toString())
+                form.add("nend", cfg.nightEnd.coerceIn(0, 23).toString())
+                form.add("nbrt", cfg.nightBright.coerceIn(0, 100).toString())
+            }
+
+            val req = Request.Builder()
+                .url("http://$cleanIp/api/save")
+                .post(form.build())
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) error("บอร์ดไม่รองรับการตั้งค่าไร้สาย (HTTP ${resp.code}) — แนะนำอัปเดตเฟิร์มแวร์ OTA เป็น v1.5.0 ก่อน")
+                val msg = runCatching { JSONObject(body).optString("msg") }.getOrDefault("")
+                msg.ifBlank { "บันทึกและใช้งานบนบอร์ดทันทีแล้ว!" }
+            }
+        }
+    }
+
+    suspend fun playTestBeep(ip: String): Result<String> = withContext(Dispatchers.IO) {
+        val cleanIp = ip.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+        runCatching {
+            val req = Request.Builder()
+                .url("http://$cleanIp/api/beep")
+                .post(FormBody.Builder().build())
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                "ส่งเสียงทดสอบไปที่ $cleanIp แล้ว"
+            }
+        }
+    }
+
+    suspend fun rebootBoard(ip: String): Result<String> = withContext(Dispatchers.IO) {
+        val cleanIp = ip.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+        runCatching {
+            val req = Request.Builder()
+                .url("http://$cleanIp/api/reboot")
+                .post(FormBody.Builder().build())
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                "สั่งรีสตาร์ตบอร์ด $cleanIp แล้ว"
+            }
+        }
+    }
+
+    /** Queries GitHub Releases for latest ES3C28P Satellite & S3 Super Mini versions (best-effort, fast fallback). */
+    suspend fun fetchLatestGithubVersions(): Map<String, String> = withContext(Dispatchers.IO) {
+        val out = mutableMapOf<String, String>()
+        // 1. ES3C28P Satellite latest release in BellBKT/javit-phone
+        runCatching {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/BellBKT/javit-phone/releases/latest")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "BK-Companion/1.5")
+                .build()
+            http.newCall(req).execute().use { r ->
+                if (r.isSuccessful) {
+                    val tag = JSONObject(r.body?.string().orEmpty()).optString("tag_name")
+                    val ver = normalizeVersion(tag)
+                    if (ver.isNotBlank()) out[SatelliteBoardConfig.BOARD_ES3C28P] = ver
+                }
+            }
+        }
+        // 2. S3 Super Mini latest satellite release in BellBKT/javit-robot-es3c28p
+        runCatching {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/BellBKT/javit-robot-es3c28p/releases?per_page=8")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "BK-Companion/1.5")
+                .build()
+            http.newCall(req).execute().use { r ->
+                if (r.isSuccessful) {
+                    val arr = org.json.JSONArray(r.body?.string().orEmpty())
+                    for (i in 0 until arr.length()) {
+                        val tag = arr.getJSONObject(i).optString("tag_name")
+                        if (tag.startsWith("satellite-v", ignoreCase = true)) {
+                            val ver = normalizeVersion(tag)
+                            if (ver.isNotBlank()) {
+                                out[SatelliteBoardConfig.BOARD_S3_MINI] = ver
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    companion object {
+        private val VER_REGEX = Regex("""v?(\d+\.\d+\.\d+)""", RegexOption.IGNORE_CASE)
+
+        fun normalizeVersion(raw: String): String =
+            VER_REGEX.find(raw.trim())?.groupValues?.getOrNull(1) ?: ""
+
+        /**
+         * Compares semantic versions (`"1.4.4"` vs `"1.5.0"`).
+         * Returns `< 0` when `current` is older than `latest` (update available!), `0` if equal, `> 0` if newer.
+         */
+        fun compareSemver(current: String, latest: String): Int {
+            val c = normalizeVersion(current)
+            val l = normalizeVersion(latest)
+            if (c.isBlank() || l.isBlank()) return 0
+            val cp = c.split('.').map { it.toIntOrNull() ?: 0 }
+            val lp = l.split('.').map { it.toIntOrNull() ?: 0 }
+            val n = maxOf(cp.size, lp.size)
+            for (i in 0 until n) {
+                val a = cp.getOrElse(i) { 0 }
+                val b = lp.getOrElse(i) { 0 }
+                if (a != b) return a.compareTo(b)
+            }
+            return 0
+        }
+
+        fun parseVersionFromHtml(html: String): String {
+            if (html.isBlank()) return ""
+            val titleMatch = Regex("""<h2[^>]*>([^<]+)</h2>|<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                .find(html)
+            val header = titleMatch?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() } ?: html.take(1500)
+            return normalizeVersion(header)
+        }
+
+        fun parseStatusJson(
+            ip: String,
+            jsonText: String,
+            fallbackLabel: String = "",
+            fallbackVersion: String = ""
+        ): SatelliteBoardConfig {
+            val j = JSONObject(jsonText)
+            val explicitBoard = j.optString("board", "").uppercase(Locale.US)
+            val isEs3c = explicitBoard.contains("ES3C28P") ||
+                j.has("rot") || j.has("brt") || j.has("inv") ||
+                fallbackLabel.contains("ES3C28P", ignoreCase = true)
+            val boardType = when {
+                isEs3c -> SatelliteBoardConfig.BOARD_ES3C28P
+                j.has("oflip") || j.has("obrt") || j.has("lbrt") || j.has("oled") -> SatelliteBoardConfig.BOARD_S3_MINI
+                fallbackLabel.contains("sat", ignoreCase = true) -> SatelliteBoardConfig.BOARD_S3_MINI
+                else -> SatelliteBoardConfig.BOARD_UNKNOWN
+            }
+            val fw = normalizeVersion(j.optString("fw", "").ifBlank { fallbackVersion })
+            val rotation = if (isEs3c) {
+                j.optInt("rot", 0) and 3
+            } else {
+                if (j.optInt("oflip", 1) != 0) 2 else 0
+            }
+            val brightness = if (isEs3c) {
+                j.optInt("brt", 92).coerceIn(10, 100)
+            } else {
+                j.optInt("obrt", 80).coerceIn(0, 100)
+            }
+            val defaultName = if (isEs3c) "ES3C28P" else "S3 Super Mini"
+            return SatelliteBoardConfig(
+                ip = ip,
+                boardType = boardType,
+                name = j.optString("name", "").ifBlank { fallbackLabel.ifBlank { defaultName } },
+                firmwareVersion = fw,
+                otaSupported = j.optBoolean("ota", isEs3c),
+                remoteConfigSupported = true,
+                ssid = j.optString("ssid", ""),
+                rssi = j.optInt("rssi", 0),
+                mainLinked = j.optBoolean("main", false),
+                wake = j.optString("wake", "jarvis").lowercase(Locale.US),
+                wakeThresh = j.optDouble("wthr", 0.55).toFloat().coerceIn(0.45f, 0.85f),
+                volume = j.optInt("vol", 85).coerceIn(0, 100),
+                micGain = j.optInt("mic", 5).coerceIn(0, 7),
+                rotation = rotation,
+                brightness = brightness,
+                ledBrightness = j.optInt("lbrt", 80).coerceIn(0, 100),
+                invert = j.optInt("inv", 1) != 0,
+                hasOled = j.optBoolean("oled", false),
+                nightAuto = j.optInt("nauto", 1) != 0,
+                nightStart = j.optInt("nstart", 22).coerceIn(0, 23),
+                nightEnd = j.optInt("nend", 6).coerceIn(0, 23),
+                nightBright = j.optInt("nbrt", 10).coerceIn(0, 100),
+                host = j.optString("host", ""),
+                key = j.optString("key", "")
+            )
+        }
+
+        fun parseLegacyHtml(
+            ip: String,
+            html: String,
+            fallbackLabel: String = "",
+            fallbackVersion: String = ""
+        ): SatelliteBoardConfig {
+            val isEs3c = html.contains("ES3C28P", ignoreCase = true) || fallbackLabel.contains("ES3C28P", ignoreCase = true)
+            val ver = parseVersionFromHtml(html).ifBlank { normalizeVersion(fallbackVersion) }
+            val hasOta = html.contains("action='/ota'", ignoreCase = true) ||
+                html.contains("action=\"/ota\"", ignoreCase = true) ||
+                isEs3c
+            return SatelliteBoardConfig(
+                ip = ip,
+                boardType = if (isEs3c) SatelliteBoardConfig.BOARD_ES3C28P else SatelliteBoardConfig.BOARD_S3_MINI,
+                name = fallbackLabel.ifBlank { if (isEs3c) "ES3C28P" else "S3 Super Mini" },
+                firmwareVersion = ver,
+                otaSupported = hasOta,
+                remoteConfigSupported = false
+            )
+        }
+    }
+}

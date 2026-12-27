@@ -15,11 +15,13 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -36,7 +38,11 @@ data class FirmwareCatalogItem(
     val fileName: String,
     val downloadUrl: String,
     val flashOffset: Long,   // 0x0 for -factory.bin, 0x10000 for -app.bin
-    val isFactory: Boolean = true
+    val isFactory: Boolean = true,
+    val boardType: String = "ES3C28P",
+    val latestVersion: String = "",
+    val otaAppFileName: String? = null,
+    val otaAppUrl: String? = null
 )
 
 data class DetectedUsbBoard(
@@ -89,13 +95,29 @@ class BkEspFlasher(private val context: Context?) {
     suspend fun downloadFirmware(
         item: FirmwareCatalogItem,
         onProgress: (FlashProgress) -> Unit
+    ): Result<File> = downloadBinaryUrl(item.downloadUrl, item.fileName, onProgress)
+
+    /** Downloads the OTA `-app.bin` for a catalog item (used for 1-Tap Wi-Fi OTA updates). */
+    suspend fun downloadOtaApp(
+        item: FirmwareCatalogItem,
+        onProgress: (FlashProgress) -> Unit
+    ): Result<File> {
+        val url = item.otaAppUrl ?: return Result.failure(IllegalStateException("รุ่นนี้ไม่มีไฟล์ OTA -app.bin"))
+        val name = item.otaAppFileName ?: "${item.id}-app.bin"
+        return downloadBinaryUrl(url, name, onProgress)
+    }
+
+    private suspend fun downloadBinaryUrl(
+        url: String,
+        fileName: String,
+        onProgress: (FlashProgress) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         val dir = firmwareCacheDir() ?: return@withContext Result.failure(IllegalStateException("ไม่มีพื้นที่เก็บไฟล์"))
-        val dst = File(dir, item.fileName)
-        val tmp = File(dir, "${item.fileName}.part")
-        onProgress(FlashProgress("กำลังดาวน์โหลดเฟิร์มแวร์...", 5, item.fileName, running = true))
+        val dst = File(dir, fileName)
+        val tmp = File(dir, "$fileName.part")
+        onProgress(FlashProgress("กำลังดาวน์โหลดเฟิร์มแวร์...", 5, fileName, running = true))
         runCatching {
-            val req = Request.Builder().url(item.downloadUrl).header("User-Agent", "BK-Flasher/1.4").build()
+            val req = Request.Builder().url(url).header("User-Agent", "BK-Flasher/1.5").build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("ดาวน์โหลดไม่สำเร็จ (HTTP ${resp.code})")
                 val body = resp.body ?: error("ไฟล์ว่างเปล่า")
@@ -112,7 +134,7 @@ class BkEspFlasher(private val context: Context?) {
                             val pct = ((got * 100L) / total).toInt().coerceIn(1, 99)
                             onProgress(
                                 FlashProgress(
-                                    stage = "ดาวน์โหลด ${item.fileName}",
+                                    stage = "ดาวน์โหลด $fileName",
                                     percent = pct,
                                     detail = "${got / 1024} / ${total / 1024} KB",
                                     running = true
@@ -125,7 +147,7 @@ class BkEspFlasher(private val context: Context?) {
             require(tmp.length() > 16_384L) { "ไฟล์เฟิร์มแวร์เล็กผิดปกติ (${tmp.length()} ไบต์)" }
             if (dst.exists()) dst.delete()
             check(tmp.renameTo(dst)) { "บันทึกไฟล์เฟิร์มแวร์ไม่สำเร็จ" }
-            onProgress(FlashProgress("ดาวน์โหลดเสร็จแล้ว", 100, "${dst.length() / 1024} KB พร้อมแฟลช", done = true))
+            onProgress(FlashProgress("ดาวน์โหลดเสร็จแล้ว", 100, "${dst.length() / 1024} KB พร้อมใช้งาน", done = true))
             dst
         }.onFailure {
             tmp.delete()
@@ -285,32 +307,55 @@ class BkEspFlasher(private val context: Context?) {
         }
     }
 
-    /** Uploads an `-app.bin` firmware over Wi-Fi OTA (`POST http://<boardIp>/ota` or `/update`). */
+    /** Uploads an `-app.bin` firmware over Wi-Fi OTA (`POST http://<boardIp>/ota` or `/update`) with live progress. */
     suspend fun flashViaWifiOta(
         boardIp: String,
         appBinBytes: ByteArray,
         onProgress: (FlashProgress) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         val cleanIp = boardIp.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
-        if (cleanIp.isBlank()) return@withContext Result.failure(IllegalArgumentException("กรุณากรอก IP ของบอร์ด"))
-        onProgress(FlashProgress("กำลังส่งเฟิร์มแวร์ผ่าน Wi-Fi OTA...", 25, "http://$cleanIp/ota (${appBinBytes.size / 1024} KB)", running = true))
+        if (cleanIp.isBlank()) return@withContext Result.failure(IllegalArgumentException("กรุณาเลือกบอร์ดหรือกรอก IP ของบอร์ด"))
+        onProgress(FlashProgress("กำลังเชื่อมต่อ Wi-Fi OTA...", 8, "http://$cleanIp/ota (${appBinBytes.size / 1024} KB)", running = true))
         val endpoints = listOf("/ota", "/update")
         var lastErr = "เชื่อมต่อบอร์ดไม่ได้"
         for (ep in endpoints) {
             val res = runCatching {
+                val streamBody = object : RequestBody() {
+                    override fun contentType(): MediaType = "application/octet-stream".toMediaType()
+                    override fun contentLength(): Long = appBinBytes.size.toLong()
+                    override fun writeTo(sink: BufferedSink) {
+                        val total = appBinBytes.size.coerceAtLeast(1)
+                        var off = 0
+                        val chunk = 16_384
+                        var lastPct = -1
+                        while (off < appBinBytes.size) {
+                            val n = minOf(chunk, appBinBytes.size - off)
+                            sink.write(appBinBytes, off, n)
+                            off += n
+                            val pct = 10 + ((off.toLong() * 85L) / total).toInt()
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(
+                                    FlashProgress(
+                                        stage = "กำลังอัปโหลดเฟิร์มแวร์ OTA ($cleanIp)...",
+                                        percent = pct.coerceIn(10, 95),
+                                        detail = "${off / 1024} / ${total / 1024} KB",
+                                        running = true
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
                 val mp = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
-                    .addFormDataPart(
-                        "firmware",
-                        "firmware.bin",
-                        appBinBytes.toRequestBody("application/octet-stream".toMediaType())
-                    )
+                    .addFormDataPart("firmware", "firmware.bin", streamBody)
                     .build()
                 val req = Request.Builder().url("http://$cleanIp$ep").post(mp).build()
                 http.newCall(req).execute().use { resp ->
                     val txt = resp.body?.string().orEmpty().take(120)
                     if (!resp.isSuccessful) error("HTTP ${resp.code}: $txt")
-                    "อัปเดต OTA ผ่าน $cleanIp$ep สำเร็จ! บอร์ดกำลังรีสตาร์ต"
+                    "อัปเดต OTA ผ่าน $cleanIp$ep สำเร็จ! บอร์ดกำลังรีสตาร์ตเข้าเวอร์ชันใหม่"
                 }
             }
             if (res.isSuccess) {
@@ -578,21 +623,29 @@ class BkEspFlasher(private val context: Context?) {
                 id = "es3c28p_satellite",
                 titleTh = "บอร์ดเดิม ES3C28P 2.8\" → โหมด Satellite (แนะนำ!)",
                 boardTh = "ES3C28P (ESP32-S3-N16R8 + จอ 2.8\" + ES8311 + ทัช)",
-                descriptionTh = "แปลงบอร์ดหลักเดิมให้เป็นบอร์ดลูกไร้สาย หน้าหุ่นโหมดคลาสสิค (ไม่ต้องใส่ SD Card!) + คำปลุก Jarvis/Hi ESP/Alexa + ปุ่มกดพูดบนจอ 2.8\" & ปุ่ม BOOT + เชื่อม BK ผ่าน UDP :47810",
+                descriptionTh = "แปลงบอร์ดหลักเดิมเป็นบอร์ดลูกไร้สาย หน้าหุ่นคลาสสิค (ไม่ใช้ SD Card!) + คำปลุก + หมุนจอ 4 ทิศ/ปรับแสงจากแอพ + Wi-Fi OTA 1 แตะ",
                 fileName = "BK-ES3C28P-Satellite-factory.bin",
                 downloadUrl = "https://github.com/BellBKT/javit-phone/releases/download/bk-latest/BK-ES3C28P-Satellite-factory.bin",
                 flashOffset = 0x0L,
-                isFactory = true
+                isFactory = true,
+                boardType = "ES3C28P",
+                latestVersion = "1.5.0",
+                otaAppFileName = "BK-ES3C28P-Satellite-app.bin",
+                otaAppUrl = "https://github.com/BellBKT/javit-phone/releases/download/bk-latest/BK-ES3C28P-Satellite-app.bin"
             ),
             FirmwareCatalogItem(
                 id = "s3_supermini_oled",
                 titleTh = "บอร์ดรอง ESP32-S3 Super Mini + จอ OLED 0.96\"",
                 boardTh = "ESP32-S3 Super Mini (INMP441 + MAX98357A + SSD1306)",
-                descriptionTh = "เฟิร์มแวร์บอร์ดลูก v0.5.2 รองรับคำปลุก Hi ESP / Jarvis / Alexa + จอ OLED + ปุ่มกดพูด",
+                descriptionTh = "เฟิร์มแวร์บอร์ดลูก v0.5.2 รองรับคำปลุก Hi ESP / Jarvis / Alexa + จอ OLED + ปรับหมุนจอ/แสงจากแอพได้ทันที",
                 fileName = "JAVIT-satellite-v0.5.2-factory.bin",
                 downloadUrl = "https://github.com/BellBKT/javit-robot-es3c28p/releases/download/satellite-v0.5.2/JAVIT-satellite-v0.5.2-factory.bin",
                 flashOffset = 0x0L,
-                isFactory = true
+                isFactory = true,
+                boardType = "S3_SUPER_MINI",
+                latestVersion = "0.5.2",
+                otaAppFileName = "JAVIT-satellite-v0.5.2-app.bin",
+                otaAppUrl = "https://github.com/BellBKT/javit-robot-es3c28p/releases/download/satellite-v0.5.2/JAVIT-satellite-v0.5.2-app.bin"
             ),
             FirmwareCatalogItem(
                 id = "s3_supermini_basic",
@@ -602,7 +655,11 @@ class BkEspFlasher(private val context: Context?) {
                 fileName = "JAVIT-satellite-v0.4.2-factory.bin",
                 downloadUrl = "https://github.com/BellBKT/javit-robot-es3c28p/releases/download/satellite-v0.4.2/JAVIT-satellite-v0.4.2-factory.bin",
                 flashOffset = 0x0L,
-                isFactory = true
+                isFactory = true,
+                boardType = "S3_SUPER_MINI",
+                latestVersion = "0.4.2",
+                otaAppFileName = "JAVIT-satellite-v0.4.2-app.bin",
+                otaAppUrl = "https://github.com/BellBKT/javit-robot-es3c28p/releases/download/satellite-v0.4.2/JAVIT-satellite-v0.4.2-app.bin"
             ),
             FirmwareCatalogItem(
                 id = "es3c28p_main_orig",
@@ -612,9 +669,17 @@ class BkEspFlasher(private val context: Context?) {
                 fileName = "JAVIT-main-es3c28p-s3p-factory.bin",
                 downloadUrl = "https://github.com/BellBKT/javit-robot-es3c28p/releases/download/v4.9.41-main/JAVIT-main-es3c28p-s3p-factory.bin",
                 flashOffset = 0x0L,
-                isFactory = true
+                isFactory = true,
+                boardType = "ES3C28P_MAIN",
+                latestVersion = "4.9.41"
             )
         )
+
+        fun catalogForBoardType(boardType: String): FirmwareCatalogItem? = when (boardType) {
+            "ES3C28P" -> FIRMWARE_CATALOG.firstOrNull { it.id == "es3c28p_satellite" }
+            "S3_SUPER_MINI" -> FIRMWARE_CATALOG.firstOrNull { it.id == "s3_supermini_oled" }
+            else -> null
+        }
 
         fun classifyUsbDevice(dev: UsbDevice): DetectedUsbBoard? {
             val vid = dev.vendorId

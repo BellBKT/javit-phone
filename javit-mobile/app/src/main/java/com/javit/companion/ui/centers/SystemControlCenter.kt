@@ -4,14 +4,21 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,8 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +51,8 @@ import com.javit.companion.core.flasher.BkEspFlasher
 import com.javit.companion.core.hardware.BkIrBlaster
 import com.javit.companion.core.hardware.BkIrStore
 import com.javit.companion.core.hardware.CustomIrButton
+import com.javit.companion.core.satellite.SatelliteBoardConfig
+import com.javit.companion.core.satellite.SatelliteRemoteClient
 import com.javit.companion.data.model.ConnectionStatus
 import com.javit.companion.data.model.DeviceState
 import com.javit.companion.data.model.DiscoveredBoard
@@ -56,6 +67,9 @@ import com.javit.companion.ui.theme.BkCyberBackground
 import com.javit.companion.ui.theme.BkHudCard
 import com.javit.companion.ui.theme.bkThemePalette
 import com.javit.companion.viewmodel.JavitViewModel
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -389,7 +403,11 @@ fun SystemControlCenter(
                             savedHost = savedHost,
                             savedKey = savedKey,
                             boards = boards,
-                            scanning = scanning
+                            scanning = scanning,
+                            onOpenOtaFlasher = {
+                                vm.refreshAllSatelliteConfigs()
+                                activePage = SettingsPage.ESP_FLASHER
+                            }
                         )
                         SettingsPage.ESP_FLASHER -> EspFlasherSettingsPage(vm = vm)
                         SettingsPage.WEB_BACKUP -> WebBackupSettingsPage(
@@ -1017,13 +1035,17 @@ private fun HudCameraSettingsPage(
         }
     }
 
+    val context = LocalContext.current
+    val sentryPhotos by vm.sentryPhotos.collectAsState()
+    var previewPhoto by remember { mutableStateOf<File?>(null) }
+
     BkHudCard(active = visionOn || sentryOn, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Videocam, "กล้อง AI สด & กล้องเฝ้าบ้าน (C1, C6)", BkColors.Cyan)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("กล้อง AI สด (Live Camera Vision → Gemini Live)", color = BkColors.TextPrimary, fontSize = 13.sp)
-                    Text("ส่งภาพสด 1fps ให้ AI มองเห็นของ/อ่านฉลากขณะคุย", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    Text("กล้อง AI สด (Live Camera Vision แนวตั้งเต็มจอ)", color = BkColors.TextPrimary, fontSize = 13.sp)
+                    Text("แสดงภาพสดแนวตั้งใหญ่เต็มเวที + ส่งให้ Gemini Live วิเคราะห์แบบเรียลไทม์", fontSize = 11.sp, color = BkColors.TextSecondary)
                 }
                 Switch(
                     checked = visionOn,
@@ -1035,8 +1057,8 @@ private fun HudCameraSettingsPage(
                 Column(Modifier.weight(1f)) {
                     Text("โหมดกล้องเฝ้าบ้าน (Sentry Motion Detection)", color = BkColors.TextPrimary, fontSize = 13.sp)
                     Text(
-                        if (sentryOn) "กำลังเฝ้าตรวจความเคลื่อนไหว • จับได้แล้ว $sentryCount ครั้ง"
-                        else "ปิดอยู่ (บันทึกภาพลง files/sentry/ เมื่อมีคนเดินผ่าน)",
+                        if (sentryOn) "🔴 กำลังเฝ้าตรวจความเคลื่อนไหว • เก็บภาพแล้ว ${sentryPhotos.size} รูป"
+                        else "ปิดอยู่ • เก็บภาพแล้ว ${sentryPhotos.size} รูป",
                         fontSize = 11.sp,
                         color = if (sentryOn) BkColors.Crimson else BkColors.TextSecondary
                     )
@@ -1046,7 +1068,136 @@ private fun HudCameraSettingsPage(
                     onCheckedChange = { on -> requireCamera { vm.setSentryEnabled(on) } }
                 )
             }
+
+            Surface(color = Color(0xFF06162E), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "📁 ที่เก็บภาพ: แกลเลอรีมือถือ → อัลบั้ม \"${vm.cameraEngine.publicGalleryPathLabel()}\"\n(เปิดดูในแอพแกลเลอรีของเครื่อง หรือแตะดูภาพด้านล่างได้เลย)",
+                    color = BkColors.Emerald,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { requireCamera { vm.captureSentrySnapshotNow() } },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("ถ่ายทดสอบ", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val i = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(i)
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("เปิดแกลเลอรี", fontSize = 11.sp)
+                }
+                if (sentryPhotos.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { vm.clearAllSentryPhotos() },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.DeleteSweep, contentDescription = "ล้างภาพ", tint = BkColors.Crimson, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            if (sentryPhotos.isEmpty()) {
+                Text(
+                    "ยังไม่มีภาพที่จับได้ — เปิดสวิตช์กล้องเฝ้าบ้าน หรือกด \"ถ่ายทดสอบ\" เพื่อเช็กว่าภาพเข้าแกลเลอรี Pictures/BK-Sentry ทันที",
+                    fontSize = 11.sp,
+                    color = BkColors.TextSecondary
+                )
+            } else {
+                Text("ภาพที่บันทึกไว้ในแอพ (แตะเพื่อขยายดู):", fontSize = 11.sp, color = BkColors.Cyan, fontWeight = FontWeight.SemiBold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(sentryPhotos, key = { it.absolutePath }) { file ->
+                        val thumb = remember(file.absolutePath, file.lastModified()) {
+                            runCatching {
+                                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                        val timeLbl = remember(file.lastModified()) {
+                            SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(file.lastModified()))
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(86.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF040D1D))
+                                .border(1.dp, BkColors.Border, RoundedCornerShape(8.dp))
+                                .clickable { previewPhoto = file }
+                                .padding(4.dp)
+                        ) {
+                            if (thumb != null) {
+                                Image(
+                                    bitmap = thumb,
+                                    contentDescription = file.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(6.dp))
+                                )
+                            } else {
+                                Box(Modifier.fillMaxWidth().height(104.dp), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.BrokenImage, contentDescription = null, tint = BkColors.TextSecondary)
+                                }
+                            }
+                            Text(timeLbl, fontSize = 9.sp, color = BkColors.TextSecondary, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    previewPhoto?.let { file ->
+        val fullBmp = remember(file.absolutePath) {
+            runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+        }
+        AlertDialog(
+            onDismissRequest = { previewPhoto = null },
+            containerColor = Color(0xF506142A),
+            title = {
+                Column {
+                    Text(file.name, fontSize = 13.sp, color = BkColors.Cyan, fontWeight = FontWeight.Bold)
+                    Text("Pictures/BK-Sentry", fontSize = 10.sp, color = BkColors.Emerald)
+                }
+            },
+            text = {
+                if (fullBmp != null) {
+                    Image(
+                        bitmap = fullBmp,
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(10.dp))
+                    )
+                } else {
+                    Text("เปิดไฟล์ภาพไม่สำเร็จ", color = BkColors.Amber)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewPhoto = null }) { Text("ปิด") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    vm.deleteSentryPhoto(file)
+                    previewPhoto = null
+                }) { Text("ลบภาพนี้", color = BkColors.Crimson) }
+            }
+        )
     }
 }
 
@@ -1577,19 +1728,28 @@ private fun IrBlasterSettingsPage(vm: JavitViewModel, hasIr: Boolean) {
 }
 
 // =========================================================================
-// PAGE 11: IN-APP ESP32 USB-OTG & WI-FI OTA FIRMWARE FLASHER
+// PAGE 11: IN-APP ESP32 WI-FI OTA (BOARD PICKER + VERSION CHECK) & USB-OTG FLASHER
 // =========================================================================
 @Composable
 private fun EspFlasherSettingsPage(vm: JavitViewModel) {
     val usbBoards by vm.usbBoards.collectAsState()
     val progress by vm.flashProgress.collectAsState()
     val satPeers by vm.satellitePeers.collectAsState()
+    val boardConfigs by vm.boardConfigs.collectAsState()
+    val latestVersions by vm.latestBoardVersions.collectAsState()
+    val boardBusy by vm.boardConfigBusy.collectAsState()
     val notice by vm.notice.collectAsState()
 
-    var customOffsetFactory by remember { mutableStateOf(true) }
-    var otaIpInput by remember(satPeers) {
-        mutableStateOf(satPeers.firstOrNull { it.isOnline() }?.ip ?: "")
+    LaunchedEffect(Unit) {
+        vm.refreshUsbBoards()
+        vm.refreshAllSatelliteConfigs()
     }
+
+    var customOffsetFactory by remember { mutableStateOf(true) }
+    var selectedBoardIp by remember(satPeers) {
+        mutableStateOf(satPeers.firstOrNull { it.isOnline() }?.ip ?: satPeers.firstOrNull()?.ip ?: "")
+    }
+    var otaIpInput by remember(selectedBoardIp) { mutableStateOf(selectedBoardIp) }
     var showGuide by remember { mutableStateOf(false) }
 
     val usbBinPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1599,31 +1759,150 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
         if (uri != null) vm.flashCustomBinWifiOta(otaIpInput, uri)
     }
 
-    // 1. Live USB-OTG Board Detection + Progress
-    BkHudCard(active = usbBoards.isNotEmpty() || progress.running, modifier = Modifier.fillMaxWidth()) {
+    // 1. WI-FI OTA BOARD PICKER + LIVE FIRMWARE VERSION CHECKER
+    BkHudCard(active = satPeers.any { it.isOnline() } || progress.running, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                SectionHeader(Icons.Default.Usb, "แฟลชบอร์ด ESP32 ผ่านสาย USB-OTG", BkColors.Emerald)
+                SectionHeader(Icons.Default.Wifi, "อัปเดตไร้สาย Wi-Fi OTA (เลือกบอร์ด)", BkColors.Cyan)
                 OutlinedButton(
-                    onClick = { vm.refreshUsbBoards() },
+                    onClick = { vm.refreshAllSatelliteConfigs() },
+                    enabled = !boardBusy,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) { Text("สแกน USB", fontSize = 11.sp) }
+                ) { Text(if (boardBusy) "กำลังเช็ก..." else "เช็กเวอร์ชัน", fontSize = 11.sp) }
             }
 
-            if (usbBoards.isEmpty()) {
+            if (satPeers.isEmpty()) {
                 Text(
-                    "ยังไม่พบบอร์ด ESP32 บนพอร์ต USB-OTG\nเสียบสาย USB-C ↔ USB-C (หรือหัวแปลง OTG) จากมือถือไปที่บอร์ด ES3C28P หรือ ESP32-S3 Super Mini แล้วกด \"สแกน USB\"",
+                    "ยังไม่พบบอร์ดรองในวง Wi-Fi — เปิดบอร์ด ES3C28P หรือ S3 Super Mini ใน Wi-Fi เดียวกัน บอร์ดจะโผล่ให้เลือกตรงนี้อัตโนมัติ (หรือกรอก IP ด้านล่าง)",
                     fontSize = 11.sp,
-                    color = BkColors.Amber,
+                    color = BkColors.TextSecondary,
                     lineHeight = 16.sp
                 )
             } else {
-                usbBoards.forEach { b ->
-                    Text("🟢 ${b.labelTh}", fontSize = 12.sp, color = BkColors.Emerald, fontWeight = FontWeight.SemiBold)
+                Text("แตะเลือกบอร์ดที่ต้องการอัปเดต:", fontSize = 11.sp, color = BkColors.TextSecondary)
+                satPeers.forEach { peer ->
+                    val cfg = boardConfigs[peer.ip]
+                    val boardType = cfg?.boardType ?: if (peer.label.contains("ES3C28P", ignoreCase = true)) {
+                        SatelliteBoardConfig.BOARD_ES3C28P
+                    } else {
+                        SatelliteBoardConfig.BOARD_S3_MINI
+                    }
+                    val curVer = cfg?.firmwareVersion?.ifBlank { peer.firmwareVersion } ?: peer.firmwareVersion
+                    val latestVer = latestVersions[boardType]
+                        ?: BkEspFlasher.catalogForBoardType(boardType)?.latestVersion.orEmpty()
+                    val hasUpdate = curVer.isNotBlank() && latestVer.isNotBlank() &&
+                        SatelliteRemoteClient.compareSemver(curVer, latestVer) < 0
+                    val upToDate = curVer.isNotBlank() && latestVer.isNotBlank() &&
+                        SatelliteRemoteClient.compareSemver(curVer, latestVer) >= 0
+                    val isSelected = otaIpInput.trim() == peer.ip
+
+                    Surface(
+                        color = if (isSelected) BkColors.Cyan.copy(alpha = 0.16f) else Color(0xFF06162E),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) BkColors.Cyan else BkColors.Border,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                selectedBoardIp = peer.ip
+                                otaIpInput = peer.ip
+                                if (cfg == null) vm.fetchSatelliteConfig(peer.ip, peer.label, peer.firmwareVersion)
+                            }
+                    ) {
+                        Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${if (peer.isOnline()) "🟢" else "⚪"} ${cfg?.name ?: peer.label}",
+                                    color = if (isSelected) BkColors.Cyan else BkColors.TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    when {
+                                        hasUpdate -> "✨ มีเวอร์ชันใหม่!"
+                                        upToDate -> "✅ ล่าสุดแล้ว"
+                                        else -> "แตะเช็กเวอร์ชัน"
+                                    },
+                                    color = when {
+                                        hasUpdate -> BkColors.Amber
+                                        upToDate -> BkColors.Emerald
+                                        else -> BkColors.TextSecondary
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                "${cfg?.boardDisplayName() ?: boardType} · IP: ${peer.ip}",
+                                fontSize = 11.sp,
+                                color = BkColors.TextSecondary,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                "เวอร์ชันปัจจุบัน: ${if (curVer.isNotBlank()) "v$curVer" else "กำลังอ่าน..."}  →  ล่าสุด: ${if (latestVer.isNotBlank()) "v$latestVer" else "-"}",
+                                fontSize = 11.sp,
+                                color = if (hasUpdate) BkColors.Amber else BkColors.Emerald,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
                 }
             }
 
-            // Progress bar
+            // Matched 1-Tap OTA Action for the selected board
+            val selCfg = boardConfigs[otaIpInput.trim()]
+            val selPeer = satPeers.firstOrNull { it.ip == otaIpInput.trim() }
+            val selType = selCfg?.boardType ?: if (selPeer?.label?.contains("ES3C28P", ignoreCase = true) == true) {
+                SatelliteBoardConfig.BOARD_ES3C28P
+            } else if (selPeer != null) {
+                SatelliteBoardConfig.BOARD_S3_MINI
+            } else {
+                SatelliteBoardConfig.BOARD_ES3C28P
+            }
+            val matchedCatalog = BkEspFlasher.catalogForBoardType(selType)
+            val canWifiOta = selCfg?.otaSupported ?: (selType == SatelliteBoardConfig.BOARD_ES3C28P)
+
+            if (otaIpInput.isNotBlank() && matchedCatalog != null) {
+                if (canWifiOta && matchedCatalog.otaAppUrl != null) {
+                    val latestV = latestVersions[selType] ?: matchedCatalog.latestVersion
+                    Button(
+                        onClick = { vm.downloadAndFlashCatalogOta(otaIpInput, matchedCatalog) },
+                        enabled = !progress.running,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("🚀 อัปเดต OTA v$latestV ให้ ${selCfg?.name ?: selPeer?.label ?: otaIpInput}", fontSize = 12.sp)
+                    }
+                } else {
+                    Text(
+                        "หมายเหตุ: บอร์ด ${selCfg?.boardDisplayName() ?: "ESP32-S3 Super Mini"} (Flash 4MB + คำปลุกออฟไลน์) ไม่รองรับ Dual-OTA ทาง Wi-Fi — แนะนำอัปเดตผ่านสาย USB-OTG ด้านล่างครับ (ตั้งค่าคำปลุก/หมุนจอ/แสงผ่านแอพได้เลยไม่ต้องแฟลชใหม่!)",
+                        fontSize = 11.sp,
+                        color = BkColors.Amber,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+
+            // Fallback manual IP + custom -app.bin OTA picker
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = otaIpInput,
+                    onValueChange = { otaIpInput = it },
+                    label = { Text("IP บอร์ด (เลือกด้านบนหรือพิมพ์เอง)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = { otaBinPicker.launch(arrayOf("*/*")) },
+                    enabled = !progress.running && otaIpInput.isNotBlank()
+                ) { Text("เลือก .bin") }
+            }
+
+            // Shared Live Progress Bar (for BOTH Wi-Fi OTA and USB-OTG!)
             if (progress.running || progress.percent > 0 || progress.error.isNotEmpty()) {
                 HorizontalDivider(color = BkColors.Border)
                 Text(
@@ -1653,15 +1932,47 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
         }
     }
 
-    // 2. Built-in Firmware Catalog (1-Tap Download & Flash!)
+    // 2. Live USB-OTG Board Detection
+    BkHudCard(active = usbBoards.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                SectionHeader(Icons.Default.Usb, "แฟลชผ่านสาย USB-OTG (ครั้งแรก/กู้บอร์ด)", BkColors.Emerald)
+                OutlinedButton(
+                    onClick = { vm.refreshUsbBoards() },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) { Text("สแกน USB", fontSize = 11.sp) }
+            }
+
+            if (usbBoards.isEmpty()) {
+                Text(
+                    "ยังไม่พบบอร์ด ESP32 บนพอร์ต USB-OTG\nเสียบสาย USB-C ↔ USB-C (หรือหัวแปลง OTG) จากมือถือไปที่บอร์ด ES3C28P หรือ ESP32-S3 Super Mini แล้วกด \"สแกน USB\"",
+                    fontSize = 11.sp,
+                    color = BkColors.Amber,
+                    lineHeight = 16.sp
+                )
+            } else {
+                usbBoards.forEach { b ->
+                    Text("🟢 ${b.labelTh}", fontSize = 12.sp, color = BkColors.Emerald, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    // 3. Built-in Firmware Catalog (1-Tap Download & Flash!)
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(Icons.Default.Memory, "คลังเฟิร์มแวร์พร้อมแฟลช (4 รุ่น)", BkColors.Cyan)
+            SectionHeader(Icons.Default.Memory, "คลังเฟิร์มแวร์พร้อมแฟลช (${BkEspFlasher.FIRMWARE_CATALOG.size} รุ่น)", BkColors.Cyan)
             BkEspFlasher.FIRMWARE_CATALOG.forEach { item ->
                 val cached = remember(progress.done, item.id) { vm.espFlasher.cachedFirmwareFile(item) }
+                val latestTag = latestVersions[item.boardType] ?: item.latestVersion
                 Surface(color = Color(0xFF06162E), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(item.titleTh, color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(item.titleTh, color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            if (latestTag.isNotBlank()) {
+                                Text("v$latestTag", color = BkColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                        }
                         Text(item.boardTh, color = BkColors.TextPrimary, fontSize = 11.sp)
                         Text(item.descriptionTh, color = BkColors.TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
                         Text(
@@ -1689,10 +2000,10 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
         }
     }
 
-    // 3. Flash Custom .bin via USB-OTG or Wi-Fi OTA
+    // 4. Flash Custom .bin via USB-OTG
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(Icons.Default.UploadFile, "เลือกไฟล์ .bin เอง (USB-OTG & Wi-Fi OTA)", BkColors.Sky)
+            SectionHeader(Icons.Default.UploadFile, "เลือกไฟล์ .bin เอง (USB-OTG)", BkColors.Sky)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(
                     selected = customOffsetFactory,
@@ -1712,22 +2023,6 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
                 enabled = !progress.running,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("เลือกไฟล์ .bin แฟลชผ่านสาย USB-OTG") }
-
-            HorizontalDivider(color = BkColors.Border)
-            Text("อัปเดตไร้สายผ่าน Wi-Fi OTA (ใช้ไฟล์ -app.bin):", fontSize = 12.sp, color = BkColors.TextSecondary)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = otaIpInput,
-                    onValueChange = { otaIpInput = it },
-                    label = { Text("IP บอร์ด (เช่น 192.168.1.50)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = { otaBinPicker.launch(arrayOf("*/*")) },
-                    enabled = !progress.running && otaIpInput.isNotBlank()
-                ) { Text("ส่ง OTA") }
-            }
         }
     }
 
@@ -1771,7 +2066,7 @@ private fun EspFlasherSettingsPage(vm: JavitViewModel) {
 }
 
 // =========================================================================
-// PAGE 8: MULTI-SATELLITE UDP HUB + LEGACY ESP32 COMPANION
+// PAGE 8: MULTI-SATELLITE UDP HUB + IN-APP BOARD REMOTE CONFIG + LEGACY ESP32
 // =========================================================================
 @Composable
 private fun SatelliteEsp32SettingsPage(
@@ -1781,18 +2076,36 @@ private fun SatelliteEsp32SettingsPage(
     savedHost: String,
     savedKey: String,
     boards: List<DiscoveredBoard>,
-    scanning: Boolean
+    scanning: Boolean,
+    onOpenOtaFlasher: () -> Unit = {}
 ) {
     val settings by vm.settings.collectAsState()
     val satPeers by vm.satellitePeers.collectAsState()
     val satRunning by vm.satelliteRunning.collectAsState()
+    val boardConfigs by vm.boardConfigs.collectAsState()
+    val latestVersions by vm.latestBoardVersions.collectAsState()
+    val boardBusy by vm.boardConfigBusy.collectAsState()
+    val notice by vm.notice.collectAsState()
+
     var satKeyInput by remember(settings.satelliteKey) { mutableStateOf(settings.satelliteKey) }
     var ipText by remember(savedHost) { mutableStateOf(savedHost) }
     var keyText by remember(savedKey) { mutableStateOf(savedKey) }
+    var editingBoardIp by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(satPeers.size) {
+        if (satPeers.isNotEmpty()) vm.refreshAllSatelliteConfigs()
+    }
 
     BkHudCard(active = satRunning && satPeers.any { it.isOnline() }, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(Icons.Default.Sensors, "ศูนย์บอร์ดรอง ESP32 (Multi-Satellite UDP 47810)", BkColors.Cyan)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                SectionHeader(Icons.Default.Sensors, "ศูนย์บอร์ดรอง ESP32 (UDP 47810)", BkColors.Cyan)
+                OutlinedButton(
+                    onClick = { vm.refreshAllSatelliteConfigs() },
+                    enabled = !boardBusy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) { Text(if (boardBusy) "กำลังอ่าน..." else "รีเฟรชบอร์ด", fontSize = 11.sp) }
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1835,15 +2148,94 @@ private fun SatelliteEsp32SettingsPage(
                     Text("บันทึก")
                 }
             }
+            if (notice.isNotEmpty()) {
+                Text(notice, fontSize = 11.sp, color = BkColors.Emerald)
+            }
+
             if (satPeers.isNotEmpty()) {
+                HorizontalDivider(color = BkColors.Border)
+                Text("บอร์ดรองที่เชื่อมต่อ (แตะเพื่อตั้งค่าคำปลุก/หมุนจอ/ปรับแสงจากแอพได้เลย):", fontSize = 11.sp, color = BkColors.Cyan)
                 satPeers.forEach { p ->
                     val on = p.isOnline()
-                    Text(
-                        "${if (on) "🟢" else "⚪"} ${p.label} (${p.ip}) • MIC ${p.micRxPkts} / SPK ${p.spkTxPkts}",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = if (on) BkColors.Emerald else BkColors.TextSecondary
-                    )
+                    val cfg = boardConfigs[p.ip]
+                    val boardType = cfg?.boardType ?: if (p.label.contains("ES3C28P", ignoreCase = true)) {
+                        SatelliteBoardConfig.BOARD_ES3C28P
+                    } else {
+                        SatelliteBoardConfig.BOARD_S3_MINI
+                    }
+                    val curVer = cfg?.firmwareVersion?.ifBlank { p.firmwareVersion } ?: p.firmwareVersion
+                    val latestVer = latestVersions[boardType]
+                        ?: BkEspFlasher.catalogForBoardType(boardType)?.latestVersion.orEmpty()
+                    val hasUpdate = curVer.isNotBlank() && latestVer.isNotBlank() &&
+                        SatelliteRemoteClient.compareSemver(curVer, latestVer) < 0
+                    val isEditing = editingBoardIp == p.ip
+
+                    Surface(
+                        color = if (isEditing) BkColors.Cyan.copy(alpha = 0.14f) else Color(0xFF06162E),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, if (isEditing) BkColors.Cyan else BkColors.Border, RoundedCornerShape(10.dp))
+                    ) {
+                        Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${if (on) "🟢" else "⚪"} ${cfg?.name ?: p.label}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (on) BkColors.Emerald else BkColors.TextSecondary
+                                    )
+                                    Text(
+                                        "${p.ip} · FW: ${if (curVer.isNotBlank()) "v$curVer" else "?"} ${if (hasUpdate) "→ ✨ v$latestVer" else if (latestVer.isNotBlank()) "(ล่าสุด)" else ""}",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (hasUpdate) BkColors.Amber else BkColors.TextSecondary
+                                    )
+                                }
+                                Text("MIC ${p.micRxPkts} / SPK ${p.spkTxPkts}", fontSize = 10.sp, color = BkColors.TextSecondary, fontFamily = FontFamily.Monospace)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = {
+                                        if (isEditing) {
+                                            editingBoardIp = null
+                                        } else {
+                                            editingBoardIp = p.ip
+                                            vm.fetchSatelliteConfig(p.ip, p.label, p.firmwareVersion)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1.2f)
+                                ) {
+                                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isEditing) "ซ่อนตั้งค่า" else "ตั้งค่าบอร์ด", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.beepSatellite(p.ip) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) { Text("🔔 เสียง", fontSize = 11.sp) }
+                                OutlinedButton(
+                                    onClick = onOpenOtaFlasher,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) { Text(if (hasUpdate) "✨ OTA" else "OTA", fontSize = 11.sp, color = if (hasUpdate) BkColors.Amber else BkColors.Cyan) }
+                            }
+                        }
+                    }
+
+                    // Inline Remote Config Editor right below the selected board!
+                    if (isEditing) {
+                        val liveCfg = cfg ?: SatelliteBoardConfig(ip = p.ip, boardType = boardType, name = p.label)
+                        SatelliteRemoteConfigEditor(
+                            initialCfg = liveCfg,
+                            busy = boardBusy,
+                            onSave = { updated -> vm.saveSatelliteConfig(updated) },
+                            onBeep = { vm.beepSatellite(p.ip) },
+                            onReboot = { vm.rebootSatellite(p.ip) },
+                            onOpenOta = onOpenOtaFlasher
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -2035,6 +2427,196 @@ private fun DataLogSettingsPage(vm: JavitViewModel, context: Context) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SatelliteRemoteConfigEditor(
+    initialCfg: SatelliteBoardConfig,
+    busy: Boolean,
+    onSave: (SatelliteBoardConfig) -> Unit,
+    onBeep: () -> Unit,
+    onReboot: () -> Unit,
+    onOpenOta: () -> Unit
+) {
+    var draft by remember(initialCfg) { mutableStateOf(initialCfg) }
+    val isEs3c = draft.boardType == SatelliteBoardConfig.BOARD_ES3C28P
+
+    Surface(
+        color = Color(0xFF041022),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, BkColors.Cyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("⚙ ตั้งค่า ${draft.boardDisplayName()}", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text(
+                    if (draft.firmwareVersion.isNotBlank()) "v${draft.firmwareVersion}" else "",
+                    color = BkColors.Emerald,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            if (!draft.remoteConfigSupported) {
+                Text(
+                    "บอร์ดนี้ยังเป็นเฟิร์มแวร์รุ่นเก่า (v${draft.firmwareVersion.ifBlank { "1.4.x" }}) ที่ยังไม่มี API ตั้งค่าจากแอพ — กด \"อัปเดต OTA เป็น v1.5.0\" 1 ครั้ง แล้วจะตั้งคำปลุก/หมุนจอ/ปรับแสงจากแอพนี้ได้ทันที!",
+                    fontSize = 11.sp,
+                    color = BkColors.Amber,
+                    lineHeight = 16.sp
+                )
+                Button(onClick = onOpenOta, modifier = Modifier.fillMaxWidth()) {
+                    Text("🚀 ไปหน้าอัปเดต OTA เป็น v1.5.0")
+                }
+            } else {
+                if (isEs3c) {
+                OutlinedTextField(
+                    value = draft.name,
+                    onValueChange = { draft = draft.copy(name = it.take(22)) },
+                    label = { Text("ชื่อบอร์ด (เช่น ES3C28P ห้องนอน)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 1. Offline Wake Word Picker
+            Text("คำปลุกออฟไลน์ (ESP-SR WakeNet9):", fontSize = 11.sp, color = BkColors.TextSecondary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("jarvis" to "Jarvis", "hiesp" to "Hi ESP", "alexa" to "Alexa", "off" to "ปิด").forEach { (wid, wlbl) ->
+                    FilterChip(
+                        selected = draft.wake == wid,
+                        onClick = { draft = draft.copy(wake = wid) },
+                        label = { Text(wlbl, fontSize = 10.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Wake sensitivity
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("ความไวคำปลุก (ค่าน้อย = เรียกติดง่าย)", fontSize = 11.sp, color = BkColors.TextSecondary)
+                Text(String.format(Locale.US, "%.2f", draft.wakeThresh), fontSize = 11.sp, color = BkColors.Cyan, fontFamily = FontFamily.Monospace)
+            }
+            Slider(
+                value = draft.wakeThresh,
+                onValueChange = { draft = draft.copy(wakeThresh = it) },
+                valueRange = 0.45f..0.85f,
+                steps = 7
+            )
+
+            // 2. Screen Rotation
+            Text(if (isEs3c) "หมุนหน้าจอ 2.8\" (มีผลทันที):" else "หมุนหน้าจอ OLED 0.96\":", fontSize = 11.sp, color = BkColors.TextSecondary)
+            if (isEs3c) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(0 to "0° ตั้ง", 1 to "90° ซ้าย", 2 to "180° กลับ", 3 to "270° ขวา").forEach { (rot, rlbl) ->
+                        FilterChip(
+                            selected = draft.rotation == rot,
+                            onClick = { draft = draft.copy(rotation = rot) },
+                            label = { Text(rlbl, fontSize = 10.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = draft.rotation == 0,
+                        onClick = { draft = draft.copy(rotation = 0) },
+                        label = { Text("0° ปกติ", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = draft.rotation == 2,
+                        onClick = { draft = draft.copy(rotation = 2) },
+                        label = { Text("180° กลับหัว", fontSize = 11.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 3. Screen Brightness
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(if (isEs3c) "ความสว่างหน้าจอ LCD" else "ความสว่างจอ OLED", fontSize = 11.sp, color = BkColors.TextSecondary)
+                Text("${draft.brightness}%", fontSize = 11.sp, color = BkColors.Amber, fontWeight = FontWeight.Bold)
+            }
+            Slider(
+                value = draft.brightness.toFloat(),
+                onValueChange = { draft = draft.copy(brightness = it.roundToInt()) },
+                valueRange = if (isEs3c) 10f..100f else 0f..100f
+            )
+
+            if (!isEs3c) {
+                // S3 Super Mini LED brightness + Night Auto Dim
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("ความสว่างไฟ LED สถานะ", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    Text("${draft.ledBrightness}%", fontSize = 11.sp, color = BkColors.Cyan, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = draft.ledBrightness.toFloat(),
+                    onValueChange = { draft = draft.copy(ledBrightness = it.roundToInt()) },
+                    valueRange = 0f..100f
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("หรี่แสงอัตโนมัติกลางคืน (${draft.nightStart}:00-${draft.nightEnd}:00 → ${draft.nightBright}%)", fontSize = 11.sp, color = BkColors.TextPrimary, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = draft.nightAuto,
+                        onCheckedChange = { draft = draft.copy(nightAuto = it) }
+                    )
+                }
+            } else {
+                // ES3C28P IPS Invert + Mic Gain
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("กลับสีหน้าจอ IPS (พื้นดำแท้)", fontSize = 11.sp, color = BkColors.TextPrimary)
+                    Switch(
+                        checked = draft.invert,
+                        onCheckedChange = { draft = draft.copy(invert = it) }
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("ความไวไมโครโฟนบอร์ด (Mic Gain)", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    Text("ระดับ ${draft.micGain}/7", fontSize = 11.sp, color = BkColors.Emerald, fontWeight = FontWeight.Bold)
+                }
+                Slider(
+                    value = draft.micGain.toFloat(),
+                    onValueChange = { draft = draft.copy(micGain = it.roundToInt()) },
+                    valueRange = 0f..7f,
+                    steps = 6
+                )
+            }
+
+            // 4. Speaker Volume
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("ความดังลำโพงบอร์ด", fontSize = 11.sp, color = BkColors.TextSecondary)
+                Text("${draft.volume}%", fontSize = 11.sp, color = BkColors.Emerald, fontWeight = FontWeight.Bold)
+            }
+            Slider(
+                value = draft.volume.toFloat(),
+                onValueChange = { draft = draft.copy(volume = it.roundToInt()) },
+                valueRange = 0f..100f
+            )
+
+            // Action Buttons
+            Button(
+                onClick = { onSave(draft) },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (busy) "กำลังส่งไปที่บอร์ด..." else "💾 บันทึกส่งไปบอร์ด (มีผลทันที)", fontSize = 12.sp)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onBeep, enabled = !busy, modifier = Modifier.weight(1f)) {
+                    Text("🔔 ทดสอบเสียง", fontSize = 11.sp)
+                }
+                OutlinedButton(onClick = onReboot, enabled = !busy, modifier = Modifier.weight(1f)) {
+                    Text("🔄 รีสตาร์ตบอร์ด", fontSize = 11.sp)
+                }
+            }
             }
         }
     }

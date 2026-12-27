@@ -1,12 +1,14 @@
 /**
- * BK ES3C28P 2.8" Classic Satellite Firmware v1.4.2 (NO SD CARD NEEDED!)
- * - Exact proven LGFX_ES3C28P display config (SPI2_HOST, 240x320 Portrait, invert=false, 5kHz BL PWM ch 0)
+ * BK ES3C28P 2.8" Classic Satellite Firmware v1.5.0 (NO SD CARD NEEDED!)
+ * - Exact proven LGFX_ES3C28P display config (SPI2_HOST, 240x320 Portrait + 0/90/180/270 live rotation, 5kHz BL PWM ch 0)
  * - Classic Mode LineArt Robot Face (lineart.565, 65KB) embedded directly in internal Flash — ZERO SD card required!
- * - Animated blinking eyes, voice-reactive moving jaw, pulsing/spinning Arc Reactor
+ * - Animated blinking eyes, voice-reactive moving jaw, pulsing/spinning Arc Reactor (Portrait & Landscape layouts)
  * - Offline ESP-SR WakeNet9 ("Jarvis" / "Hi ESP" / "Alexa") + 2-tone wake chime
- * - Big on-screen Touch Talk Button + physical BOOT button (GPIO 0) fallback anytime
- * - Proven ES8311 audio init (including T208 anti-mute) + FM8002E PA (GPIO 1 Active LOW)
+ * - Big on-screen Touch Talk Button + GPIO 21 external button + BOOT (GPIO 0) fallback
+ * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
+
+constexpr const char* kFwVersion = "1.5.0";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
@@ -111,14 +113,18 @@ static SemaphoreHandle_t udpMtx = nullptr;
 
 // ---- Config & Runtime State ----
 struct SatConfig {
-    char ssid[64]    = "";
-    char pass[64]    = "";
-    char host[32]    = "";
-    char key[48]     = "";
-    char wake[24]    = "jarvis"; // jarvis | hiesp | alexa | off
-    float wakeThresh = 0.55f;
-    uint8_t volume   = 85;
-    uint8_t micGain  = 5;
+    char boardName[24] = "ES3C28P";
+    char ssid[64]      = "";
+    char pass[64]      = "";
+    char host[32]      = "";
+    char key[48]       = "";
+    char wake[24]      = "jarvis"; // jarvis | hiesp | alexa | off
+    float wakeThresh   = 0.55f;
+    uint8_t volume     = 85;
+    uint8_t micGain    = 5;
+    uint8_t rotation   = 0;        // 0=0°, 1=90°, 2=180°, 3=270°
+    uint8_t brightness = 92;       // 10..100%
+    bool invert        = true;     // IPS panel true black
 };
 static SatConfig cfg;
 
@@ -128,6 +134,9 @@ static volatile bool     micStreaming = false;
 static volatile bool     chimeRequested = false;
 static volatile bool     paActive = false;
 static volatile bool     spkEndHint = false;
+static volatile bool     otaInProgress = false;
+static volatile bool     displayReconfigPending = false;
+static volatile uint32_t rebootAtMs = 0;
 static volatile uint32_t lastSpkRxMs = 0;
 static volatile uint32_t lastMainSeenMs = 0;
 static volatile float    micLevel = 0.0f;
@@ -423,6 +432,11 @@ static void spkTask(void*) {
     bool playing = false;
 
     while (true) {
+        if (otaInProgress) {
+            if (paActive) { setPaEnabled(false); paActive = false; }
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
         if (chimeRequested) {
             chimeRequested = false;
             paActive = true;
@@ -478,6 +492,10 @@ static void micTask(void*) {
     int micSlot = 0;
 
     while (true) {
+        if (otaInProgress) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
         size_t bytesRead = 0;
         if (i2s_read(I2S_NUM_0, stereoIn, 480 * 4, &bytesRead, pdMS_TO_TICKS(40)) == ESP_OK && bytesRead >= 480 * 4) {
             if (paActive && !micStreaming) {
@@ -530,9 +548,10 @@ static void micTask(void*) {
     }
 }
 
-// ---- Web Setup & Wi-Fi OTA ----
+// ---- Web Setup, Unified Remote Config API & Crash-Safe Wi-Fi OTA ----
 static void saveConfig() {
     prefs.begin("bksat", false);
+    prefs.putString("name", cfg.boardName);
     prefs.putString("ssid", cfg.ssid);
     prefs.putString("pass", cfg.pass);
     prefs.putString("host", cfg.host);
@@ -541,11 +560,16 @@ static void saveConfig() {
     prefs.putFloat("wthr",  cfg.wakeThresh);
     prefs.putUChar("vol",   cfg.volume);
     prefs.putUChar("mic",   cfg.micGain);
+    prefs.putUChar("rot",   cfg.rotation);
+    prefs.putUChar("brt",   cfg.brightness);
+    prefs.putBool("inv",    cfg.invert);
     prefs.end();
 }
 
 static void loadConfig() {
     prefs.begin("bksat", true);
+    strlcpy(cfg.boardName, prefs.getString("name", "ES3C28P").c_str(), sizeof(cfg.boardName));
+    if (cfg.boardName[0] == '\0') strlcpy(cfg.boardName, "ES3C28P", sizeof(cfg.boardName));
     strlcpy(cfg.ssid, prefs.getString("ssid", "").c_str(), sizeof(cfg.ssid));
     strlcpy(cfg.pass, prefs.getString("pass", "").c_str(), sizeof(cfg.pass));
     strlcpy(cfg.host, prefs.getString("host", "").c_str(), sizeof(cfg.host));
@@ -554,7 +578,27 @@ static void loadConfig() {
     cfg.wakeThresh = prefs.getFloat("wthr", 0.55f);
     cfg.volume     = prefs.getUChar("vol", 85);
     cfg.micGain    = prefs.getUChar("mic", 5);
+    cfg.rotation   = prefs.getUChar("rot", 0) & 3;
+    cfg.brightness = constrain((int)prefs.getUChar("brt", 92), 10, 100);
+    cfg.invert     = prefs.getBool("inv", true);
     prefs.end();
+}
+
+static void applyDisplayConfig() {
+    lcd.setRotation(cfg.rotation & 3);
+    lcd.invertDisplay(cfg.invert);
+    uint8_t pwm = (uint8_t)constrain((int)cfg.brightness * 255 / 100, 18, 255);
+    lcd.setBrightness(pwm);
+    int w = lcd.width();
+    int h = lcd.height();
+    if (canvas.width() != w || canvas.height() != h) {
+        canvas.deleteSprite();
+        canvas.setColorDepth(16);
+        canvas.setPsram(true);
+        canvas.createSprite(w, h);
+    }
+    lcd.fillScreen(0x0000);
+    Serial.printf("[LCD] Applied rot=%u (%dx%d) brt=%u%% inv=%d\n", cfg.rotation, w, h, cfg.brightness, cfg.invert);
 }
 
 static String jsonEscape(const String& s) {
@@ -568,10 +612,146 @@ static String jsonEscape(const String& s) {
     return o;
 }
 
+static String buildStatusJson() {
+    const bool wUp = (WiFi.status() == WL_CONNECTED);
+    const bool linked = (mainIp != IPAddress(0, 0, 0, 0) && (millis() - lastMainSeenMs <= 25000));
+    const char* wakeLabel = (strcasecmp(cfg.wake, "off") == 0)
+        ? "ปิดคำปลุก"
+        : (wakeWord.ready() ? SatWakeWord::modelToLabel(wakeWord.model()) : cfg.wake);
+    String j = "{";
+    j += "\"board\":\"ES3C28P\",";
+    j += "\"fw\":\"" + String(kFwVersion) + "\",";
+    j += "\"name\":\"" + jsonEscape(cfg.boardName) + "\",";
+    j += "\"ota\":true,";
+    j += "\"ap\":" + String(state == SatState::SetupAp ? "true" : "false") + ",";
+    j += "\"wifi\":" + String(wUp ? "true" : "false") + ",";
+    j += "\"ssid\":\"" + jsonEscape(cfg.ssid) + "\",";
+    j += "\"ip\":\"" + (wUp ? WiFi.localIP().toString() : WiFi.softAPIP().toString()) + "\",";
+    j += "\"rssi\":" + String(wUp ? WiFi.RSSI() : 0) + ",";
+    j += "\"main\":" + String(linked ? "true" : "false") + ",";
+    j += "\"main_ip\":\"" + (linked ? mainIp.toString() : String("")) + "\",";
+    j += "\"wake\":\"" + jsonEscape(cfg.wake) + "\",";
+    j += "\"wake_label\":\"" + jsonEscape(wakeLabel) + "\",";
+    j += "\"wthr\":" + String(cfg.wakeThresh, 2) + ",";
+    j += "\"vol\":" + String(cfg.volume) + ",";
+    j += "\"mic\":" + String(cfg.micGain) + ",";
+    j += "\"rot\":" + String(cfg.rotation) + ",";
+    j += "\"brt\":" + String(cfg.brightness) + ",";
+    j += "\"inv\":" + String(cfg.invert ? "1" : "0") + ",";
+    j += "\"host\":\"" + jsonEscape(cfg.host) + "\",";
+    j += "\"key\":\"" + jsonEscape(cfg.key) + "\"";
+    j += "}";
+    return j;
+}
+
+static void handleApiSave(bool returnJson) {
+    bool wifiChanged = false;
+    bool dispChanged = false;
+    if (web.hasArg("name")) {
+        String n = web.arg("name"); n.trim();
+        if (n.length() > 0) strlcpy(cfg.boardName, n.c_str(), sizeof(cfg.boardName));
+    }
+    if (web.hasArg("ssid")) {
+        String s = web.arg("ssid"); s.trim();
+        if (s.length() > 0 && strcmp(cfg.ssid, s.c_str()) != 0) {
+            strlcpy(cfg.ssid, s.c_str(), sizeof(cfg.ssid));
+            wifiChanged = true;
+        }
+    }
+    if (web.hasArg("pass")) {
+        String p = web.arg("pass");
+        if (p.length() > 0 && strcmp(cfg.pass, p.c_str()) != 0) {
+            strlcpy(cfg.pass, p.c_str(), sizeof(cfg.pass));
+            wifiChanged = true;
+        }
+    }
+    if (web.hasArg("host")) {
+        String h = web.arg("host"); h.trim();
+        strlcpy(cfg.host, h.c_str(), sizeof(cfg.host));
+        if (cfg.host[0] != '\0') mainIp.fromString(cfg.host);
+    }
+    if (web.hasArg("key")) {
+        String k = web.arg("key"); k.trim();
+        strlcpy(cfg.key, k.c_str(), sizeof(cfg.key));
+    }
+    if (web.hasArg("wake")) {
+        String w = web.arg("wake"); w.trim(); w.toLowerCase();
+        if (w == "jarvis" || w == "hiesp" || w == "alexa" || w == "off") {
+            strlcpy(cfg.wake, w.c_str(), sizeof(cfg.wake));
+            if (w != "off") {
+                if (!wakeWord.ready()) wakeWord.begin(cfg.wake, cfg.wakeThresh);
+                else wakeWord.select(cfg.wake);
+            }
+        }
+    }
+    if (web.hasArg("wthr")) {
+        cfg.wakeThresh = constrain(web.arg("wthr").toFloat(), 0.45f, 0.85f);
+        if (wakeWord.ready()) wakeWord.setThreshold(cfg.wakeThresh);
+    }
+    if (web.hasArg("vol")) {
+        cfg.volume = (uint8_t)constrain(web.arg("vol").toInt(), 0, 100);
+        esSetVolume(cfg.volume);
+    }
+    if (web.hasArg("mic")) {
+        cfg.micGain = (uint8_t)constrain(web.arg("mic").toInt(), 0, 7);
+        esSetMicGain(cfg.micGain);
+    }
+    if (web.hasArg("rot")) {
+        uint8_t r = (uint8_t)(web.arg("rot").toInt() & 3);
+        if (r != cfg.rotation) { cfg.rotation = r; dispChanged = true; }
+    }
+    if (web.hasArg("brt")) {
+        uint8_t b = (uint8_t)constrain(web.arg("brt").toInt(), 10, 100);
+        if (b != cfg.brightness) { cfg.brightness = b; dispChanged = true; }
+    }
+    if (web.hasArg("inv")) {
+        String iv = web.arg("inv");
+        bool inv = (iv == "1" || iv == "true" || iv == "on");
+        if (inv != cfg.invert) { cfg.invert = inv; dispChanged = true; }
+    }
+    saveConfig();
+    if (dispChanged) displayReconfigPending = true;
+
+    const bool needReboot = wifiChanged || (!returnJson && state == SatState::SetupAp);
+    if (returnJson) {
+        String resp = String("{\"ok\":true,\"reboot\":") + (needReboot ? "true" : "false") +
+            ",\"msg\":\"" + (needReboot ? "บันทึกแล้ว กำลังรีสตาร์ตเพื่อต่อ Wi-Fi..." : "บันทึกและใช้งานทันทีแล้ว!") + "\"}";
+        web.send(200, "application/json; charset=utf-8", resp);
+    } else {
+        web.send(200, "text/plain; charset=utf-8", needReboot ? "Saved! Rebooting..." : "Saved and applied!");
+    }
+    if (needReboot) rebootAtMs = millis() + 600;
+}
+
 static void setupWebServer() {
-    web.on("/scan", HTTP_GET, []() {
+    auto sendStatus = []() {
+        web.sendHeader("Access-Control-Allow-Origin", "*");
+        web.send(200, "application/json; charset=utf-8", buildStatusJson());
+    };
+    web.on("/api/status", HTTP_GET, sendStatus);
+    web.on("/api/config", HTTP_GET, sendStatus);
+
+    web.on("/api/save", HTTP_POST, []() {
+        web.sendHeader("Access-Control-Allow-Origin", "*");
+        handleApiSave(true);
+    });
+    web.on("/api/config", HTTP_POST, []() {
+        web.sendHeader("Access-Control-Allow-Origin", "*");
+        handleApiSave(true);
+    });
+    web.on("/api/beep", HTTP_POST, []() {
+        web.sendHeader("Access-Control-Allow-Origin", "*");
+        chimeRequested = true;
+        web.send(200, "application/json", "{\"ok\":true}");
+    });
+    web.on("/api/reboot", HTTP_POST, []() {
+        web.sendHeader("Access-Control-Allow-Origin", "*");
+        web.send(200, "application/json", "{\"ok\":true}");
+        rebootAtMs = millis() + 400;
+    });
+
+    auto scanHandler = []() {
         int n = WiFi.scanNetworks(false, false);
-        // Deduplicate by SSID keeping strongest RSSI
         struct Net { String ssid; int rssi; bool sec; };
         Net nets[24];
         int cnt = 0;
@@ -601,27 +781,33 @@ static void setupWebServer() {
         }
         json += "]";
         web.send(200, "application/json", json);
-    });
+    };
+    web.on("/scan", HTTP_GET, scanHandler);
+    web.on("/api/scan", HTTP_GET, scanHandler);
 
     web.on("/", HTTP_GET, []() {
         auto opt = [](const char* val, const char* lbl) -> String {
             bool sel = (strcasecmp(cfg.wake, val) == 0);
             return String("<option value='") + val + "'" + (sel ? " selected" : "") + ">" + lbl + "</option>";
         };
+        auto rotOpt = [](int v, const char* lbl) -> String {
+            return String("<option value='") + String(v) + "'" + (cfg.rotation == v ? " selected" : "") + ">" + lbl + "</option>";
+        };
         String html = "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-            "<title>BK ES3C28P Classic Satellite</title>"
+            "<title>BK ES3C28P Classic Satellite v" + String(kFwVersion) + "</title>"
             "<style>body{background:#040d1d;color:#e2f4ff;font-family:sans-serif;padding:18px;max-width:460px;margin:auto}"
             "input,select,button{width:100%;padding:10px;margin:6px 0;border-radius:8px;border:1px solid #0ea5e9;background:#091d38;color:#fff;box-sizing:border-box}"
             "button{background:#0284c7;font-weight:bold;cursor:pointer}.btn2{background:#0f2942;border:1px solid #38bdf8}"
             ".card{border:1px solid #164e63;padding:14px;border-radius:12px;margin:12px 0}"
             ".net{display:flex;justify-content:space-between;align-items:center;padding:9px 11px;margin:5px 0;border-radius:8px;background:#0a223e;border:1px solid #1e4d78;cursor:pointer}"
             ".net:active{background:#0284c7}.rssi{font-size:12px;color:#38bdf8}</style></head><body>"
-            "<h2>🤖 BK ES3C28P Classic Satellite v1.4.3</h2>"
+            "<h2>🤖 BK ES3C28P Classic Satellite v" + String(kFwVersion) + "</h2>"
             "<div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px'>"
             "<b>เลือก Wi-Fi ใกล้เคียง (2.4GHz)</b>"
             "<button type='button' class='btn2' style='width:auto;padding:6px 12px;margin:0' onclick='scanWifi()'>🔍 สแกนใหม่</button></div>"
             "<div id='wlist' style='font-size:13px;color:#94a3b8'>กำลังสแกนหา Wi-Fi...</div></div>"
             "<div class='card'><form method='POST' action='/save'>"
+            "<label>ชื่อบอร์ด</label><input name='name' value='" + String(cfg.boardName) + "'>"
             "<label>Wi-Fi SSID</label><input id='ssid' name='ssid' value='" + String(cfg.ssid) + "'>"
             "<label>Wi-Fi Password</label><input id='pass' name='pass' type='password' value='" + String(cfg.pass) + "'>"
             "<label style='font-size:12px;display:flex;align-items:center;gap:6px'><input type='checkbox' style='width:auto' onclick=\"document.getElementById('pass').type=this.checked?'text':'password'\"> แสดงรหัสผ่าน</label>"
@@ -631,9 +817,12 @@ static void setupWebServer() {
             opt("jarvis", "Jarvis (จาวิส)") + opt("hiesp", "Hi ESP (ไฮ อีเอสพี)") +
             opt("alexa", "Alexa (อเล็กซ่า)") + opt("off", "ปิดคำปลุก (ใช้ปุ่มกดจอ/GPIO21)") + "</select>"
             "<label>ความไวคำปลุก (0.45 ไวสุด - 0.85 ยากสุด)</label><input name='wthr' type='number' step='0.05' min='0.45' max='0.85' value='" + String(cfg.wakeThresh, 2) + "'>"
+            "<label>หมุนหน้าจอ</label><select name='rot'>" +
+            rotOpt(0, "0° แนวตั้งปกติ") + rotOpt(1, "90° แนวนอนซ้าย") + rotOpt(2, "180° แนวตั้งกลับหัว") + rotOpt(3, "270° แนวนอนขวา") + "</select>"
+            "<label>ความสว่างหน้าจอ (10-100%)</label><input name='brt' type='number' min='10' max='100' value='" + String(cfg.brightness) + "'>"
             "<label>Volume (0-100)</label><input name='vol' type='number' min='0' max='100' value='" + String(cfg.volume) + "'>"
             "<label>Mic Gain (0-7)</label><input name='mic' type='number' min='0' max='7' value='" + String(cfg.micGain) + "'>"
-            "<button type='submit'>บันทึกและรีสตาร์ต</button></form></div>"
+            "<button type='submit'>บันทึกการตั้งค่า</button></form></div>"
             "<div class='card'><h3>Wi-Fi OTA Firmware Update</h3>"
             "<form method='POST' action='/ota' enctype='multipart/form-data'>"
             "<input type='file' name='firmware' accept='.bin'><button type='submit'>อัปเดตเฟิร์มแวร์ (.bin)</button></form></div>"
@@ -647,41 +836,49 @@ static void setupWebServer() {
         web.send(200, "text/html", html);
     });
 
-    web.on("/save", HTTP_POST, []() {
-        if (web.hasArg("ssid")) strlcpy(cfg.ssid, web.arg("ssid").c_str(), sizeof(cfg.ssid));
-        if (web.hasArg("pass")) strlcpy(cfg.pass, web.arg("pass").c_str(), sizeof(cfg.pass));
-        if (web.hasArg("host")) strlcpy(cfg.host, web.arg("host").c_str(), sizeof(cfg.host));
-        if (web.hasArg("key"))  strlcpy(cfg.key,  web.arg("key").c_str(),  sizeof(cfg.key));
-        if (web.hasArg("wake")) strlcpy(cfg.wake, web.arg("wake").c_str(), sizeof(cfg.wake));
-        if (web.hasArg("wthr")) cfg.wakeThresh = constrain(web.arg("wthr").toFloat(), 0.45f, 0.85f);
-        if (web.hasArg("vol"))  cfg.volume     = (uint8_t)constrain(web.arg("vol").toInt(), 0, 100);
-        if (web.hasArg("mic"))  cfg.micGain    = (uint8_t)constrain(web.arg("mic").toInt(), 0, 7);
-        saveConfig();
-        esSetVolume(cfg.volume);
-        esSetMicGain(cfg.micGain);
-        if (strcasecmp(cfg.wake, "off") != 0 && wakeWord.ready()) {
-            wakeWord.select(cfg.wake);
-            wakeWord.setThreshold(cfg.wakeThresh);
-        }
-        web.send(200, "text/plain", "Saved! Rebooting...");
-        delay(600);
-        ESP.restart();
-    });
+    web.on("/save", HTTP_POST, []() { handleApiSave(false); });
 
     auto otaDone = []() {
+        web.sendHeader("Access-Control-Allow-Origin", "*");
         bool ok = !Update.hasError();
-        web.send(ok ? 200 : 500, "text/plain", ok ? "OTA OK! Rebooting..." : "OTA FAILED");
-        if (ok) { delay(600); ESP.restart(); }
+        if (ok) {
+            web.send(200, "text/plain", "OTA OK! Rebooting...");
+            rebootAtMs = millis() + 600;
+        } else {
+            otaInProgress = false;
+            web.send(500, "text/plain", String("OTA FAILED: ") + Update.errorString());
+        }
     };
     auto otaUpload = []() {
         HTTPUpload& up = web.upload();
         if (up.status == UPLOAD_FILE_START) {
+            otaInProgress = true;
+            micStreaming = false;
+            spkRing.clear();
             setPaEnabled(false);
+            Serial.printf("[OTA] Start: %s\n", up.filename.c_str());
+            lcd.fillScreen(0x0000);
+            lcd.setTextColor(0x00E5FF);
+            lcd.setTextDatum(MC_DATUM);
+            lcd.setTextSize(2);
+            lcd.drawString("OTA UPDATING...", lcd.width() / 2, lcd.height() / 2 - 12);
+            lcd.setTextSize(1);
+            lcd.setTextColor(0xE2F4FF);
+            lcd.drawString("Do not unplug power", lcd.width() / 2, lcd.height() / 2 + 16);
             Update.begin(UPDATE_SIZE_UNKNOWN);
         } else if (up.status == UPLOAD_FILE_WRITE) {
-            Update.write(up.buf, up.currentSize);
+            if (!Update.hasError()) Update.write(up.buf, up.currentSize);
         } else if (up.status == UPLOAD_FILE_END) {
-            Update.end(true);
+            if (Update.end(true)) {
+                Serial.printf("[OTA] Done: %u bytes\n", (unsigned)up.totalSize);
+            } else {
+                Serial.printf("[OTA] Error: %s\n", Update.errorString());
+                otaInProgress = false;
+            }
+        } else if (up.status == UPLOAD_FILE_ABORTED) {
+            Update.abort();
+            otaInProgress = false;
+            Serial.println("[OTA] Aborted");
         }
     };
     web.on("/ota", HTTP_POST, otaDone, otaUpload);
@@ -689,16 +886,20 @@ static void setupWebServer() {
     web.begin();
 }
 
-// ---- 240x320 Portrait Classic Mode Renderer (Embedded lineart.565 + Big Touch Talk Button) ----
+// ---- Adaptive Portrait (240x320) & Landscape (320x240) Classic Mode Renderer ----
 static void drawClassicHud() {
+    if (otaInProgress) return;
     static uint32_t lastDrawMs = 0;
     uint32_t now = millis();
     uint32_t minGap = (state == SatState::Speaking) ? 90 : 55;
     if (now - lastDrawMs < minGap) return;
     lastDrawMs = now;
 
+    const int W = canvas.width();
+    const int H = canvas.height();
+    const bool landscape = (W > H);
     const float t = now / 1000.0f;
-    canvas.fillScreen(0x0000); // Pure black matches Classic lineart.565 seamlessly!
+    canvas.fillScreen(0x0000);
 
     // 1. Compute Classic LineArt animation params (blinking eyes, moving jaw, pulsing/spinning reactor)
     lineart::Params p;
@@ -746,13 +947,7 @@ static void drawClassicHud() {
         }
     }
 
-    // Blit Classic LineArt robot face centered horizontally at x=23, y=32 (194x172 -> y=32..204)
-    uint16_t* fb = (uint16_t*)canvas.getBuffer();
-    if (fb) {
-        lineart::compose(kLineArt565, fb + 32 * 240 + 23, 240, p);
-    }
-
-    // 2. Top Status Header (y=0..26)
+    // Status accent & labels
     uint32_t accent = 0x00E5FF;
     const char* badge = "READY";
     switch (state) {
@@ -763,59 +958,94 @@ static void drawClassicHud() {
         case SatState::Talking:        accent = 0x00E5FF; badge = "LISTENING"; break;
         case SatState::Speaking:       accent = 0xA855F7; badge = "SPEAKING"; break;
     }
-    canvas.setTextSize(1);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.setTextColor(0x00E5FF);
-    canvas.drawString("BK CLASSIC SAT", 8, 8);
-    canvas.setTextDatum(TR_DATUM);
-    canvas.setTextColor(accent);
-    canvas.drawString(badge, 232, 8);
-    canvas.drawFastHLine(8, 24, 224, 0x0B2B4B);
-
-    // 3. Info Strip below robot (y=210..242)
-    canvas.setTextDatum(TC_DATUM);
-    char line1[48], line2[48];
-    if (state == SatState::SetupAp) {
-        snprintf(line1, sizeof(line1), "Wi-Fi: BK-ES3C28P-Setup");
-        snprintf(line2, sizeof(line2), "Open http://192.168.4.1");
-    } else if (state == SatState::SearchingBk || state == SatState::ConnectingWifi) {
-        snprintf(line1, sizeof(line1), "IP: %s", WiFi.localIP().toString().c_str());
-        snprintf(line2, sizeof(line2), "Searching BK Phone :47810");
-    } else {
-        if (wakeWord.ready() && strcasecmp(cfg.wake, "off") != 0) {
-            snprintf(line1, sizeof(line1), "WAKE: \"%s\"  |  %ddBm", SatWakeWord::modelToLabel(wakeWord.model()), WiFi.RSSI());
-        } else {
-            snprintf(line1, sizeof(line1), "BK: %s  |  %ddBm", mainIp.toString().c_str(), WiFi.RSSI());
-        }
-        snprintf(line2, sizeof(line2), "IP: %s", WiFi.localIP().toString().c_str());
-    }
-    canvas.setTextColor(0xE2F4FF);
-    canvas.drawString(line1, 120, 212);
-    canvas.setTextColor(0x64748B);
-    canvas.drawString(line2, 120, 228);
-
-    // 4. BIG ON-SCREEN PRESS-TO-TALK BUTTON (y=252..308, x=18..222)
     uint32_t btnFill = 0x062038;
     uint32_t btnBorder = accent;
     const char* btnLabel = "TAP / BOOT TO TALK";
     if (state == SatState::SetupAp) {
-        btnFill = 0x2A1B04; btnLabel = "CONNECT SETUP WI-FI";
+        btnFill = 0x2A1B04; btnLabel = "CONNECT SETUP";
     } else if (state == SatState::Talking) {
-        btnFill = 0x064E3B; btnBorder = 0x10B981; btnLabel = "LISTENING (TAP STOP)";
+        btnFill = 0x064E3B; btnBorder = 0x10B981; btnLabel = "LISTENING";
     } else if (state == SatState::Speaking) {
-        btnFill = 0x3B0764; btnBorder = 0xC084FC; btnLabel = "SPEAKING (TAP STOP)";
+        btnFill = 0x3B0764; btnBorder = 0xC084FC; btnLabel = "SPEAKING";
     } else if (state == SatState::Idle) {
-        btnFill = 0x082F49; btnBorder = 0x00E5FF; btnLabel = "[ PRESS TO TALK ]";
+        btnFill = 0x082F49; btnBorder = 0x00E5FF; btnLabel = "[ TALK ]";
     }
-    canvas.fillRoundRect(16, 252, 208, 56, 14, btnFill);
-    canvas.drawRoundRect(16, 252, 208, 56, 14, btnBorder);
-    canvas.drawRoundRect(17, 253, 206, 54, 13, btnBorder);
-    canvas.setTextDatum(MC_DATUM);
-    canvas.setTextColor(0xFFFFFF);
+
+    char line1[48], line2[48];
+    if (state == SatState::SetupAp) {
+        snprintf(line1, sizeof(line1), "BK-ES3C28P-Setup");
+        snprintf(line2, sizeof(line2), "http://192.168.4.1");
+    } else if (state == SatState::SearchingBk || state == SatState::ConnectingWifi) {
+        snprintf(line1, sizeof(line1), "%s", WiFi.localIP().toString().c_str());
+        snprintf(line2, sizeof(line2), "Find BK :47810");
+    } else {
+        if (wakeWord.ready() && strcasecmp(cfg.wake, "off") != 0) {
+            snprintf(line1, sizeof(line1), "WAKE: %s", SatWakeWord::modelToLabel(wakeWord.model()));
+        } else {
+            snprintf(line1, sizeof(line1), "BK LINKED");
+        }
+        snprintf(line2, sizeof(line2), "%s  %ddBm", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    }
+
+    // Top Header
+    char hdr[40];
+    snprintf(hdr, sizeof(hdr), "%s v%s", cfg.boardName, kFwVersion);
     canvas.setTextSize(1);
-    canvas.drawString(btnLabel, 120, 274);
-    canvas.setTextColor(0x94A3B8);
-    canvas.drawString("GPIO21 / Touch / BOOT", 120, 293);
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextColor(0x00E5FF);
+    canvas.drawString(hdr, 8, 7);
+    canvas.setTextDatum(TR_DATUM);
+    canvas.setTextColor(accent);
+    canvas.drawString(badge, W - 8, 7);
+    canvas.drawFastHLine(8, 22, W - 16, 0x0B2B4B);
+
+    uint16_t* fb = (uint16_t*)canvas.getBuffer();
+    if (!landscape) {
+        // ---- PORTRAIT 240x320 ----
+        if (fb && W >= lineart::kW && H >= 32 + lineart::kH) {
+            int ox = (W - lineart::kW) / 2;
+            lineart::compose(kLineArt565, fb + 32 * W + ox, W, p);
+        }
+        canvas.setTextDatum(TC_DATUM);
+        canvas.setTextColor(0xE2F4FF);
+        canvas.drawString(line1, W / 2, 212);
+        canvas.setTextColor(0x64748B);
+        canvas.drawString(line2, W / 2, 228);
+
+        canvas.fillRoundRect(16, 252, W - 32, 56, 14, btnFill);
+        canvas.drawRoundRect(16, 252, W - 32, 56, 14, btnBorder);
+        canvas.drawRoundRect(17, 253, W - 34, 54, 13, btnBorder);
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(0xFFFFFF);
+        canvas.drawString(btnLabel, W / 2, 274);
+        canvas.setTextColor(0x94A3B8);
+        canvas.drawString("GPIO21 / Touch / BOOT", W / 2, 293);
+    } else {
+        // ---- LANDSCAPE 320x240 ----
+        if (fb && W >= lineart::kW + 4 && H >= 36 + lineart::kH) {
+            lineart::compose(kLineArt565, fb + 36 * W + 4, W, p);
+        }
+        const int rx = 204;
+        const int rw = W - rx - 8;
+        const int rcx = rx + rw / 2;
+        canvas.setTextDatum(TC_DATUM);
+        canvas.setTextColor(0xE2F4FF);
+        canvas.drawString(line1, rcx, 40);
+        canvas.setTextColor(0x64748B);
+        canvas.drawString(WiFi.localIP().toString().c_str(), rcx, 58);
+        char rssiBuf[24];
+        snprintf(rssiBuf, sizeof(rssiBuf), "WiFi %ddBm | %u%%", WiFi.RSSI(), cfg.volume);
+        canvas.drawString(rssiBuf, rcx, 74);
+
+        canvas.fillRoundRect(rx, 102, rw, 118, 14, btnFill);
+        canvas.drawRoundRect(rx, 102, rw, 118, 14, btnBorder);
+        canvas.drawRoundRect(rx + 1, 103, rw - 2, 116, 13, btnBorder);
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(0xFFFFFF);
+        canvas.drawString(btnLabel, rcx, 152);
+        canvas.setTextColor(0x94A3B8);
+        canvas.drawString("Touch / GP21", rcx, 174);
+    }
 
     canvas.pushSprite(0, 0);
 }
@@ -823,7 +1053,7 @@ static void drawClassicHud() {
 void setup() {
     Serial.begin(115200);
     delay(200);
-    Serial.println("\n[BK-ES3C28P] Booting Classic Satellite v1.4.2 (No SD Card)...");
+    Serial.printf("\n[BK-ES3C28P] Booting Classic Satellite v%s (No SD Card)...\n", kFwVersion);
 
     pinMode(kPinPaEn, OUTPUT);
     setPaEnabled(false);
@@ -836,15 +1066,11 @@ void setup() {
     udpMtx = xSemaphoreCreateMutex();
     Wire.begin(kPinI2cSda, kPinI2cScl, 400000);
 
-    lcd.init();
-    lcd.setRotation(0); // Native 240x320 PORTRAIT (matches Classic Mode!)
-    lcd.setBrightness(235);
-    canvas.setColorDepth(16);
-    canvas.setPsram(true);
-    canvas.createSprite(240, 320);
-    Serial.println("[LCD] ILI9341 240x320 Portrait SPI2 initialized!");
-
     loadConfig();
+    lcd.init();
+    applyDisplayConfig();
+    Serial.println("[LCD] ILI9341 SPI2 initialized!");
+
     spkRing.init(720000); // 15 seconds @ 24kHz PCM16 in PSRAM!
     bool i2sOk = initI2s();
     bool esOk  = initEs8311();
@@ -879,6 +1105,17 @@ void setup() {
 void loop() {
     web.handleClient();
     uint32_t now = millis();
+    if (rebootAtMs != 0 && (int32_t)(now - rebootAtMs) >= 0) {
+        ESP.restart();
+    }
+    if (displayReconfigPending) {
+        displayReconfigPending = false;
+        applyDisplayConfig();
+    }
+    if (otaInProgress) {
+        delay(5);
+        return;
+    }
 
     if (state == SatState::ConnectingWifi) {
         if (WiFi.status() == WL_CONNECTED) {
@@ -898,7 +1135,8 @@ void loop() {
             if (now - lastHelloMs > 2000) {
                 lastHelloMs = now;
                 IPAddress target = (cfg.host[0] != '\0' && mainIp != IPAddress(0,0,0,0)) ? mainIp : IPAddress(255, 255, 255, 255);
-                const char* tag = "ES3C28P";
+                char tag[40];
+                snprintf(tag, sizeof(tag), "%s|v%s", cfg.boardName, kFwVersion);
                 sendUdp(target, MSG_HELLO, tag, strlen(tag));
                 if (state != SatState::Talking && state != SatState::Speaking) state = SatState::SearchingBk;
             }

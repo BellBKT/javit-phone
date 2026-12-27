@@ -21,7 +21,8 @@ data class SatellitePeer(
     val lastSeenMs: Long,
     val micRxPkts: Long,
     val spkTxPkts: Long,
-    val active: Boolean
+    val active: Boolean,
+    val firmwareVersion: String = ""
 ) {
     fun isOnline(nowMs: Long = System.currentTimeMillis()): Boolean = (nowMs - lastSeenMs) <= 25_000L
 }
@@ -75,7 +76,8 @@ class SatelliteHub(
         var label: String,
         var lastSeenMs: Long,
         var micRxPkts: Long = 0L,
-        var spkTxPkts: Long = 0L
+        var spkTxPkts: Long = 0L,
+        var firmwareVersion: String = ""
     )
 
     fun attachCallbacks(
@@ -255,9 +257,15 @@ class SatelliteHub(
 
                 when (parsed.type) {
                     SatelliteProtocol.MSG_HELLO -> {
-                        val helloName = String(parsed.payload, Charsets.UTF_8).trim()
-                        if (helloName.isNotEmpty() && helloName.length <= 32) {
-                            peer.label = helloName
+                        val helloRaw = String(parsed.payload, Charsets.UTF_8).trim()
+                        if (helloRaw.isNotEmpty() && helloRaw.length <= 48) {
+                            val parts = helloRaw.split("|", limit = 2)
+                            val namePart = parts[0].trim()
+                            if (namePart.isNotEmpty()) peer.label = namePart
+                            if (parts.size == 2) {
+                                val ver = SatelliteRemoteClient.normalizeVersion(parts[1])
+                                if (ver.isNotEmpty()) peer.firmwareVersion = ver
+                            }
                         }
                         sendRaw(addr, SatelliteProtocol.MSG_HELLO_ACK, "javit-main".toByteArray(Charsets.US_ASCII))
                         publishPeers()
@@ -335,7 +343,8 @@ class SatelliteHub(
                     lastSeenMs = it.lastSeenMs,
                     micRxPkts = it.micRxPkts,
                     spkTxPkts = it.spkTxPkts,
-                    active = it.ip == active
+                    active = it.ip == active,
+                    firmwareVersion = it.firmwareVersion
                 )
             }
     }

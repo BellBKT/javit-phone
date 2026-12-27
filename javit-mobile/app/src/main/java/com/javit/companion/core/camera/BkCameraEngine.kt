@@ -2,9 +2,13 @@ package com.javit.companion.core.camera
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.hardware.camera2.CameraCaptureSession
@@ -13,8 +17,11 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.media.Image
 import android.media.ImageReader
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
+import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.javit.companion.core.log.BkEventLog
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,7 +34,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-/** Pure unit-testable luma motion detector for C6-b Sentry Mode. */
+/** Pure unit-testable luma motion detector & portrait orientation math for AI Camera + Sentry Mode. */
 object MotionDiffDetector {
     /** Computes mean absolute luma difference (0..255) over subsampled pixels. */
     fun computeMeanDelta(prev: ByteArray?, current: ByteArray, step: Int = 8): Float {
@@ -45,13 +52,23 @@ object MotionDiffDetector {
         }
         return if (count == 0) 0f else sum.toFloat() / count.toFloat()
     }
+
+    /** Computes clockwise rotation degrees (0/90/180/270) to turn a raw Camera2 sensor frame upright in portrait mode. */
+    fun computePortraitRotationDeg(sensorOrientationDeg: Int, displayRotationDeg: Int = 0, isFrontCamera: Boolean = false): Int {
+        val raw = if (isFrontCamera) {
+            (sensorOrientationDeg + displayRotationDeg) % 360
+        } else {
+            (sensorOrientationDeg - displayRotationDeg + 360) % 360
+        }
+        return ((raw % 360) + 360) % 360
+    }
 }
 
 /**
  * C1 (Live Camera Vision -> Gemini 4 Live) + C6-b (Sentry Motion Detection) via Android Camera2:
- * - Zero external dependencies; opens camera ONLY while Vision or Sentry is active.
- * - Vision mode streams ~1 fps 640x480 JPEG frames into Gemini 4 Live (`realtimeInput.video`).
- * - Sentry mode compares luma frames once per second and snaps JPEG evidence on motion.
+ * - Rotates raw landscape Camera2 buffers upright into Portrait (480x640) + mirrors front camera!
+ * - Smooth ~4.5 fps UI preview when Vision is active, while throttling Gemini Live upload to ~1 fps.
+ * - Saves Sentry snapshots to BOTH public Android Gallery (`Pictures/BK-Sentry`) AND app-local mirror.
  */
 class BkCameraEngine(
     private val context: Context,
@@ -72,8 +89,11 @@ class BkCameraEngine(
     private val _lastPreviewJpeg = MutableStateFlow<ByteArray?>(null)
     val lastPreviewJpeg: StateFlow<ByteArray?> = _lastPreviewJpeg.asStateFlow()
 
-    private val _sentryEventCount = MutableStateFlow(0)
+    private val _sentryEventCount = MutableStateFlow(listSentryFiles().size)
     val sentryEventCount: StateFlow<Int> = _sentryEventCount.asStateFlow()
+
+    private val _sentryPhotos = MutableStateFlow<List<File>>(listSentryFiles())
+    val sentryPhotos: StateFlow<List<File>> = _sentryPhotos.asStateFlow()
 
     private val lock = Any()
     private var thread: HandlerThread? = null
@@ -81,19 +101,25 @@ class BkCameraEngine(
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
-    private var lastFrameMs = 0L
+    @Volatile private var sensorOrientationDeg: Int = 90
+    @Volatile private var manualSnapPending: Boolean = false
+    private var lastPreviewMs = 0L
+    private var lastVisionUploadMs = 0L
+    private var lastSentryCheckMs = 0L
     private var lastSentryTriggerMs = 0L
     private var prevLuma: ByteArray? = null
 
     fun hasCameraPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+    fun publicGalleryPathLabel(): String = "Pictures/$SENTRY_GALLERY_FOLDER"
+
     fun setVisionActive(enabled: Boolean): Boolean {
         if (enabled && !hasCameraPermission()) return false
         _visionActive.value = enabled
         if (!enabled) _lastPreviewJpeg.value = null
         syncCameraState()
-        log?.info("CAM", if (enabled) "Live Camera Vision ON" else "Live Camera Vision OFF")
+        log?.info("CAM", if (enabled) "Live Camera Vision ON (Portrait)" else "Live Camera Vision OFF")
         return true
     }
 
@@ -102,7 +128,23 @@ class BkCameraEngine(
         _sentryActive.value = enabled
         prevLuma = null
         syncCameraState()
-        log?.info("SENTRY", if (enabled) "Sentry Motion Mode ARMED" else "Sentry Motion Mode DISARMED")
+        log?.info("SENTRY", if (enabled) "Sentry Motion Mode ARMED -> Pictures/$SENTRY_GALLERY_FOLDER" else "Sentry Motion Mode DISARMED")
+        return true
+    }
+
+    /** Captures an immediate upright photo to Pictures/BK-Sentry & in-app gallery on the next frame (or opens camera briefly). */
+    fun requestManualSnapshot(): Boolean {
+        if (!hasCameraPermission()) return false
+        val existing = _lastPreviewJpeg.value
+        if (existing != null) {
+            saveSentrySnapshot(existing)?.let { file ->
+                log?.info("SENTRY", "Manual snapshot saved -> ${file.name}")
+                onSentryMotion(file)
+            }
+            return true
+        }
+        manualSnapPending = true
+        syncCameraState()
         return true
     }
 
@@ -118,6 +160,7 @@ class BkCameraEngine(
     fun stopAll() {
         _visionActive.value = false
         _sentryActive.value = false
+        manualSnapPending = false
         _lastPreviewJpeg.value = null
         synchronized(lock) { closeCameraLocked() }
     }
@@ -127,9 +170,25 @@ class BkCameraEngine(
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
 
+    fun refreshSentryPhotos() {
+        val list = listSentryFiles()
+        _sentryPhotos.value = list
+        _sentryEventCount.value = list.size
+    }
+
+    fun deleteSentryFile(file: File) {
+        runCatching { file.delete() }
+        refreshSentryPhotos()
+    }
+
+    fun clearAllSentryFiles() {
+        listSentryFiles().forEach { runCatching { it.delete() } }
+        refreshSentryPhotos()
+    }
+
     private fun syncCameraState() {
         synchronized(lock) {
-            val need = _visionActive.value || _sentryActive.value
+            val need = _visionActive.value || _sentryActive.value || manualSnapPending
             if (!need) {
                 closeCameraLocked()
             } else if (cameraDevice == null) {
@@ -148,6 +207,10 @@ class BkCameraEngine(
                 mgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == wantFacing
             } ?: mgr.cameraIdList.firstOrNull()
         }.getOrNull() ?: return
+
+        sensorOrientationDeg = runCatching {
+            mgr.getCameraCharacteristics(camId).get(CameraCharacteristics.SENSOR_ORIENTATION)
+        }.getOrNull() ?: if (_useFrontCamera.value) 270 else 90
 
         val ht = HandlerThread("bk-cam2").apply { start() }
         val h = Handler(ht.looper)
@@ -170,7 +233,7 @@ class BkCameraEngine(
             mgr.openCamera(camId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     synchronized(lock) {
-                        if (!_visionActive.value && !_sentryActive.value) {
+                        if (!_visionActive.value && !_sentryActive.value && !manualSnapPending) {
                             camera.close()
                             return
                         }
@@ -226,39 +289,75 @@ class BkCameraEngine(
 
     private fun processImage(image: Image) {
         val now = System.currentTimeMillis()
-        // Throttle to ~1 fps to keep CPU, heat, and bandwidth ultra-low
-        if (now - lastFrameMs < 1100L) return
-        lastFrameMs = now
-
         val vision = _visionActive.value
         val sentry = _sentryActive.value
-        if (!vision && !sentry) return
+        val snapNow = manualSnapPending
+        if (!vision && !sentry && !snapNow) return
+
+        val needPreview = vision && (now - lastPreviewMs >= 220L)
+        val needVisionUpload = vision && (now - lastVisionUploadMs >= 1050L)
+        val needSentry = sentry && (now - lastSentryCheckMs >= 1000L)
+        if (!needPreview && !needVisionUpload && !needSentry && !snapNow) return
 
         val yPlane = image.planes[0]
         val yBuf = yPlane.buffer
         val luma = ByteArray(yBuf.remaining())
         yBuf.get(luma)
 
-        var jpegBytes: ByteArray? = null
+        val rotDeg = MotionDiffDetector.computePortraitRotationDeg(
+            sensorOrientationDeg = sensorOrientationDeg,
+            displayRotationDeg = 0,
+            isFrontCamera = _useFrontCamera.value
+        )
+        val mirror = _useFrontCamera.value
 
-        if (vision) {
-            jpegBytes = yuv420ToJpeg(image, luma, 62)
-            if (jpegBytes != null) {
-                _lastPreviewJpeg.value = jpegBytes
-                onVisionJpeg(jpegBytes)
+        var portraitJpeg: ByteArray? = null
+        fun ensurePortraitJpeg(quality: Int): ByteArray? {
+            if (portraitJpeg == null) {
+                val raw = yuv420ToJpeg(image, luma, quality) ?: return null
+                portraitJpeg = rotateAndMirrorJpeg(raw, rotDeg, mirror, quality) ?: raw
+            }
+            return portraitJpeg
+        }
+
+        if (needPreview || needVisionUpload) {
+            val jpg = ensurePortraitJpeg(68)
+            if (jpg != null) {
+                if (needPreview) {
+                    lastPreviewMs = now
+                    _lastPreviewJpeg.value = jpg
+                }
+                if (needVisionUpload) {
+                    lastVisionUploadMs = now
+                    onVisionJpeg(jpg)
+                }
             }
         }
 
-        if (sentry) {
+        if (snapNow) {
+            manualSnapPending = false
+            val snap = ensurePortraitJpeg(82)
+            if (snap != null) {
+                saveSentrySnapshot(snap)?.let { file ->
+                    log?.info("SENTRY", "Manual test snapshot -> Pictures/$SENTRY_GALLERY_FOLDER/${file.name}")
+                    onSentryMotion(file)
+                }
+            }
+            if (!vision && !sentry) {
+                synchronized(lock) { closeCameraLocked() }
+            }
+        }
+
+        if (needSentry) {
+            lastSentryCheckMs = now
             val delta = MotionDiffDetector.computeMeanDelta(prevLuma, luma, step = 12)
             prevLuma = luma
-            if (delta >= 18.0f && now - lastSentryTriggerMs >= 12_000L) {
+            if (delta >= 14.0f && now - lastSentryTriggerMs >= 10_000L) {
                 lastSentryTriggerMs = now
-                val snap = jpegBytes ?: yuv420ToJpeg(image, luma, 75)
+                val snap = ensurePortraitJpeg(80)
                 if (snap != null) {
                     saveSentrySnapshot(snap)?.let { file ->
-                        _sentryEventCount.value = _sentryEventCount.value + 1
-                        log?.info("SENTRY", "Motion detected (delta=${delta.toInt()}) -> ${file.name}")
+                        log?.info("SENTRY", "Motion detected (delta=${delta.toInt()}) -> Pictures/$SENTRY_GALLERY_FOLDER/${file.name}")
                         onSentryMotion(file)
                     }
                 }
@@ -269,12 +368,57 @@ class BkCameraEngine(
     private fun saveSentrySnapshot(jpeg: ByteArray): File? = runCatching {
         sentryDir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val dst = File(sentryDir, "sentry_$stamp.jpg")
+        val fileName = "BK_Sentry_$stamp.jpg"
+        val dst = File(sentryDir, fileName)
         dst.writeBytes(jpeg)
-        // Keep latest 25 snapshots
-        listSentryFiles().drop(25).forEach { it.delete() }
+        // Also export to Android Public Gallery (`Pictures/BK-Sentry/`) so user sees photos right in Xiaomi Gallery!
+        saveToPublicGallery(fileName, jpeg)
+        // Keep latest 40 snapshots in local mirror
+        listSentryFiles().drop(40).forEach { it.delete() }
+        refreshSentryPhotos()
         dst
     }.getOrNull()
+
+    private fun saveToPublicGallery(displayName: String, jpeg: ByteArray) {
+        runCatching {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$SENTRY_GALLERY_FOLDER")
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            resolver.openOutputStream(uri)?.use { out -> out.write(jpeg) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+        }
+    }
+
+    private fun rotateAndMirrorJpeg(rawJpeg: ByteArray, rotationDeg: Int, mirrorHorizontal: Boolean, quality: Int): ByteArray? =
+        runCatching {
+            if (rotationDeg == 0 && !mirrorHorizontal) return rawJpeg
+            val src = BitmapFactory.decodeByteArray(rawJpeg, 0, rawJpeg.size) ?: return null
+            val m = Matrix().apply {
+                if (rotationDeg != 0) postRotate(rotationDeg.toFloat())
+                if (mirrorHorizontal) postScale(-1f, 1f)
+            }
+            val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+            if (rotated !== src) src.recycle()
+            val out = ByteArrayOutputStream()
+            rotated.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            rotated.recycle()
+            out.toByteArray()
+        }.getOrNull()
+
+    companion object {
+        const val SENTRY_GALLERY_FOLDER = "BK-Sentry"
+    }
 
     private fun yuv420ToJpeg(image: Image, yBytes: ByteArray, quality: Int): ByteArray? = runCatching {
         val w = image.width
