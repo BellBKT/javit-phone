@@ -8,6 +8,11 @@ import android.graphics.BitmapFactory
 import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -639,16 +644,25 @@ fun BkHome(
                     }
                 }
 
-                // Floating Holographic Data Card (Weather / Oil / Gold / News) popped up by WebTools!
-                liveCard?.let { card ->
-                    FloatingHudDataCard(
-                        card = card,
-                        onDismiss = { vm.dismissLiveCard() },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                    )
+                // Floating Holographic Data Card (Weather / Oil / Gold / News / Sentry) — auto-dismisses smoothly!
+                var lastShownCard by remember { mutableStateOf<com.javit.companion.core.web.LiveHudCard?>(null) }
+                if (liveCard != null) lastShownCard = liveCard
+                AnimatedVisibility(
+                    visible = liveCard != null,
+                    enter = fadeIn() + slideInVertically { it / 2 },
+                    exit = fadeOut() + slideOutVertically { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    lastShownCard?.let { card ->
+                        FloatingHudDataCard(
+                            card = card,
+                            onDismiss = { vm.dismissLiveCard() },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 

@@ -180,6 +180,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     // ---- Floating Holographic Data Cards & Home GPS Weather Badge ----
     private val _liveCard = MutableStateFlow<LiveHudCard?>(null)
     val liveCard = _liveCard.asStateFlow()
+    private var liveCardDismissJob: Job? = null
 
     private val _homeWeatherBadge = MutableStateFlow("")
     val homeWeatherBadge = _homeWeatherBadge.asStateFlow()
@@ -193,7 +194,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             locationProvider.resolveCurrentFix()?.let { Triple(it.lat, it.lon, it.labelTh) }
         },
         googleSearchEnabledProvider = { _settings.value.googleSearchEnabled },
-        onDataCard = { card -> _liveCard.value = card },
+        onDataCard = { card -> showLiveCard(card, autoDismissMs = 12_000L) },
         log = eventLog
     )
 
@@ -210,11 +211,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         onSentryMotion = { file ->
             sfx.play(BkSfxKind.SATELLITE)
             triggerAvatarPose(AvatarAnimState.ALERT, 3200L)
-            _liveCard.value = LiveHudCard(
-                kind = "SENTRY",
-                tag = "SENTRY MOTION ALERT",
-                title = "ตรวจพบความเคลื่อนไหวหน้ากล้อง!",
-                subtitle = "บันทึกในแกลเลอรี Pictures/BK-Sentry แล้ว (${file.name})"
+            showLiveCard(
+                LiveHudCard(
+                    kind = "SENTRY",
+                    tag = "SENTRY MOTION ALERT",
+                    title = "ตรวจพบความเคลื่อนไหวหน้ากล้อง!",
+                    subtitle = "บันทึกในแกลเลอรี Pictures/BK-Sentry แล้ว (${file.name})"
+                ),
+                autoDismissMs = 15_000L
             )
             if (_settings.value.autoSpeak) {
                 audio.voice.speak("ตรวจพบความเคลื่อนไหวหน้ากล้อง บันทึกภาพลงแกลเลอรีแล้วครับ")
@@ -690,7 +694,28 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Shows any floating HUD data card (Weather/Oil/Gold/News/Sentry) and auto-dismisses smoothly. */
+    fun showLiveCard(card: LiveHudCard, autoDismissMs: Long = 12_000L) {
+        _liveCard.value = card
+        liveCardDismissJob?.cancel()
+        liveCardDismissJob = viewModelScope.launch {
+            delay(autoDismissMs.coerceAtLeast(3_000L))
+            // If AI is still reading the answer aloud, wait politely until it finishes (+3s grace, max +10s)
+            var extraWaited = 0L
+            while ((liveSpeaking.value || mobileSpeaking.value) && extraWaited < 10_000L) {
+                delay(500L)
+                extraWaited += 500L
+            }
+            if (extraWaited > 0L) delay(3_000L)
+            if (_liveCard.value === card) {
+                _liveCard.value = null
+            }
+        }
+    }
+
     fun dismissLiveCard() {
+        liveCardDismissJob?.cancel()
+        liveCardDismissJob = null
         _liveCard.value = null
     }
 
@@ -1393,7 +1418,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         if (initCfg.webStudioEnabled) webStudio.start()
         routineStore.rescheduleAllEnabled()
 
-        eventLog.info("SYSTEM", "BK v2.0.5 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.0.6 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()

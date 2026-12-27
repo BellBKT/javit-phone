@@ -271,7 +271,7 @@ fun JavitCompanionApp(
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v2.0.5", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v2.0.6", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )
