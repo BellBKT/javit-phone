@@ -71,6 +71,12 @@ class AvatarAnimationController(private val animator: Animator) {
     private var currentState: AvatarAnimState = AvatarAnimState.IDLE
     private var pendingState: AvatarAnimState? = null
 
+    // Spontaneous micro-idle variety so standing IDLE never feels like a frozen loop
+    private var idleTimerSec: Float = 0f
+    private var microIdleRemainingSec: Float = 0f
+    private var microIdleCounter: Int = 0
+    private var nextMicroIdleIntervalSec: Float = 15.0f
+
     val animationCount: Int = animator.animationCount
     val hasEmbeddedClips: Boolean = animationCount > 0
     val hasMultiClips: Boolean = animationCount >= 2
@@ -125,23 +131,58 @@ class AvatarAnimationController(private val animator: Animator) {
         pendingState = null
         currentState = target
         stateDwellSec = 0f
+        idleTimerSec = 0f
+        microIdleRemainingSec = 0f
         val nextIdx = findClipIndex(target)
+        switchToClipIndex(nextIdx)
+    }
+
+    private fun switchToClipIndex(nextIdx: Int) {
         if (nextIdx < 0 || nextIdx == currentIndex) return
         previousIndex = currentIndex
         previousTimeSec = currentTimeSec
         currentIndex = nextIdx
-        // Preserve continuous phase slightly or start cleanly without harsh snap
         currentTimeSec = 0f
         blendElapsedSec = 0f
     }
 
-    fun tick(deltaSec: Float) {
+    /**
+     * Evaluates skeletal clips & cross-fade into Filament's `TransformManager` WITHOUT committing GPU skinning yet,
+     * allowing `FilamentAvatarView` to inject procedural Head/Neck/Spine Look-At & voice nods before `commitBoneMatrices()`.
+     */
+    fun applyAnimation(deltaSec: Float) {
         if (animator.animationCount == 0 || currentIndex < 0) return
         val rawDt = deltaSec.coerceIn(0f, 0.1f)
         stateDwellSec += rawDt
         val pending = pendingState
         if (pending != null && stateDwellSec >= minDwellSec) {
             applyTransition(pending)
+        }
+
+        // Spontaneous micro-idle gesture every 15-21s while standing quietly in IDLE
+        if (hasMultiClips && currentState == AvatarAnimState.IDLE) {
+            if (microIdleRemainingSec > 0f) {
+                microIdleRemainingSec -= rawDt
+                if (microIdleRemainingSec <= 0f) {
+                    switchToClipIndex(findClipIndex(AvatarAnimState.IDLE))
+                    idleTimerSec = 0f
+                }
+            } else {
+                idleTimerSec += rawDt
+                if (idleTimerSec >= nextMicroIdleIntervalSec) {
+                    val candidates = listOf(AvatarAnimState.CURIOUS, AvatarAnimState.THINKING, AvatarAnimState.HAPPY)
+                    val pick = candidates[microIdleCounter % candidates.size]
+                    microIdleCounter++
+                    nextMicroIdleIntervalSec = if (microIdleCounter % 2 == 0) 16.0f else 21.0f
+                    val pickIdx = findClipIndex(pick)
+                    if (pickIdx >= 0 && pickIdx != currentIndex) {
+                        switchToClipIndex(pickIdx)
+                        microIdleRemainingSec = 2.6f
+                    } else {
+                        idleTimerSec = 0f
+                    }
+                }
+            }
         }
 
         // Smooth speed tuning: calm down Mixamo LISTENING ("Listening To Music") so it sways gently instead of twitching!
@@ -154,9 +195,10 @@ class AvatarAnimationController(private val animator: Animator) {
                 AvatarAnimState.IDLE -> 0.85f
             }
         } else {
-            when (currentState) {
-                AvatarAnimState.LISTENING -> 0.72f
-                AvatarAnimState.THINKING, AvatarAnimState.CURIOUS -> 0.85f
+            when {
+                microIdleRemainingSec > 0f -> 0.78f
+                currentState == AvatarAnimState.LISTENING -> 0.72f
+                currentState == AvatarAnimState.THINKING || currentState == AvatarAnimState.CURIOUS -> 0.85f
                 else -> 1.0f
             }
         }
@@ -181,6 +223,16 @@ class AvatarAnimationController(private val animator: Animator) {
                 previousIndex = -1
             }
         }
+    }
+
+    /** Uploads final skinning matrices to GPU (call AFTER applying procedural bone overlays). */
+    fun commitBoneMatrices() {
+        if (animator.animationCount == 0 || currentIndex < 0) return
         animator.updateBoneMatrices()
+    }
+
+    fun tick(deltaSec: Float) {
+        applyAnimation(deltaSec)
+        commitBoneMatrices()
     }
 }

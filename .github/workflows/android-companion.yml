@@ -174,7 +174,7 @@ jobs:
           name: "BK ${{ github.ref_name }} — Phone Main + ES3C28P & S3 Super Mini Satellites"
           make_latest: "true"
           prerelease: false
-          body_path: docs/RELEASE_NOTES_v1.6.3.md
+          body_path: docs/RELEASE_NOTES.md
           files: dist-all/*
 
       - name: Prune older releases and tags (keep only latest release)

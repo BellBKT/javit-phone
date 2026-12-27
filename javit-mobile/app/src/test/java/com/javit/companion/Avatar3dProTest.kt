@@ -3,6 +3,7 @@ package com.javit.companion
 import com.javit.companion.storage.AtomicFileStore
 import com.javit.companion.ui.avatar3d.AvatarAnimState
 import com.javit.companion.ui.avatar3d.AvatarAutoFit
+import com.javit.companion.ui.avatar3d.AvatarLivingMotionEngine
 import com.javit.companion.ui.avatar3d.AvatarTuning
 import com.javit.companion.ui.avatar3d.BkAvatarCatalog
 import com.javit.companion.ui.avatar3d.ProceduralPose
@@ -109,5 +110,58 @@ class Avatar3dProTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun livingMotionEngineDiscoversMixamoBonesTracksTouchLookAtAndPreservesTranslation() {
+        // 1. Bone discovery finds Mixamo Head/Neck/Spine2 and ignores HeadTop_End
+        val rig = AvatarLivingMotionEngine.discoverBoneRig(
+            listOf(
+                10 to "Armature",
+                11 to "mixamorig:HeadTop_End",
+                12 to "mixamorig:Head",
+                13 to "mixamorig:Neck",
+                14 to "mixamorig:Spine",
+                15 to "mixamorig:Spine1",
+                16 to "mixamorig:Spine2"
+            )
+        )
+        assertEquals(12, rig.headEntity)
+        assertEquals(13, rig.neckEntity)
+        assertEquals(16, rig.upperSpineEntity)
+        assertTrue(rig.hasHeadRig)
+
+        // 2. Local bone rotation post-multiply preserves translation untouched (joints never detach!)
+        val localMat = floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0.12f, 1.45f, -0.04f, 1f
+        )
+        val rotated = AvatarLivingMotionEngine.postMultiplyLocalRotation(localMat, 10f, 20f, -5f)
+        assertEquals(0.12f, rotated[12], 1e-5f)
+        assertEquals(1.45f, rotated[13], 1e-5f)
+        assertEquals(-0.04f, rotated[14], 1e-5f)
+        assertTrue(abs(rotated[0] - 1f) > 0.01f)
+
+        // 3. Touch Look-At turns head+neck toward right side smoothly and respects anatomical 65/35 split
+        val engine = AvatarLivingMotionEngine()
+        engine.onTouchLookAt(normX = 0.9f, normY = -0.5f, holdSec = 2.0f)
+        var frame = engine.step(0.016f, AvatarAnimState.IDLE, 0f)
+        repeat(45) {
+            frame = engine.step(0.016f, AvatarAnimState.IDLE, 0f)
+        }
+        assertTrue("Head should turn right on right-side touch, got ${frame.head.yawDeg}", frame.head.yawDeg > 8f)
+        assertTrue("Neck should follow head in same direction", frame.neck.yawDeg > 4f)
+        assertTrue("Head should carry more yaw than neck", frame.head.yawDeg > frame.neck.yawDeg)
+
+        // 4. SPEAKING with loud voice RMS boosts rim lighting & stage dolly-in vs IDLE
+        val idleFrame = engine.step(0.016f, AvatarAnimState.IDLE, 0f)
+        var speakFrame = idleFrame
+        repeat(60) {
+            speakFrame = engine.step(0.016f, AvatarAnimState.SPEAKING, 0.90f)
+        }
+        assertTrue("Stage should dolly closer while speaking", speakFrame.stagePose.dz > 0.12f)
+        assertTrue("Rim lighting should brighten on voice RMS", speakFrame.lighting.rimIntensity > 180_000f)
+        assertTrue("Jaw pitch should respond to voice RMS", speakFrame.jawPitchDeg > 10f)
     }
 }
