@@ -45,6 +45,10 @@ object BkGodotBridge {
     private var current = GodotStageCommand()
     private var lastVoiceEmitMs = 0L
     private var lastFaceEmitMs = 0L
+    @Volatile
+    private var loadRequestedAtMs: Long = 0L
+    @Volatile
+    private var lastResumeLogMs: Long = 0L
 
     /** Returns true only if `libgodot_android.so` can be safely hosted without triggering a second native setup in a zombie process. */
     fun canSafelyHostGodot(): Boolean = !engineDestroyedInProcess.get()
@@ -53,7 +57,10 @@ object BkGodotBridge {
 
     fun markEngineDestroyed() {
         if (engineEverInitialized.get()) {
-            engineDestroyedInProcess.set(true)
+            val first = !engineDestroyedInProcess.getAndSet(true)
+            if (first) {
+                onLogEventCallback?.invoke("WARN", "GODOT", "Activity destroyed -> armed safe process reset / Filament fallback", -1L)
+            }
         }
     }
 
@@ -65,6 +72,10 @@ object BkGodotBridge {
 
     @Volatile
     var onStatusLogCallback: ((String) -> Unit)? = null
+
+    /** Structured diagnostic hook (`level`, `tag`, `message`, `durationMs`) wired directly to `BkEventLog`. */
+    @Volatile
+    var onLogEventCallback: ((String, String, String, Long) -> Unit)? = null
 
     /** Latest live 3D render metrics pushed every ~2.5s from Godot 4.4 (`-1` when unavailable). */
     @Volatile
@@ -109,6 +120,11 @@ object BkGodotBridge {
         if (snap.active) {
             p?.emitStageActive(true)
             p?.emitAvatarState(snap.stateName)
+            val now = System.currentTimeMillis()
+            if (now - lastResumeLogMs >= 30_000L) {
+                lastResumeLogMs = now
+                onLogEventCallback?.invoke("INFO", "GODOT", "Surface resumed (${File(snap.modelPath).name} · ${liveFps}fps)", -1L)
+            }
         }
     }
 
@@ -143,6 +159,7 @@ object BkGodotBridge {
             p = plugin
         }
         if (emitNow) {
+            loadRequestedAtMs = System.currentTimeMillis()
             p?.emitAvatarLoad(path, avatar.isMixamoBk, tuning.scaleMultiplier, tuning.yOffset, tuning.yawDeg, tuning.proceduralMotion)
         }
     }
@@ -246,6 +263,8 @@ object BkGodotBridge {
             p = plugin
         }
         Log.i(TAG, "Godot 4.4 stage READY -> replaying model=${snap.modelPath} state=${snap.stateName}")
+        loadRequestedAtMs = System.currentTimeMillis()
+        onLogEventCallback?.invoke("INFO", "GODOT", "Engine READY -> loading ${File(snap.modelPath).name}", -1L)
         p?.emitThemeAccent(snap.accentR, snap.accentG, snap.accentB)
         p?.emitStageActive(snap.active)
         p?.emitAvatarLoad(
@@ -264,7 +283,10 @@ object BkGodotBridge {
     }
 
     internal fun handleAvatarLoaded(animCount: Int, detail: String) {
-        Log.i(TAG, "Godot avatar loaded: anims=$animCount detail=$detail")
+        val dt = if (loadRequestedAtMs > 0L) (System.currentTimeMillis() - loadRequestedAtMs).coerceIn(0L, 60_000L) else -1L
+        val modelName = synchronized(lock) { File(current.modelPath).name }
+        Log.i(TAG, "Godot avatar loaded: $modelName anims=$animCount detail=$detail (${dt}ms)")
+        onLogEventCallback?.invoke("INFO", "GODOT", "Loaded $modelName (anims=$animCount · $detail)", dt)
         mainHandler.post {
             onLoadedCallback?.invoke(animCount)
             onStatusLogCallback?.invoke("Godot 4.4 โหลดหุ่นสำเร็จ ($animCount ท่า · $detail)")
@@ -273,6 +295,7 @@ object BkGodotBridge {
 
     internal fun handleAvatarLoadError(err: String) {
         Log.e(TAG, "Godot avatar load error: $err")
+        onLogEventCallback?.invoke("ERR", "GODOT", "Model load failed: $err", -1L)
         mainHandler.post {
             onStatusLogCallback?.invoke("Godot 4.4 โหลดหุ่นผิดพลาด: $err")
         }

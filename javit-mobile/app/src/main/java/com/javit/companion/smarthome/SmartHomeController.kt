@@ -1,6 +1,7 @@
 package com.javit.companion.smarthome
 
 import com.javit.companion.core.agent.Tool
+import com.javit.companion.core.log.BkEventLog
 import com.javit.companion.core.settings.BkSettingsStore
 import com.javit.companion.security.SecretStore
 import com.javit.companion.storage.AtomicFileStore
@@ -21,7 +22,8 @@ class SmartHomeController(
     private val vault: SecretStore,
     private val settingsStore: BkSettingsStore,
     private val metaStore: AtomicFileStore,
-    private val client: TuyaCloudClient = TuyaCloudClient()
+    private val client: TuyaCloudClient = TuyaCloudClient(),
+    private val log: BkEventLog? = null
 ) {
     private val metaLock = Any()
     private val roomHints = LinkedHashMap<String, String>()
@@ -104,11 +106,14 @@ class SmartHomeController(
     fun refreshBlocking(): List<SmartDevice> {
         val creds = currentCredentials() ?: throw TuyaException("ยังไม่ได้ตั้งค่า Tuya Access ID / Secret")
         _state.update { it.copy(loading = true, notice = "") }
+        val t0 = System.currentTimeMillis()
         return try {
             val (roomsSnapshot, channelsSnapshot) = synchronized(metaLock) {
                 LinkedHashMap(roomHints) to channelNameHints.mapValues { LinkedHashMap(it.value) }
             }
             val devices = client.listDevices(creds, roomsSnapshot, channelsSnapshot)
+            val dt = System.currentTimeMillis() - t0
+            log?.info("TUYA", "Refresh ok (${devices.size} devices)", dt)
             _state.update {
                 it.copy(
                     configured = true,
@@ -120,6 +125,7 @@ class SmartHomeController(
             }
             devices
         } catch (e: Exception) {
+            log?.error("TUYA", "Refresh failed: ${e.message}", System.currentTimeMillis() - t0)
             _state.update {
                 it.copy(
                     loading = false,
@@ -169,6 +175,7 @@ class SmartHomeController(
     }
 
     suspend fun setDevicePower(deviceId: String, on: Boolean, channel: Int = 1): Result<Unit> = withContext(Dispatchers.IO) {
+        val t0 = System.currentTimeMillis()
         runCatching {
             val creds = currentCredentials() ?: throw TuyaException("ยังไม่ได้ตั้งค่า Tuya")
             val dev = _state.value.devices.firstOrNull { it.id == deviceId }
@@ -180,19 +187,24 @@ class SmartHomeController(
                 client.sendSwitch(creds, dev, on, channel)
                 updateDeviceLocal(applySwitchStateLocally(dev, on, channel))
             }
+            log?.info("TUYA", "${dev.name} ch=$channel -> ${if (on) "ON" else "OFF"}", System.currentTimeMillis() - t0)
         }.onFailure { e ->
+            log?.error("TUYA", "Power cmd failed ($deviceId ch=$channel): ${e.message}", System.currentTimeMillis() - t0)
             _state.update { it.copy(notice = e.message ?: "สั่งอุปกรณ์ไม่สำเร็จ") }
         }
     }
 
     suspend fun setBrightness(deviceId: String, pct: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        val t0 = System.currentTimeMillis()
         runCatching {
             val creds = currentCredentials() ?: throw TuyaException("ยังไม่ได้ตั้งค่า Tuya")
             val dev = _state.value.devices.firstOrNull { it.id == deviceId }
                 ?: throw TuyaException("ไม่พบอุปกรณ์")
             client.sendBrightness(creds, dev, pct)
             updateDeviceLocal(applyBrightnessLocally(dev, pct))
+            log?.info("TUYA", "${dev.name} brightness=$pct%", System.currentTimeMillis() - t0)
         }.onFailure { e ->
+            log?.error("TUYA", "Brightness failed ($deviceId): ${e.message}", System.currentTimeMillis() - t0)
             _state.update { it.copy(notice = e.message ?: "ปรับความสว่างไม่สำเร็จ") }
         }
     }
@@ -204,13 +216,16 @@ class SmartHomeController(
         mode: String? = null,
         fan: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val t0 = System.currentTimeMillis()
         runCatching {
             val creds = currentCredentials() ?: throw TuyaException("ยังไม่ได้ตั้งค่า Tuya")
             val dev = _state.value.devices.firstOrNull { it.id == deviceId }
                 ?: throw TuyaException("ไม่พบอุปกรณ์")
             client.sendAc(creds, dev, power, temp, mode, fan)
             updateDeviceLocal(applyAcLocally(dev, power, temp, mode, fan))
+            log?.info("TUYA", "${dev.name} AC pwr=$power temp=$temp mode=$mode", System.currentTimeMillis() - t0)
         }.onFailure { e ->
+            log?.error("TUYA", "AC cmd failed ($deviceId): ${e.message}", System.currentTimeMillis() - t0)
             _state.update { it.copy(notice = e.message ?: "สั่งแอร์ไม่สำเร็จ") }
         }
     }

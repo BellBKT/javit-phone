@@ -1,4 +1,4 @@
-# 🚀 BK v2.2.4 — Live CPU / GPU / Temp (°C) Cockpit Gauges + Thermal Optimization (-80% CPU/GPU) + Cinema Hero 86%
+# 🚀 BK v2.2.5 — Full Pro Diagnostics Logging (512 KB + Filter Chips + Crash Guard) + Live CPU/GPU/Temp Cockpit
 
 อัปเกรดหน้าจอหลักใหม่หมดเป็นสไตล์ **Cinema Hero 86%** — เวทีหุ่นยนต์ 3D **Godot Engine 4.4** เต็มหน้าจอ 100% ไร้กรอบบีบ พร้อม HUD กระจกใสโปร่งแสง (`Glass 34%`), ซับไตเติลซ่อนอัตโนมัติเมื่อเงียบ และปรับระยะกล้องอัตโนมัติตามสัดส่วนจอ `9:20` ให้หุ่นสูงเด่นเต็มตา!
 
@@ -7,6 +7,13 @@
 ![ES3C28P 2.8-inch Wireless AI Satellite Modes](https://raw.githubusercontent.com/BellBKT/javit-phone/main/docs/images/es3c28p_modes_guide.jpg)
 
 ---
+
+## 📊 ระบบบันทึก Data Log อัจฉริยะครบ 5 กลุ่ม (`v2.2.5`)
+- **ขยายไฟล์หมุนเวียน `bk_log.jsonl` เป็น 512 KB (แสดง 300 รายการ)** พร้อม **ปุ่มกรองหมวดในหน้า Data Log** (`ทั้งหมด / ERR/WARN / CPU/ร้อน / Godot 3D / AI/เสียง / Tuya / บอร์ด/OTA / Router`)
+- **กลุ่ม `GODOT`:** บันทึกสถานะโหลดโมเดล `.glb`/`.fbx` (เวลาโหลด `ms`, จำนวนท่า, โหมด `weld`/`retarget`/`hover`, Error) และวงจรชีวิต Surface/Fallback
+- **กลุ่ม `PERF` / `THERMAL` / `NET`:** สรุป `cpu% · gpu% · fps · temp°C · ramFree · batt% · wifi` ทุก 5 นาที + แจ้งเตือนทันทีเมื่อร้อน **`≥42°C`**, CPU/GPU **`≥85%`**, FPS **`<18`**, หรือ Wi-Fi หลุด/กลับมา
+- **กลุ่ม `TUYA` / `SAT` / `OTA`:** บันทึกผลสั่งไฟบ้าน Tuya + เวลาตอบสนอง (`ms`), ผลอ่าน/ส่งค่าบอร์ดรอง และผลแฟลช USB-OTG / Wi-Fi OTA
+- **กลุ่ม `ROUTER` & `CRASH`:** บันทึกคำสั่ง Local Router (<5ms) และติดตั้งตัวดัก **Uncaught Crash Logger** บันทึกบรรทัดที่พังลง `bk_log.jsonl` อัตโนมัติ
 
 ## 🌡️ เกจมอนิเตอร์ฮาร์ดแวร์สด `CPU · GPU · TMP (°C)` มุมล่างซ้าย (`v2.2.4`)
 - **3 เกจวงกลม J.A.R.V.I.S. มุมล่างซ้าย:** แสดงค่า **`CPU %`** (สเกลความถี่จริง 8 คอร์ + โหลดโปรเซส), **`GPU %`** (โหลดเรนเดอร์ 3D สดจาก Godot 4.4 / Adreno), และ **`TMP °C`** (อุณหภูมิเครื่องจริง เปลี่ยนสีอัตโนมัติ เขียว `<38°` · ส้ม `38–42°` · แดง `≥43°`) อัปเดตบน IO Thread ทุก 3 วินาทีไม่หน่วงจอ
@@ -54,7 +61,7 @@
 
 | ไฟล์ | ใช้สำหรับ |
 |---|---|
-| **`BK.apk`** | แอพ Android BK `v2.2.4` (`arm64-v8a` ~100 MB) พร้อมเกจ CPU/GPU/Temp สด + รุ่นเย็นลงประหยัดพลังงาน (ติดตั้งทับได้ทันที) |
+| **`BK.apk`** | แอพ Android BK `v2.2.5` (`arm64-v8a` ~100 MB) พร้อม Pro Diagnostics Log 5 กลุ่ม + เกจ CPU/GPU/Temp สด (ติดตั้งทับได้ทันที) |
 | **`BK-ES3C28P-Satellite-factory.bin`** | แฟลชบอร์ด **ES3C28P 2.8"** ครั้งแรกที่ **`0x0`** |
 | **`BK-ES3C28P-Satellite-app.bin`** | อัปเดตบอร์ด **ES3C28P 2.8"** ไร้สายผ่าน **Wi-Fi OTA** (หรือ `0x10000`) |
 | **`BK-S3-SuperMini-v0.5.2-factory.bin`** | แฟลชบอร์ด **ESP32-S3 Super Mini + OLED** ครั้งแรกที่ **`0x0`** |

@@ -1,6 +1,7 @@
 package com.javit.companion
 
 import com.javit.companion.core.log.BkEventLog
+import com.javit.companion.core.log.BkTelemetryLogPolicy
 import com.javit.companion.core.web.BkWebTools
 import com.javit.companion.core.web.WebHttp
 import com.javit.companion.data.audio.PcmAudioCodec
@@ -91,5 +92,47 @@ class WebToolsAndLogTest {
         assertEquals(44 + boosted.size * 2, wav.size)
         assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
         assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+    }
+
+    @Test fun telemetryLogPolicyEmitsSnapshotsThermalWarningsAndWifiTransitions() {
+        val policy = BkTelemetryLogPolicy(snapshotIntervalMs = 300_000L, alertCooldownMs = 120_000L, thermalWarnC = 42.0f)
+
+        // 1. Initial baseline snapshot
+        val ev1 = policy.evaluate(
+            nowMs = 1_000L, cpuPct = 20, gpuPct = 25, fps = 30, tempC = 36.2f,
+            freeRamGb = 3.8f, batteryPct = 90, wifiConnected = true, godotActive = true
+        )
+        assertEquals(1, ev1.size)
+        assertEquals("PERF", ev1[0].tag)
+        assertTrue(ev1[0].message.contains("36.2C"))
+
+        // 2. High temp + Wi-Fi disconnect triggers THERMAL + NET warnings immediately
+        val ev2 = policy.evaluate(
+            nowMs = 31_000L, cpuPct = 35, gpuPct = 40, fps = 30, tempC = 43.1f,
+            freeRamGb = 3.6f, batteryPct = 88, wifiConnected = false, godotActive = true
+        )
+        assertTrue(ev2.any { it.tag == "THERMAL" && it.level == "WARN" })
+        assertTrue(ev2.any { it.tag == "NET" && it.message.contains("DISCONNECTED") })
+
+        // 3. Within 2-min cooldown -> no duplicate THERMAL spam; Wi-Fi restore emits NET INFO
+        val ev3 = policy.evaluate(
+            nowMs = 61_000L, cpuPct = 30, gpuPct = 30, fps = 30, tempC = 43.0f,
+            freeRamGb = 3.6f, batteryPct = 88, wifiConnected = true, godotActive = true
+        )
+        assertFalse(ev3.any { it.tag == "THERMAL" })
+        assertTrue(ev3.any { it.tag == "NET" && it.message.contains("RESTORED") })
+
+        // 4. Low FPS + 5-min periodic snapshot
+        val ev4 = policy.evaluate(
+            nowMs = 320_000L, cpuPct = 45, gpuPct = 55, fps = 12, tempC = 37.5f,
+            freeRamGb = 3.5f, batteryPct = 85, wifiConnected = true, godotActive = true
+        )
+        assertTrue(ev4.any { it.tag == "PERF" && it.level == "WARN" && it.message.contains("Low FPS") })
+        assertTrue(ev4.any { it.tag == "PERF" && it.level == "INFO" })
+
+        // 5. Crash summary formats exception class & message cleanly
+        val crashMsg = BkEventLog.formatCrashSummary("main", IllegalStateException("test boom"))
+        assertTrue(crashMsg.contains("IllegalStateException"))
+        assertTrue(crashMsg.contains("test boom"))
     }
 }

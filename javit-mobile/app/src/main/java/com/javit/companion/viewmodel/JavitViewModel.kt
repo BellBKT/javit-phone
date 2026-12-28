@@ -39,6 +39,7 @@ import com.javit.companion.core.hardware.CustomIrRemote
 import com.javit.companion.core.hardware.BkProximitySensor
 import com.javit.companion.core.location.BkLocationProvider
 import com.javit.companion.core.log.BkEventLog
+import com.javit.companion.core.log.BkTelemetryLogPolicy
 import com.javit.companion.core.memory.BkMemoryStore
 import com.javit.companion.core.routines.BkRoutine
 import com.javit.companion.core.routines.BkRoutineStore
@@ -70,6 +71,8 @@ import com.javit.companion.launcher.installedApps
 import com.javit.companion.launcher.matchApps
 import com.javit.companion.launcher.openApp
 import com.javit.companion.launcher.openAppTool
+import com.javit.companion.launcher.readHardwareVitals
+import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.security.KeyVault
 import com.javit.companion.service.BkReminderReceiver
 import com.javit.companion.service.BkRoutineReceiver
@@ -123,7 +126,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val boardConfigs = _boardConfigs.asStateFlow()
     private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
         mapOf(
-            SatelliteBoardConfig.BOARD_ES3C28P to "2.2.4",
+            SatelliteBoardConfig.BOARD_ES3C28P to "2.2.5",
             SatelliteBoardConfig.BOARD_S3_MINI to "0.5.2"
         )
     )
@@ -167,7 +170,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val smartHome = SmartHomeController(
         vault = vault,
         settingsStore = settingsStore,
-        metaStore = AtomicFileStore(File(application.filesDir, "tuya_meta.json"))
+        metaStore = AtomicFileStore(File(application.filesDir, "tuya_meta.json")),
+        log = eventLog
     )
 
     // ---- D3: Routines & Daily Schedules ----
@@ -384,7 +388,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         backupManager = backupManager,
         statusProvider = {
             JSONObject()
-                .put("version", "2.2.4")
+                .put("version", "2.2.5")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -874,12 +878,16 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 _flashProgress.value = FlashProgress("อ่านไฟล์ไม่ได้", 0, error = it.message ?: "IO error")
                 return@launch
             }
+            val t0 = System.currentTimeMillis()
             val res = espFlasher.flashViaUsbOtg(bytes, resolved.flashOffset) { _flashProgress.value = it }
             if (res.isSuccess) {
                 sfx.play(BkSfxKind.TOOL_OK)
                 _notice.value = res.getOrThrow()
+                eventLog.info("OTA", "USB-OTG flash OK: ${resolved.fileName}", System.currentTimeMillis() - t0)
             } else {
-                _notice.value = res.exceptionOrNull()?.message ?: "แฟลชไม่สำเร็จ"
+                val err = res.exceptionOrNull()?.message ?: "แฟลชไม่สำเร็จ"
+                _notice.value = err
+                eventLog.error("OTA", "USB-OTG flash failed (${resolved.fileName}): $err", System.currentTimeMillis() - t0)
             }
         }
     }
@@ -945,14 +953,18 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 _flashProgress.value = FlashProgress("อ่านไฟล์ OTA ไม่ได้", 0, error = it.message ?: "IO error")
                 return@launch
             }
+            val t0 = System.currentTimeMillis()
             val res = espFlasher.flashViaWifiOta(boardIp, bytes) { _flashProgress.value = it }
             if (res.isSuccess) {
                 sfx.play(BkSfxKind.TOOL_OK)
                 _notice.value = res.getOrThrow()
+                eventLog.info("OTA", "Wi-Fi OTA OK -> $boardIp (${resolved.otaAppFileName ?: resolved.fileName})", System.currentTimeMillis() - t0)
                 delay(5_000L)
                 fetchSatelliteConfig(boardIp)
             } else {
-                _notice.value = res.exceptionOrNull()?.message ?: "อัปเดต OTA ไม่สำเร็จ"
+                val err = res.exceptionOrNull()?.message ?: "อัปเดต OTA ไม่สำเร็จ"
+                _notice.value = err
+                eventLog.error("OTA", "Wi-Fi OTA failed -> $boardIp: $err", System.currentTimeMillis() - t0)
             }
         }
     }
@@ -986,13 +998,17 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         if (cleanIp.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
             _boardConfigBusy.value = true
+            val t0 = System.currentTimeMillis()
             val res = satelliteRemote.fetchBoardConfig(cleanIp, label, versionHint)
             if (res.isSuccess) {
                 val cfg = res.getOrThrow()
                 _boardConfigs.value = _boardConfigs.value + (cleanIp to cfg)
                 _notice.value = "โหลดค่า ${cfg.name} (${if (cfg.firmwareVersion.isNotBlank()) "v${cfg.firmwareVersion}" else "ออนไลน์"}) แล้ว"
+                eventLog.info("SAT", "Config read $cleanIp (${cfg.boardType} v${cfg.firmwareVersion})", System.currentTimeMillis() - t0)
             } else {
-                _notice.value = "อ่านค่าบอร์ด $cleanIp ไม่สำเร็จ: ${res.exceptionOrNull()?.message}"
+                val err = res.exceptionOrNull()?.message ?: "timeout"
+                _notice.value = "อ่านค่าบอร์ด $cleanIp ไม่สำเร็จ: $err"
+                eventLog.warn("SAT", "Config read failed $cleanIp: $err", System.currentTimeMillis() - t0)
             }
             _boardConfigBusy.value = false
         }
@@ -1006,13 +1022,17 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 val gps = runCatching { locationProvider.resolveCurrentFix() }.getOrNull()
                 if (gps != null) cfg.copy(lat = gps.lat, lon = gps.lon) else cfg
             } else cfg
+            val t0 = System.currentTimeMillis()
             val res = satelliteRemote.saveBoardConfig(enriched)
             if (res.isSuccess) {
                 _boardConfigs.value = _boardConfigs.value + (enriched.ip to enriched)
                 sfx.play(BkSfxKind.TOOL_OK)
                 _notice.value = res.getOrThrow()
+                eventLog.info("SAT", "Config saved ${enriched.ip} (${enriched.boardType} rot=${enriched.rotation} brt=${enriched.brightness})", System.currentTimeMillis() - t0)
             } else {
-                _notice.value = res.exceptionOrNull()?.message ?: "ส่งการตั้งค่าไม่สำเร็จ"
+                val err = res.exceptionOrNull()?.message ?: "ส่งการตั้งค่าไม่สำเร็จ"
+                _notice.value = err
+                eventLog.error("SAT", "Config save failed ${enriched.ip}: $err", System.currentTimeMillis() - t0)
             }
             _boardConfigBusy.value = false
         }
@@ -1126,7 +1146,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun exportBackupZip(uri: Uri) {
         viewModelScope.launch {
             _notice.value = try {
-                val bytes = withContext(Dispatchers.IO) { backupManager.createBackupZipBytes("2.2.4") }
+                val bytes = withContext(Dispatchers.IO) { backupManager.createBackupZipBytes("2.2.5") }
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                         ?: throw IllegalStateException("เปิดปลายทางบันทึกไฟล์ไม่ได้")
@@ -1465,7 +1485,41 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         if (initCfg.webStudioEnabled) webStudio.start()
         routineStore.rescheduleAllEnabled()
 
-        eventLog.info("SYSTEM", "BK v2.2.4 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.installUncaughtCrashLogger()
+        BkGodotBridge.onLogEventCallback = { level, tag, msg, ms ->
+            eventLog.append(level, tag, msg, ms)
+        }
+
+        eventLog.info("SYSTEM", "BK v2.2.5 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+
+        // Smart background diagnostics sampler (30s interval on IO -> 5-min PERF summary, >=42C THERMAL warn, Low FPS & Wi-Fi drops)
+        viewModelScope.launch(Dispatchers.IO) {
+            val policy = BkTelemetryLogPolicy()
+            delay(45_000L) // Wait for Godot + Wi-Fi to settle before first baseline snapshot
+            while (true) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val godotOn = _settings.value.useGodot3d && BkGodotBridge.canSafelyHostGodot()
+                    val vitals = readHardwareVitals(app, if (godotOn) BkGodotBridge.liveGpuLoadPct else -1)
+                    val tel = readPhoneTelemetry(app)
+                    val events = policy.evaluate(
+                        nowMs = System.currentTimeMillis(),
+                        cpuPct = vitals.cpuPct,
+                        gpuPct = vitals.gpuPct,
+                        fps = BkGodotBridge.liveFps,
+                        tempC = vitals.tempC,
+                        freeRamGb = tel.freeRamGb,
+                        batteryPct = tel.batteryPct,
+                        wifiConnected = tel.wifiConnected,
+                        godotActive = godotOn
+                    )
+                    for (ev in events) {
+                        eventLog.append(ev.level, ev.tag, ev.message)
+                    }
+                }
+                delay(30_000L)
+            }
+        }
 
         viewModelScope.launch(Dispatchers.IO) {
             val cached = historyStore.load()
@@ -1756,7 +1810,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
 
+        val t0 = System.currentTimeMillis()
         val intent = LocalCommandRouter.route(text, smartHome.state.value.devices) ?: return false
+        eventLog.info("ROUTER", "local ${intent.javaClass.simpleName}", System.currentTimeMillis() - t0)
         when (intent) {
             is LocalIntent.OpenScreen -> {
                 appendMessage(ChatMessage(role = 'u', text = text))

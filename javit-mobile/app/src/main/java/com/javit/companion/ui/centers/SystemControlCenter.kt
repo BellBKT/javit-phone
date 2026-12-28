@@ -2587,21 +2587,55 @@ private fun WebBackupSettingsPage(
 private fun DataLogSettingsPage(vm: JavitViewModel, context: Context) {
     val logs by vm.eventLog.entries.collectAsState()
     var copiedBanner by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf("ALL") }
+
+    val filtered = remember(logs, selectedFilter) {
+        when (selectedFilter) {
+            "ALL" -> logs
+            "ERR" -> logs.filter { it.level == "ERR" || it.level == "WARN" }
+            "PERF" -> logs.filter { it.tag == "PERF" || it.tag == "THERMAL" || it.tag == "NET" }
+            "GODOT" -> logs.filter { it.tag == "GODOT" || it.tag == "avatar3d" }
+            "LIVE" -> logs.filter { it.tag == "LIVE" || it.tag == "GEMINI" || it.tag == "VOICE" }
+            "SAT" -> logs.filter { it.tag == "SAT" || it.tag == "OTA" }
+            else -> logs.filter { it.tag == selectedFilter }
+        }
+    }
 
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(Icons.Default.Terminal, "Data Log ระบบ (${logs.size} รายการ)", BkColors.Sky)
+            SectionHeader(Icons.Default.Terminal, "Data Log ระบบ (${filtered.size}/${logs.size} รายการ)", BkColors.Sky)
             Text(
-                "เก็บไฟล์ bk_log.jsonl อัตโนมัติ (หมุนเวียน 256 KB · ไม่เก็บ API Key/Secret)",
+                "เก็บไฟล์ bk_log.jsonl อัตโนมัติ (หมุนเวียน 512 KB · รวม PERF/ความร้อน/Godot/Tuya/Crash · ไม่เก็บ API Key)",
                 fontSize = 11.sp,
                 color = BkColors.TextSecondary
             )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val filters = listOf(
+                    "ALL" to "ทั้งหมด",
+                    "ERR" to "ERR/WARN",
+                    "PERF" to "CPU/ร้อน",
+                    "GODOT" to "Godot 3D",
+                    "LIVE" to "AI/เสียง",
+                    "TUYA" to "Tuya",
+                    "SAT" to "บอร์ด/OTA",
+                    "ROUTER" to "Router"
+                )
+                items(filters) { (key, label) ->
+                    FilterChip(
+                        selected = selectedFilter == key,
+                        onClick = { selectedFilter = key },
+                        label = { Text(label, fontSize = 10.sp) }
+                    )
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("BK Data Log", vm.eventLog.exportText()))
-                        copiedBanner = "คัดลอก Log ${logs.size} บรรทัดแล้ว"
+                        val export = if (selectedFilter == "ALL") vm.eventLog.exportText()
+                        else filtered.joinToString("\n") { it.formatLine() }
+                        cm?.setPrimaryClip(ClipData.newPlainText("BK Data Log", export))
+                        copiedBanner = "คัดลอก Log ${filtered.size} บรรทัดแล้ว"
                     },
                     modifier = Modifier.weight(1f)
                 ) {
@@ -2632,16 +2666,16 @@ private fun DataLogSettingsPage(vm: JavitViewModel, context: Context) {
                     modifier = Modifier.padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (logs.isEmpty()) {
-                        Text("ยังไม่มีบันทึกเหตุการณ์", fontSize = 11.sp, color = BkColors.TextSecondary)
+                    if (filtered.isEmpty()) {
+                        Text("ยังไม่มีบันทึกเหตุการณ์ในหมวดนี้", fontSize = 11.sp, color = BkColors.TextSecondary)
                     } else {
-                        logs.takeLast(80).reversed().forEach { entry ->
+                        filtered.takeLast(100).reversed().forEach { entry ->
                             val c = when {
-                                entry.level == "ERR" -> BkColors.Crimson
-                                entry.level == "WARN" -> BkColors.Amber
-                                entry.tag == "GEMINI" -> BkColors.Cyan
-                                entry.tag == "WEB" -> BkColors.Emerald
-                                entry.tag == "TUYA" -> BkColors.Sky
+                                entry.level == "ERR" || entry.tag == "CRASH" -> BkColors.Crimson
+                                entry.level == "WARN" || entry.tag == "THERMAL" -> BkColors.Amber
+                                entry.tag == "GODOT" || entry.tag == "GEMINI" || entry.tag == "LIVE" -> BkColors.Cyan
+                                entry.tag == "PERF" || entry.tag == "WEB" || entry.tag == "ROUTER" -> BkColors.Emerald
+                                entry.tag == "TUYA" || entry.tag == "SAT" || entry.tag == "OTA" -> BkColors.Sky
                                 else -> BkColors.TextSecondary
                             }
                             Text(

@@ -1,4 +1,4 @@
-# 🤖 BK Phone Main — AI Robot Companion (`v2.2.4`)
+# 🤖 BK Phone Main — AI Robot Companion (`v2.2.5`)
 ### ระบบผู้ช่วยหุ่นยนต์ AI สไตล์ Iron Man J.A.R.V.I.S. (Android Phone Main + Godot 4.4 3D Engine + Multi-Satellite ESP32-S3)
 
 ย้ายสมอง AI หลักทั้งหมดมารันบนสมาร์ตโฟน Android 100% (ออกแบบและทดสอบจริงบน **Xiaomi 11T Pro** Wi-Fi-only แนวตั้ง) ขับเคลื่อนเวทีหุ่นยนต์ 3D ด้วย **Godot Engine 4.4** เต็มรูปแบบ เชื่อมต่อไร้สายกับ **บอร์ดรอง ESP32-S3 หลายตัวพร้อมกัน** (ทั้ง **ES3C28P 2.8"** และ **ESP32-S3 Super Mini + OLED**) ควบคุมบ้านอัจฉริยะ Tuya, รีโมต IR, กล้อง AI, กล้องเฝ้าบ้าน และตั้งค่า/อัปเดต OTA บอร์ดทุกตัวได้จากในแอพเดียว
@@ -7,7 +7,7 @@
 
 ---
 
-## 📱 ภาพรวมหน้าจอและการทำงานของแอพ BK (`v2.2.4`)
+## 📱 ภาพรวมหน้าจอและการทำงานของแอพ BK (`v2.2.5`)
 
 ![BK Phone Main v1.6.3 UI Showcase](docs/images/bk_app_features_guide.jpg)
 
@@ -75,7 +75,7 @@
 | 8 | **บอร์ดรอง ESP32 · บอร์ดเดิม** | เปิด/ปิดศูนย์ **UDP :47810**, ตั้งค่าบอร์ด **ES3C28P** และ **ESP32-S3 Super Mini** ผ่าน Wi-Fi จากในแอพโดยตรง (คำปลุก · หมุนจอ · แสงจอ · แสง LED · เวลาพักจอ · หรี่แสงกลางคืน · ความดัง · ไมค์ · ทดสอบเสียง · รีบูต) |
 | 9 | **แฟลชเฟิร์มแวร์ ESP32 (USB / Wi-Fi)** | **เลือกบอร์ดจากรายการออนไลน์** เทียบ **เวอร์ชันปัจจุบัน vs ล่าสุดบน GitHub** อัตโนมัติ, กด **Wi-Fi OTA 1 แตะ** (ES3C28P), ดึง `.bin` ล่าสุดของ S3 Super Mini แฟลชผ่าน **USB-OTG** จากมือถือได้ทันที |
 | 10 | **Web Studio · สำรองข้อมูล ZIP** | เปิดเว็บจัดการบนคอม (`http://<IP-มือถือ>:8080`) และสำรอง/กู้คืนข้อมูลทั้งหมดเป็นไฟล์ `.zip` (ไม่รวม API Key) |
-| 11 | **Data Log ระบบ (`bk_log.jsonl`)** | ดูล็อกเหตุการณ์ทั้งหมดแบบสีแยกหมวด พร้อมปุ่มคัดลอกและล้างล็อก |
+| 11 | **Data Log ระบบ (`bk_log.jsonl`)** | ดูล็อกวิเคราะห์ระบบ 512 KB พร้อมปุ่มกรองหมวด (**`ERR/WARN` · `CPU/ร้อน` · `Godot 3D` · `AI/เสียง` · `Tuya` · `บอร์ด/OTA` · `Router`**) + ตัวดักจับ Crash อัตโนมัติ + ปุ่มคัดลอกและล้างล็อก |
 
 ---
 
@@ -87,7 +87,7 @@
 
 | บอร์ด | โฟลเดอร์ซอร์สโค้ด | เฟิร์มแวร์ล่าสุด | ไฟล์สำหรับแฟลชครั้งแรก (`0x0`) | ไฟล์อัปเดตเฉพาะแอป (`0x10000`) | วิธีตั้งค่า & อัปเดต |
 |---|---|---|---|---|---|
-| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v2.2.4`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
+| **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v2.2.5`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | ตั้งค่าผ่านแอพ BK + **Wi-Fi OTA 1 แตะ** (หรือ USB-OTG) |
 | **ESP32-S3 Super Mini + OLED 0.96"** *(Flash 4MB, PSRAM 2MB)* | `firmware/s3-supermini-satellite/` | **`v0.5.2`** | `BK-S3-SuperMini-v0.5.2-factory.bin` | `BK-S3-SuperMini-v0.5.2-app.bin` | ตั้งค่าผ่านแอพ BK ได้ทันที + **แฟลช USB-OTG จากมือถือ** (ดึงจาก Release เดียวกันอัตโนมัติ) |
 
 ### 2) ตารางต่อสายบอร์ดรอง ESP32-S3 Super Mini (`v0.5.2`)
