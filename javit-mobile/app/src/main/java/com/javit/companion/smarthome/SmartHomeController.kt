@@ -188,6 +188,7 @@ class SmartHomeController(
                 updateDeviceLocal(applySwitchStateLocally(dev, on, channel))
             }
             log?.info("TUYA", "${dev.name} ch=$channel -> ${if (on) "ON" else "OFF"}", System.currentTimeMillis() - t0)
+            Unit
         }.onFailure { e ->
             log?.error("TUYA", "Power cmd failed ($deviceId ch=$channel): ${e.message}", System.currentTimeMillis() - t0)
             _state.update { it.copy(notice = e.message ?: "สั่งอุปกรณ์ไม่สำเร็จ") }
@@ -203,6 +204,7 @@ class SmartHomeController(
             client.sendBrightness(creds, dev, pct)
             updateDeviceLocal(applyBrightnessLocally(dev, pct))
             log?.info("TUYA", "${dev.name} brightness=$pct%", System.currentTimeMillis() - t0)
+            Unit
         }.onFailure { e ->
             log?.error("TUYA", "Brightness failed ($deviceId): ${e.message}", System.currentTimeMillis() - t0)
             _state.update { it.copy(notice = e.message ?: "ปรับความสว่างไม่สำเร็จ") }
@@ -224,6 +226,7 @@ class SmartHomeController(
             client.sendAc(creds, dev, power, temp, mode, fan)
             updateDeviceLocal(applyAcLocally(dev, power, temp, mode, fan))
             log?.info("TUYA", "${dev.name} AC pwr=$power temp=$temp mode=$mode", System.currentTimeMillis() - t0)
+            Unit
         }.onFailure { e ->
             log?.error("TUYA", "AC cmd failed ($deviceId): ${e.message}", System.currentTimeMillis() - t0)
             _state.update { it.copy(notice = e.message ?: "สั่งแอร์ไม่สำเร็จ") }
