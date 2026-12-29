@@ -40,6 +40,139 @@ data class SatellitePeer(
  *    (satellite pauses PING while `spkActive == true` per `main.cpp:1149`).
  * 5. `clearActiveTalker()` lets phone-initiated talks play on phone while satellite talks reply to satellite!
  */
+/**
+ * Deterministic single-active-talker arbitrator for Multi-Satellite UDP Hub.
+ *
+ * When 2+ satellites use the same wake word ("Hi ESP") in the same room, both fire
+ * `CTRL_START` and stream 16kHz `MSG_MIC` concurrently. This arbitrator locks onto the
+ * first satellite that wakes up and silently suppresses the colliding satellite's
+ * `CTRL_START`, `MSG_MIC`, and `CTRL_STOP` for that turn so Gemini receives 100% pure
+ * audio from one board and replies exclusively to that board.
+ */
+internal class SatelliteTalkerArbitrator {
+    @Volatile var activeTalkerIp: String? = null
+        private set
+    @Volatile var peerMicStreaming: Boolean = false
+        private set
+    @Volatile var peerMicStartedMs: Long = 0L
+        private set
+    @Volatile private var lastMicRxMs: Long = 0L
+    @Volatile private var lastStartCtrlMs: Long = 0L
+    @Volatile private var lastStopCtrlMs: Long = 0L
+    private val suppressedUntilMs = ConcurrentHashMap<String, Long>()
+
+    enum class StartDecision { ACCEPT, IGNORE_DEBOUNCE, REJECT_COLLISION }
+
+    @Synchronized
+    fun reset() {
+        activeTalkerIp = null
+        peerMicStreaming = false
+        peerMicStartedMs = 0L
+        lastMicRxMs = 0L
+        lastStartCtrlMs = 0L
+        lastStopCtrlMs = 0L
+        suppressedUntilMs.clear()
+    }
+
+    private fun isMicLockHeldByOther(ip: String, nowMs: Long): Boolean {
+        val active = activeTalkerIp ?: return false
+        if (active == ip) return false
+        val activeMicLive = peerMicStreaming &&
+            (nowMs - peerMicStartedMs) < MIC_MAX_HOLD_MS &&
+            (nowMs - lastMicRxMs) < MIC_SILENCE_RELEASE_MS
+        val inCollisionWindow = (nowMs - lastStartCtrlMs) < COLLISION_WINDOW_MS
+        return activeMicLive || inCollisionWindow
+    }
+
+    @Synchronized
+    fun onCtrlStart(ip: String, nowMs: Long): StartDecision {
+        if (activeTalkerIp == ip && (nowMs - lastStartCtrlMs) < SAME_PEER_DEBOUNCE_MS) {
+            return StartDecision.IGNORE_DEBOUNCE
+        }
+        if (isMicLockHeldByOther(ip, nowMs)) {
+            suppressedUntilMs[ip] = nowMs + MIC_MAX_HOLD_MS
+            return StartDecision.REJECT_COLLISION
+        }
+        suppressedUntilMs.remove(ip)
+        activeTalkerIp = ip
+        peerMicStreaming = true
+        peerMicStartedMs = nowMs
+        lastMicRxMs = nowMs
+        lastStartCtrlMs = nowMs
+        return StartDecision.ACCEPT
+    }
+
+    @Synchronized
+    fun onCtrlStop(ip: String, nowMs: Long): Boolean {
+        if (ip != activeTalkerIp) {
+            suppressedUntilMs.remove(ip)
+            return false
+        }
+        peerMicStreaming = false
+        lastStopCtrlMs = nowMs
+        return true
+    }
+
+    @Synchronized
+    fun onCtrlInterrupt(ip: String, nowMs: Long): Boolean {
+        if (isMicLockHeldByOther(ip, nowMs)) {
+            suppressedUntilMs[ip] = nowMs + MIC_MAX_HOLD_MS
+            return false
+        }
+        suppressedUntilMs.remove(ip)
+        activeTalkerIp = ip
+        peerMicStreaming = true
+        peerMicStartedMs = nowMs
+        lastMicRxMs = nowMs
+        lastStartCtrlMs = nowMs
+        return true
+    }
+
+    @Synchronized
+    fun onMicPacket(ip: String, nowMs: Long): Boolean {
+        val active = activeTalkerIp
+        if (active == ip) {
+            if (peerMicStreaming) {
+                lastMicRxMs = nowMs
+                return true
+            }
+            // Ignore late out-of-order UDP mic packets immediately after CTRL_STOP;
+            // only reclaim if a new turn started with a dropped CTRL_START packet.
+            if (nowMs - lastStopCtrlMs > LATE_MIC_GRACE_MS) {
+                peerMicStreaming = true
+                peerMicStartedMs = nowMs
+                lastMicRxMs = nowMs
+                return true
+            }
+            return false
+        }
+        if (active != null) {
+            // Never let a non-active satellite hijack the active talker via stray MSG_MIC
+            // (a legitimate handoff always starts with CTRL_START / CTRL_INTERRUPT).
+            return false
+        }
+        val supUntil = suppressedUntilMs[ip]
+        if (supUntil != null) {
+            if (nowMs < supUntil) return false
+            suppressedUntilMs.remove(ip)
+        }
+        // Fallback when no peer is active and CTRL_START UDP packet was lost.
+        activeTalkerIp = ip
+        peerMicStreaming = true
+        peerMicStartedMs = nowMs
+        lastMicRxMs = nowMs
+        return true
+    }
+
+    companion object {
+        const val SAME_PEER_DEBOUNCE_MS = 350L
+        const val COLLISION_WINDOW_MS = 3_000L
+        const val MIC_SILENCE_RELEASE_MS = 1_800L
+        const val MIC_MAX_HOLD_MS = 16_000L
+        const val LATE_MIC_GRACE_MS = 1_000L
+    }
+}
+
 class SatelliteHub(
     @Volatile private var log: BkEventLog? = null,
     @Volatile private var onSatelliteCtrl: (ip: String, ctrlCode: Byte) -> Unit = { _, _ -> },
@@ -61,12 +194,9 @@ class SatelliteHub(
     }
 
     @Volatile private var secretKey: String = ""
-    @Volatile private var activeTalkerIp: String? = null
-    @Volatile private var peerMicStreaming: Boolean = false
-    @Volatile private var peerMicStartedMs: Long = 0L
+    private val arbitrator = SatelliteTalkerArbitrator()
     @Volatile private var mirrorPhoneSpeaker: Boolean = false // Match ESP32 default: reply to satellite only unless mirrored!
     @Volatile private var speakStartSentForTurn: Boolean = false
-    @Volatile private var lastStartCtrlMs: Long = 0L
     @Volatile private var socket: DatagramSocket? = null
     private var rxThread: Thread? = null
 
@@ -105,8 +235,7 @@ class SatelliteHub(
 
     /** Called when user initiates voice from the phone mic so replies route to phone speaker. */
     fun clearActiveTalker() {
-        activeTalkerIp = null
-        peerMicStreaming = false
+        arbitrator.reset()
         speakStartSentForTurn = false
         synchronized(txLock) { pendingSpk.clear() }
         publishPeers()
@@ -115,7 +244,7 @@ class SatelliteHub(
     fun shouldMirrorOnPhone(): Boolean = mirrorPhoneSpeaker || activePeerIp() == null
 
     fun activePeerIp(): String? {
-        val ip = activeTalkerIp ?: return null
+        val ip = arbitrator.activeTalkerIp ?: return null
         val p = peerMap[ip] ?: return null
         // Allow up to 45s because S3 Super Mini pauses PING while playing a long reply (`main.cpp:1149`)
         return if (System.currentTimeMillis() - p.lastSeenMs <= 45_000L) ip else null
@@ -148,8 +277,7 @@ class SatelliteHub(
         socket = null
         rxThread?.interrupt()
         rxThread = null
-        activeTalkerIp = null
-        peerMicStreaming = false
+        arbitrator.reset()
         speakStartSentForTurn = false
         synchronized(txLock) { pendingSpk.clear() }
     }
@@ -178,7 +306,7 @@ class SatelliteHub(
         val copy = pcm24k.copyOf()
         txExecutor.execute {
             peer.lastSeenMs = System.currentTimeMillis()
-            val waitingStop = peerMicStreaming && (System.currentTimeMillis() - peerMicStartedMs) < 16_000L
+            val waitingStop = arbitrator.peerMicStreaming && (System.currentTimeMillis() - arbitrator.peerMicStartedMs) < 16_000L
             if (waitingStop) {
                 synchronized(txLock) {
                     while (pendingSpk.size >= 48) pendingSpk.removeFirst()
@@ -298,25 +426,30 @@ class SatelliteHub(
                             val code = parsed.payload[0]
                             when (code) {
                                 SatelliteProtocol.CTRL_START -> {
-                                    if (now - lastStartCtrlMs < 350L && activeTalkerIp == ip) {
-                                        continue
+                                    when (arbitrator.onCtrlStart(ip, now)) {
+                                        SatelliteTalkerArbitrator.StartDecision.IGNORE_DEBOUNCE -> continue
+                                        SatelliteTalkerArbitrator.StartDecision.REJECT_COLLISION -> {
+                                            log?.info("SAT", "Ignored simultaneous wake from $ip (locked to ${arbitrator.activeTalkerIp})")
+                                            continue
+                                        }
+                                        SatelliteTalkerArbitrator.StartDecision.ACCEPT -> {
+                                            speakStartSentForTurn = false
+                                            synchronized(txLock) { pendingSpk.clear() }
+                                        }
                                     }
-                                    lastStartCtrlMs = now
-                                    activeTalkerIp = ip
-                                    peerMicStreaming = true
-                                    peerMicStartedMs = now
-                                    speakStartSentForTurn = false
-                                    synchronized(txLock) { pendingSpk.clear() }
                                 }
                                 SatelliteProtocol.CTRL_STOP -> {
-                                    peerMicStreaming = false
+                                    if (!arbitrator.onCtrlStop(ip, now)) {
+                                        continue
+                                    }
                                     // Flush any early Gemini 24kHz chunks that arrived before satellite stopped micStreaming!
                                     txExecutor.execute { flushPendingLocked(peer) }
                                 }
                                 SatelliteProtocol.CTRL_INTERRUPT -> {
-                                    activeTalkerIp = ip
-                                    peerMicStreaming = true
-                                    peerMicStartedMs = now
+                                    if (!arbitrator.onCtrlInterrupt(ip, now)) {
+                                        log?.info("SAT", "Ignored colliding interrupt from $ip (locked to ${arbitrator.activeTalkerIp})")
+                                        continue
+                                    }
                                     speakStartSentForTurn = false
                                     synchronized(txLock) { pendingSpk.clear() }
                                 }
@@ -327,8 +460,10 @@ class SatelliteHub(
                     }
                     SatelliteProtocol.MSG_MIC -> {
                         if (parsed.payload.size >= 2) {
+                            if (!arbitrator.onMicPacket(ip, now)) {
+                                continue
+                            }
                             peer.micRxPkts++
-                            activeTalkerIp = ip
                             onSatelliteMic16k(ip, SatelliteProtocol.bytesToPcm16(parsed.payload))
                         }
                     }
@@ -359,7 +494,7 @@ class SatelliteHub(
 
     private fun publishPeers() {
         val now = System.currentTimeMillis()
-        val active = activeTalkerIp
+        val active = arbitrator.activeTalkerIp
         _peers.value = peerMap.values
             .filter { now - it.lastSeenMs <= 120_000L }
             .sortedBy { it.ip }

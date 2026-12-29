@@ -1490,7 +1490,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.2.5 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.2.7 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         // Smart background diagnostics sampler (30s interval on IO -> 5-min PERF summary, >=42C THERMAL warn, Low FPS & Wi-Fi drops)
         viewModelScope.launch(Dispatchers.IO) {
