@@ -155,7 +155,7 @@ bool SatWakeWord::select(const char* key) {
 }
 
 bool SatWakeWord::setThreshold(float threshold) {
-    if (threshold < 0.40f) threshold = 0.40f;
+    if (threshold < 0.20f) threshold = 0.20f;
     if (threshold > 0.95f) threshold = 0.95f;
     _threshold = threshold;
     _threshDirty = true;
@@ -224,10 +224,19 @@ void SatWakeWord::fetchLoop() {
         const esp_afe_sr_iface_t* h = iface(_iface);
         if (_threshDirty) {
             _threshDirty = false;
-            h->set_wakenet_threshold(_afe, 1, _threshold);
+            float eff = _threshold;
+            // wn9_jarvis_tts outputs lower confidence scores on natural/Thai accents than wn9_hiesp;
+            // apply -0.18 auto-calibration so "Jarvis" wakes effortlessly at standard 0.45-0.55 settings!
+            if (!strcmp(_model, "wn9_jarvis_tts")) {
+                eff -= 0.18f;
+                if (eff < 0.15f) eff = 0.15f;
+            }
+            h->set_wakenet_threshold(_afe, 1, eff);
+            Serial.printf("[Wake] threshold=%.2f (effective=%.2f for %s)\n", _threshold, eff, _model);
         }
         afe_fetch_result_t* res = h->fetch_with_delay(_afe, pdMS_TO_TICKS(100));
         xSemaphoreGive(_fetchLock);
+        vTaskDelay(pdMS_TO_TICKS(5));
 
         if (res && res->wakeup_state == WAKENET_DETECTED) {
             const uint32_t now = millis();

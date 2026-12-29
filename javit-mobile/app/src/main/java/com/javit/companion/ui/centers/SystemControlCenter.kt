@@ -2763,10 +2763,10 @@ private fun SatelliteRemoteConfigEditor(
                 Text(String.format(Locale.US, "%.2f", draft.wakeThresh), fontSize = 11.sp, color = BkColors.Cyan, fontFamily = FontFamily.Monospace)
             }
             Slider(
-                value = draft.wakeThresh,
+                value = draft.wakeThresh.coerceIn(0.20f, 0.90f),
                 onValueChange = { draft = draft.copy(wakeThresh = it) },
-                valueRange = 0.45f..0.85f,
-                steps = 7
+                valueRange = 0.20f..0.90f,
+                steps = 13
             )
 
             // 2. Screen Rotation

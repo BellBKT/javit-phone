@@ -7,7 +7,7 @@
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "2.2.6";
+constexpr const char* kFwVersion = "2.2.8";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
@@ -879,7 +879,7 @@ static void handleApiSave(bool returnJson) {
         }
     }
     if (web.hasArg("wthr")) {
-        cfg.wakeThresh = constrain(web.arg("wthr").toFloat(), 0.45f, 0.85f);
+        cfg.wakeThresh = constrain(web.arg("wthr").toFloat(), 0.20f, 0.90f);
         if (wakeWord.ready()) wakeWord.setThreshold(cfg.wakeThresh);
     }
     if (web.hasArg("vol")) {
@@ -1054,7 +1054,7 @@ static void setupWebServer() {
             "<label>คำปลุกออฟไลน์ (ESP-SR WakeNet9)</label><select name='wake'>" +
             opt("jarvis", "Jarvis (จาวิส)") + opt("hiesp", "Hi ESP (ไฮ อีเอสพี)") +
             opt("alexa", "Alexa (อเล็กซ่า)") + opt("off", "ปิดคำปลุก (ใช้ปุ่มกดจอ/GPIO21)") + "</select>"
-            "<label>ความไวคำปลุก (0.45 ไวสุด - 0.85 ยากสุด)</label><input name='wthr' type='number' step='0.05' min='0.45' max='0.85' value='" + String(cfg.wakeThresh, 2) + "'>"
+            "<label>ความไวคำปลุก (0.20 ไวสุด - 0.90 ยากสุด)</label><input name='wthr' type='number' step='0.05' min='0.20' max='0.90' value='" + String(cfg.wakeThresh, 2) + "'>"
             "<label>หมุนหน้าจอ</label><select name='rot'>" +
             rotOpt(0, "0° แนวตั้งปกติ") + rotOpt(1, "90° แนวนอนซ้าย") + rotOpt(2, "180° แนวตั้งกลับหัว") + rotOpt(3, "270° แนวนอนขวา") + "</select>"
             "<label>ความสว่างหน้าจอ (10-100%)</label><input name='brt' type='number' min='10' max='100' value='" + String(cfg.brightness) + "'>"

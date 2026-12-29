@@ -602,7 +602,7 @@ static void updateOledDisplay() {
 }
 
 static void printStatus() {
-    Serial.println("--- JAVIT Satellite v0.5.3 (Stable Reconnect + Smooth Audio + OLED/LED) ---");
+    Serial.println("--- JAVIT Satellite v0.5.4 (Jarvis Calibrated + Fast Save + Stable Reconnect) ---");
     Serial.printf("Wi-Fi SSID : %s (%s)\n", cfg.ssid[0] ? cfg.ssid : "(ยังไม่ตั้ง)",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "ไม่ได้เชื่อมต่อ");
     Serial.printf("Host config: %s\n", cfg.host[0] ? cfg.host : "(ค้นหาอัตโนมัติ)");
@@ -620,7 +620,7 @@ static void printStatus() {
                                     cfg.nightAuto ? "เปิด" : "ปิด", cfg.nightStart, cfg.nightEnd, cfg.nightBright);
     else Serial.printf("OLED 0.96\" : ไม่พบจอ (แสงไฟ=%u%%, กลางคืน=%s %02u:00-%02u:00=%u%%; ต่อจอได้ที่ SDA=GP%d, SCL=GP%d)\n",
                        cfg.ledBright, cfg.nightAuto ? "เปิด" : "ปิด", cfg.nightStart, cfg.nightEnd, cfg.nightBright, PIN_OLED_SDA, PIN_OLED_SCL);
-    Serial.println("คำสั่ง: set wifi <ssid> <pass> | set host <ip|auto> | set wake <hiesp|jarvis|alexa|off> | set wakethresh <0.40-0.90>");
+    Serial.println("คำสั่ง: set wifi <ssid> <pass> | set host <ip|auto> | set wake <hiesp|jarvis|alexa|off> | set wakethresh <0.20-0.90>");
     Serial.println("        set vol <0-100> | set oledflip <0|1> | set oledbright <0-100> | set ledbright <0-100> | set night <on|off> [start] [end] [pct] | status | reboot");
 }
 
@@ -688,7 +688,7 @@ static void handleSerialLine(String line) {
     }
     if (line.startsWith("set wakethresh ")) {
         float t = line.substring(15).toFloat();
-        if (t < 0.40f || t > 0.90f) { Serial.println("ใส่ค่าระหว่าง 0.40 ถึง 0.90 (ค่ายิ่งต่ำยิ่งตื่นง่าย)"); return; }
+        if (t < 0.20f || t > 0.90f) { Serial.println("ใส่ค่าระหว่าง 0.20 ถึง 0.90 (ค่ายิ่งต่ำยิ่งตื่นง่าย)"); return; }
         cfg.wakeThresh = t;
         saveConfig();
         wakeWord.setThreshold(t);
@@ -864,6 +864,7 @@ static void setupWebServer() {
 
     webServer.on("/api/save", HTTP_POST, []() {
         bool wifiChanged = false;
+        bool wakeModelChanged = false;
         if (webServer.hasArg("ssid")) {
             String s = webServer.arg("ssid"); s.trim();
             if (s.length() && strcmp(cfg.ssid, s.c_str()) != 0) {
@@ -883,14 +884,16 @@ static void setupWebServer() {
         if (webServer.hasArg("wake")) {
             String w = webServer.arg("wake"); w.trim(); w.toLowerCase();
             if (w == "off" || w == "hiesp" || w == "jarvis" || w == "alexa") {
-                strncpy(cfg.wake, w.c_str(), sizeof(cfg.wake) - 1);
-                cfg.wake[sizeof(cfg.wake) - 1] = '\0';
-                if (w != "off" && wakeWord.ready()) wakeWord.select(w.c_str());
+                if (strcasecmp(cfg.wake, w.c_str()) != 0) {
+                    strncpy(cfg.wake, w.c_str(), sizeof(cfg.wake) - 1);
+                    cfg.wake[sizeof(cfg.wake) - 1] = '\0';
+                    wakeModelChanged = true;
+                }
             }
         }
         if (webServer.hasArg("wthr")) {
             float t = webServer.arg("wthr").toFloat();
-            if (t >= 0.40f && t <= 0.90f) {
+            if (t >= 0.20f && t <= 0.90f) {
                 cfg.wakeThresh = t;
                 wakeWord.setThreshold(t);
             }
@@ -949,12 +952,12 @@ static void setupWebServer() {
             }
         }
         saveConfig();
-        const bool needReboot = (wifiChanged || apMode) && cfg.ssid[0] != '\0';
+        const bool needReboot = wakeModelChanged || ((wifiChanged || apMode) && cfg.ssid[0] != '\0');
         String resp = needReboot
-            ? "{\"ok\":true,\"reboot\":true,\"msg\":\"บันทึกแล้ว กำลังรีบูตเพื่อต่อ Wi-Fi...\"}"
+            ? "{\"ok\":true,\"reboot\":true,\"msg\":\"บันทึกแล้ว กำลังรีบูตเพื่อนำค่าใหม่ไปใช้...\"}"
             : "{\"ok\":true,\"reboot\":false,\"msg\":\"บันทึกและใช้งานทันทีแล้ว!\"}";
         webServer.send(200, "application/json; charset=utf-8", resp);
-        if (needReboot) rebootAtMs = millis() + 800;
+        if (needReboot) rebootAtMs = millis() + 600;
     });
 
     webServer.on("/api/beep", HTTP_POST, []() {
@@ -988,7 +991,7 @@ void setup() {
     digitalWrite(PIN_SPK_SD, LOW);
     setLed(40, 15, 0);
 
-    Serial.println("\n=== JAVIT Satellite v0.5.3 (Stable Reconnect + Smooth Audio + OLED/LED) ===");
+    Serial.println("\n=== JAVIT Satellite v0.5.4 (Jarvis Calibrated + Fast Save + Stable Reconnect) ===");
     Serial.printf("PSRAM: %u bytes, Free Internal: %u bytes\n",
                   (unsigned)ESP.getPsramSize(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
@@ -1149,7 +1152,7 @@ void loop() {
     if (!mainLinked) {
         if ((int32_t)(now - lastHelloMs) >= (int32_t)kHelloIntervalMs) {
             lastHelloMs = now;
-            const char* name = "javit-sat-s3|v0.5.3";
+            const char* name = "javit-sat-s3|v0.5.4";
             // ส่งทั้ง Unicast ไป IP ล่าสุด (ทะลุ Android Doze/HyperOS) และ Broadcast เผื่อ IP เปลี่ยน
             IPAddress unicastIp(0, 0, 0, 0);
             if (cfg.host[0]) unicastIp.fromString(cfg.host);

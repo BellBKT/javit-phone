@@ -195,6 +195,7 @@ class SatelliteHub(
 
     @Volatile private var secretKey: String = ""
     private val arbitrator = SatelliteTalkerArbitrator()
+    @Volatile private var lastSpkActivityMs: Long = 0L
     @Volatile private var mirrorPhoneSpeaker: Boolean = false // Match ESP32 default: reply to satellite only unless mirrored!
     @Volatile private var speakStartSentForTurn: Boolean = false
     @Volatile private var socket: DatagramSocket? = null
@@ -250,6 +251,13 @@ class SatelliteHub(
         return if (System.currentTimeMillis() - p.lastSeenMs <= 45_000L) ip else null
     }
 
+    /** True while a satellite is listening, receiving AI voice, or within acoustic cooldown after reply. */
+    fun isSatelliteBusy(cooldownMs: Long = 5_000L): Boolean {
+        if (activePeerIp() == null) return false
+        val now = System.currentTimeMillis()
+        return arbitrator.peerMicStreaming || (now - lastSpkActivityMs) < cooldownMs
+    }
+
     fun start(): Boolean {
         if (runningFlag.getAndSet(true)) return true
         return try {
@@ -285,6 +293,9 @@ class SatelliteHub(
     fun sendCtrlToActive(ctrlCode: Byte) {
         val ip = activePeerIp() ?: return
         val peer = peerMap[ip] ?: return
+        if (ctrlCode == SatelliteProtocol.CTRL_SPEAK_START || ctrlCode == SatelliteProtocol.CTRL_SPEAK_END) {
+            lastSpkActivityMs = System.currentTimeMillis()
+        }
         txExecutor.execute {
             if (ctrlCode == SatelliteProtocol.CTRL_SPEAK_END) {
                 flushPendingLocked(peer)
@@ -304,8 +315,11 @@ class SatelliteHub(
         val ip = activePeerIp() ?: return
         val peer = peerMap[ip] ?: return
         val copy = pcm24k.copyOf()
+        lastSpkActivityMs = System.currentTimeMillis()
         txExecutor.execute {
-            peer.lastSeenMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            peer.lastSeenMs = now
+            lastSpkActivityMs = now
             val waitingStop = arbitrator.peerMicStreaming && (System.currentTimeMillis() - arbitrator.peerMicStartedMs) < 16_000L
             if (waitingStop) {
                 synchronized(txLock) {
@@ -346,7 +360,9 @@ class SatelliteHub(
             val payload = SatelliteProtocol.pcm16ToBytes(pcm24k, pos, n)
             if (sendRaw(peer.address, SatelliteProtocol.MSG_SPK, payload)) {
                 peer.spkTxPkts++
-                peer.lastSeenMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                peer.lastSeenMs = now
+                lastSpkActivityMs = now
             }
             pos += n
             burst++

@@ -44,7 +44,7 @@ static const char kWebUiHtml[] PROGMEM = R"HTML(<!DOCTYPE html>
 </style>
 </head>
 <body>
-<h1>JAVIT Satellite <span class="badge">v0.5.3 OLED</span></h1>
+<h1>JAVIT Satellite <span class="badge">v0.5.4 OLED</span></h1>
 
 <div class="card">
   <h2>สถานะการทำงาน</h2>
@@ -76,7 +76,7 @@ static const char kWebUiHtml[] PROGMEM = R"HTML(<!DOCTYPE html>
     <option value="off">ปิดคำปลุก (ใช้เฉพาะปุ่มกด)</option>
   </select>
   <label>ความไวคำปลุก: <b id="thr_v">0.55</b> <span class="muted">(ต่ำ = ตื่นง่าย, สูง = กันตื่นมั่ว)</span></label>
-  <input type="range" id="wthr" min="0.40" max="0.90" step="0.01" value="0.55" oninput="thr_v.textContent=Number(this.value).toFixed(2)">
+  <input type="range" id="wthr" min="0.20" max="0.90" step="0.01" value="0.55" oninput="thr_v.textContent=Number(this.value).toFixed(2)">
   <label>ความดังลำโพง: <b id="vol_v">80%</b></label>
   <input type="range" id="vol" min="0" max="100" step="5" value="80" oninput="vol_v.textContent=this.value+'%'">
   <label>ทิศทางจอ OLED 0.96"</label>

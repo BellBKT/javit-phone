@@ -146,7 +146,7 @@ class SatelliteRemoteClient {
         runCatching {
             val form = FormBody.Builder()
                 .add("wake", cfg.wake)
-                .add("wthr", String.format(Locale.US, "%.2f", cfg.wakeThresh.coerceIn(0.45f, 0.85f)))
+                .add("wthr", String.format(Locale.US, "%.2f", cfg.wakeThresh.coerceIn(0.20f, 0.90f)))
                 .add("vol", cfg.volume.coerceIn(0, 100).toString())
                 .add("host", cfg.host.trim())
                 .add("key", cfg.key.trim())
@@ -406,7 +406,7 @@ class SatelliteRemoteClient {
                 rssi = j.optInt("rssi", 0),
                 mainLinked = j.optBoolean("main", false),
                 wake = j.optString("wake", "jarvis").lowercase(Locale.US),
-                wakeThresh = j.optDouble("wthr", 0.55).toFloat().coerceIn(0.45f, 0.85f),
+                wakeThresh = j.optDouble("wthr", 0.55).toFloat().coerceIn(0.20f, 0.90f),
                 volume = j.optInt("vol", 85).coerceIn(0, 100),
                 micGain = j.optInt("mic", 5).coerceIn(0, 7),
                 rotation = rotation,

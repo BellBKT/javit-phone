@@ -126,8 +126,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val boardConfigs = _boardConfigs.asStateFlow()
     private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
         mapOf(
-            SatelliteBoardConfig.BOARD_ES3C28P to "2.2.5",
-            SatelliteBoardConfig.BOARD_S3_MINI to "0.5.2"
+            SatelliteBoardConfig.BOARD_ES3C28P to "2.2.8",
+            SatelliteBoardConfig.BOARD_S3_MINI to "0.5.4"
         )
     )
     val latestBoardVersions = _latestBoardVersions.asStateFlow()
@@ -343,22 +343,25 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val liveAudio = LiveAudioPipeline(
         context = application,
         onMicChunk16k = { pcm, count ->
-            if (liveClient.isReady()) {
+            // NEVER leak phone mic into Gemini while a satellite owns the active turn (prevents infinite echo loop!)
+            if (liveClient.isReady() && satelliteHub.activePeerIp() == null) {
                 liveClient.sendAudio16k(pcm, count)
             }
         },
         onSpeechOnset = {
+            if (satelliteHub.isSatelliteBusy()) return@LiveAudioPipeline
             val pm = application.getSystemService(PowerManager::class.java)
             if (pm != null && !pm.isInteractive) {
                 JavitBackgroundService.wakeScreenAndOpenApp(application)
             }
         },
         onSpeechEnded = {
-            if (liveClient.isReady()) liveClient.markSpeechEnded()
+            if (liveClient.isReady() && satelliteHub.activePeerIp() == null) liveClient.markSpeechEnded()
         },
         onStandbyVoiceTrigger = {
             // C3: Local zero-beep VAD detected sustained human speech -> open Gemini 4 Live on demand!
-            if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
+            // Ignore while a satellite is listening/speaking so satellite speaker never self-triggers phone!
+            if (_hasApiKey.value && !liveClient.isConnectingOrReady() && !satelliteHub.isSatelliteBusy()) {
                 eventLog.info("VOICE", "Standby VAD triggered -> waking Gemini 4 Live")
                 sfx.play(BkSfxKind.WAKE)
                 startLiveSession(withPhoneMic = true, flushPreRoll = true)
@@ -612,6 +615,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
                 override fun onIdleStandby() {
                     // A2 + C3: Google closed idle session -> enter zero-quota Standby cleanly!
+                    satelliteHub.clearActiveTalker()
                     sfx.play(BkSfxKind.SLEEP)
                     if (_settings.value.standbyWakeEnabled && withPhoneMic) {
                         liveAudio.setMicMuted(false)
@@ -622,7 +626,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                         liveAudio.stop()
                         _wakeEnabled.value = false
                         _wakeStatusText.value = "พัก Standby (ประหยัดโควตา)"
-                        JavitBackgroundService.stop(app)
+                        if (!_settings.value.satelliteHubEnabled) JavitBackgroundService.stop(app)
                     }
                 }
 
@@ -1183,6 +1187,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         when (code) {
             SatelliteProtocol.CTRL_START -> {
                 eventLog.info("SAT", "Satellite $ip START talking")
+                // ALWAYS mute phone mic & disarm phone Standby VAD when a satellite takes the turn!
+                // Otherwise an already-open phone mic hears the satellite speaker -> infinite echo loop!
+                liveAudio.setStandbyGate(false)
+                liveAudio.setMicMuted(true)
                 // A1: Only open Gemini Live if not ALREADY connecting or ready (prevents double-connect race!)
                 if (!liveClient.isConnectingOrReady() && _hasApiKey.value) {
                     sfx.play(BkSfxKind.SATELLITE)
@@ -1194,6 +1202,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 liveClient.sendAudioStreamEnd()
             }
             SatelliteProtocol.CTRL_INTERRUPT -> {
+                liveAudio.setStandbyGate(false)
+                liveAudio.setMicMuted(true)
                 liveAudio.flushSpeaker()
                 satelliteHub.sendCtrlToActive(SatelliteProtocol.CTRL_SPEAK_END)
             }
@@ -1473,6 +1483,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog = eventLog,
             onCtrl = { ip, code -> handleSatelliteCtrl(ip, code) },
             onMic16k = { _, pcm ->
+                liveAudio.setStandbyGate(false)
+                liveAudio.setMicMuted(true)
                 if (liveClient.isReady()) {
                     liveClient.sendAudio16k(pcm, pcm.size)
                 } else if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
@@ -1490,7 +1502,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.2.7 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.2.8 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         // Smart background diagnostics sampler (30s interval on IO -> 5-min PERF summary, >=42C THERMAL warn, Low FPS & Wi-Fi drops)
         viewModelScope.launch(Dispatchers.IO) {
