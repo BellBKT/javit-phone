@@ -97,14 +97,15 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column {
-                                Text("ทองคำแท่งไทย 96.5% (ประมาณการ/บาท)", fontSize = 10.sp, color = BkColors.TextSecondary)
+                            Column(Modifier.weight(1f)) {
+                                Text("ทองคำแท่งไทย 96.5% (ประมาณการ/บาท)", fontSize = 10.sp, color = BkColors.TextSecondary, maxLines = 1)
                                 Text(
                                     "฿${String.format(Locale.US, "%,.0f", snap.goldThbBaht)}",
                                     fontSize = 24.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
-                                    color = BkColors.Amber
+                                    color = BkColors.Amber,
+                                    maxLines = 1
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
@@ -113,13 +114,15 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
-                                    color = BkColors.TextPrimary
+                                    color = BkColors.TextPrimary,
+                                    maxLines = 1
                                 )
                                 Text(
                                     "${if (up) "+" else ""}${String.format(Locale.US, "%.2f", snap.goldChangePct)}% · \$1=฿${String.format(Locale.US, "%.2f", snap.usdThb)}",
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    color = chgColor
+                                    color = chgColor,
+                                    maxLines = 1
                                 )
                             }
                         }
