@@ -40,6 +40,8 @@ import com.javit.companion.core.hardware.BkProximitySensor
 import com.javit.companion.core.location.BkLocationProvider
 import com.javit.companion.core.log.BkEventLog
 import com.javit.companion.core.log.BkTelemetryLogPolicy
+import com.javit.companion.core.market.BkMarketClient
+import com.javit.companion.core.market.MarketPriceAlert
 import com.javit.companion.core.memory.BkMemoryStore
 import com.javit.companion.core.routines.BkRoutine
 import com.javit.companion.core.routines.BkRoutineStore
@@ -48,6 +50,8 @@ import com.javit.companion.core.satellite.SatelliteBoardConfig
 import com.javit.companion.core.satellite.SatelliteHub
 import com.javit.companion.core.satellite.SatelliteProtocol
 import com.javit.companion.core.satellite.SatelliteRemoteClient
+import com.javit.companion.core.satellite.SatelliteTtsBroadcaster
+import kotlinx.coroutines.runBlocking
 import com.javit.companion.core.settings.BkSettings
 import com.javit.companion.core.settings.BkSettingsStore
 import com.javit.companion.core.studio.BkWebStudioServer
@@ -126,8 +130,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val boardConfigs = _boardConfigs.asStateFlow()
     private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
         mapOf(
-            SatelliteBoardConfig.BOARD_ES3C28P to "2.2.8",
-            SatelliteBoardConfig.BOARD_S3_MINI to "0.5.4"
+            SatelliteBoardConfig.BOARD_ES3C28P to "2.3.0",
+            SatelliteBoardConfig.BOARD_S3_MINI to "0.5.5"
         )
     )
     val latestBoardVersions = _latestBoardVersions.asStateFlow()
@@ -329,7 +333,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             smartHome.smartHomeTool(),
             irBlaster.irRemoteTool(),
             cameraVisionTool(),
-            avatarControlTool()
+            avatarControlTool(),
+            priceAlertTool(),
+            broadcastSatellitesTool()
         ) + webTools.allTools() + memoryStore.tools() + tasksStore.tools() + routineStore.tools()
     }
     private val toolsByName: Map<String, Tool> by lazy { allTools.associateBy { it.name } }
@@ -379,6 +385,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         onProximityHandWave()
     }
 
+    // ---- Live Market (Gold + Stocks + Crypto) & Satellite TTS Broadcaster ----
+    val marketClient = BkMarketClient()
+    val marketSnapshot = marketClient.snapshot
+    val marketLoading = marketClient.loading
+    private val ttsBroadcaster = SatelliteTtsBroadcaster(application)
+
     // ---- D6: BK Web Studio Local HTTP Server (:8080) ----
     val webStudio = BkWebStudioServer(
         port = BkWebStudioServer.DEFAULT_PORT,
@@ -389,9 +401,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         smartHome = smartHome,
         satelliteHub = satelliteHub,
         backupManager = backupManager,
+        marketProvider = { marketClient.toSatelliteJson() },
+        tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.2.5")
+                .put("version", "2.3.0")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -499,7 +513,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             "ตอบเป็นภาษาไทยชัดเจน อ่านง่าย."
         }
-        return "คุณคือ \"$aiName\" ผู้ช่วย AI ประจำเครื่องบนมือถือ Xiaomi 11T Pro (100% Phone-First) บุคลิก: $styleText $genderRule เวลาปัจจุบัน: $now. $userHint $cityHint $voiceRule\n" +
+        val activeSatIp = satelliteHub.activePeerIp()
+        val activeRoom = if (activeSatIp != null) satelliteRoomFor(activeSatIp) else ""
+        val roomHint = if (activeRoom.isNotBlank()) {
+            " ขณะนี้ผู้ใช้เรียกจากบอร์ดรองในห้อง \"$activeRoom\" — หากสั่งเปิด/ปิดไฟหรือแอร์โดยไม่ได้ระบุชื่อห้อง ให้เลือกสั่งอุปกรณ์ในห้อง \"$activeRoom\" ก่อนเป็นอันดับแรก."
+        } else ""
+        return "คุณคือ \"$aiName\" ผู้ช่วย AI ประจำเครื่องบนมือถือ Xiaomi 11T Pro (100% Phone-First) บุคลิก: $styleText $genderRule เวลาปัจจุบัน: $now. $userHint $cityHint$roomHint $voiceRule\n" +
             "กฎสำคัญมาก (ห้ามละเมิด):\n" +
             "1) คำถามความรู้ทั่วไปทุกเรื่อง (วิทยาศาสตร์ ประวัติศาสตร์ อาหาร การงาน โค้ด คำแนะนำ แปลภาษา ฯลฯ) ให้ตอบจากความรู้ AI ของคุณอย่างละเอียดและฉลาดทันที ห้ามปฏิเสธว่าไม่มีระบบนี้เด็ดขาด!\n" +
             "2) คำถามข้อมูลสด/ควบคุมเครื่อง ให้เรียก tool ที่เกี่ยวข้องทันที ห้ามเดาและห้ามบอกว่ายังไม่ได้เชื่อมต่อ:\n" +
@@ -1139,6 +1158,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 "speak" -> {
                     if (act.value.isNotEmpty() && _settings.value.autoSpeak) {
                         audio.voice.speak(act.value)
+                        if (_settings.value.satelliteBroadcastAlerts) {
+                            broadcastAnnouncementToSatellites(act.value)
+                        }
                     }
                 }
             }
@@ -1186,7 +1208,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleSatelliteCtrl(ip: String, code: Byte) {
         when (code) {
             SatelliteProtocol.CTRL_START -> {
-                eventLog.info("SAT", "Satellite $ip START talking")
+                val room = satelliteRoomFor(ip)
+                eventLog.info("SAT", "Satellite $ip${if (room.isNotBlank()) " [$room]" else ""} START talking")
                 // ALWAYS mute phone mic & disarm phone Standby VAD when a satellite takes the turn!
                 // Otherwise an already-open phone mic hears the satellite speaker -> infinite echo loop!
                 liveAudio.setStandbyGate(false)
@@ -1195,6 +1218,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 if (!liveClient.isConnectingOrReady() && _hasApiKey.value) {
                     sfx.play(BkSfxKind.SATELLITE)
                     startLiveSession(withPhoneMic = false)
+                } else if (liveClient.isReady() && room.isNotBlank()) {
+                    liveClient.sendClientText("[ระบบ: ผู้ใช้กำลังพูดจากบอร์ดรองในห้อง \"$room\"]", turnComplete = false)
                 }
                 liveAudio.flushSpeaker()
             }
@@ -1502,7 +1527,19 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.2.8 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.3.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+
+        // Periodic Live Market (Gold + Stocks + Crypto) refresh & Price Alert monitor
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(4_000L)
+            while (true) {
+                val cfg = _settings.value
+                if (cfg.marketEnabled) {
+                    runCatching { refreshMarketAndCheckAlerts() }
+                }
+                delay((cfg.marketRefreshMin.coerceIn(1, 60)) * 60_000L)
+            }
+        }
 
         // Smart background diagnostics sampler (30s interval on IO -> 5-min PERF summary, >=42C THERMAL warn, Low FPS & Wi-Fi drops)
         viewModelScope.launch(Dispatchers.IO) {
@@ -1904,6 +1941,149 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return true
             }
+        }
+    }
+
+    // ---- Market Quotes, Price Alerts, Room Mapping & Satellite Broadcast ----
+    fun refreshMarketNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshMarketAndCheckAlerts()
+        }
+    }
+
+    private suspend fun refreshMarketAndCheckAlerts() {
+        val cfg = _settings.value
+        val res = marketClient.refresh(cfg.marketSymbols)
+        val snap = res.getOrNull() ?: return
+        val alerts = BkMarketClient.parseAlertsJson(cfg.marketAlertsJson)
+        if (alerts.isEmpty()) return
+        val (fired, updated) = BkMarketClient.evaluateAlerts(snap, alerts)
+        if (fired.isNotEmpty()) {
+            updateSettings { it.copy(marketAlertsJson = BkMarketClient.encodeAlertsJson(updated)) }
+            for ((alert, curPrice) in fired) {
+                val symName = if (alert.symbol == "GOLD_THB") "ทองคำแท่งไทย 96.5 เปอร์เซ็นต์" else BkMarketClient.friendlyLabel(alert.symbol)
+                val dirTh = if (alert.operator == "below") "ลงมาถึง" else "ขึ้นมาถึง"
+                val priceStr = String.format(Locale.US, "%,.0f", curPrice)
+                val msg = "แจ้งเตือนราคา $symName ตอนนี้$dirTh $priceStr แล้วครับ"
+                eventLog.info("MARKET", "Alert triggered: ${alert.symbol} ${alert.operator} ${alert.target} (cur=$curPrice)")
+                _notice.value = msg
+                if (_settings.value.autoSpeak) audio.voice.speak(msg)
+                if (_settings.value.satelliteBroadcastAlerts) {
+                    broadcastAnnouncementToSatellites(msg)
+                }
+            }
+        }
+    }
+
+    fun addPriceAlert(symbol: String, operator: String, target: Double) {
+        if (target <= 0.0) return
+        val normSym = if (symbol.equals("GOLD_THB", true) || symbol.contains("ทองไทย")) "GOLD_THB"
+        else BkMarketClient.normalizeSymbolInput(symbol)
+        val list = BkMarketClient.parseAlertsJson(_settings.value.marketAlertsJson).toMutableList()
+        list += MarketPriceAlert(
+            id = "al_${System.currentTimeMillis()}",
+            symbol = normSym,
+            operator = if (operator == "below") "below" else "above",
+            target = target,
+            enabled = true
+        )
+        updateSettings { it.copy(marketAlertsJson = BkMarketClient.encodeAlertsJson(list)) }
+        _notice.value = "ตั้งแจ้งเตือน $normSym ${if (operator == "below") "<=" else ">="} ${String.format(Locale.US, "%,.0f", target)} แล้ว"
+    }
+
+    fun togglePriceAlert(id: String, enabled: Boolean) {
+        val list = BkMarketClient.parseAlertsJson(_settings.value.marketAlertsJson)
+            .map { if (it.id == id) it.copy(enabled = enabled) else it }
+        updateSettings { it.copy(marketAlertsJson = BkMarketClient.encodeAlertsJson(list)) }
+    }
+
+    fun deletePriceAlert(id: String) {
+        val list = BkMarketClient.parseAlertsJson(_settings.value.marketAlertsJson).filterNot { it.id == id }
+        updateSettings { it.copy(marketAlertsJson = BkMarketClient.encodeAlertsJson(list)) }
+    }
+
+    fun parseSatelliteRooms(raw: String = _settings.value.satelliteRoomsJson): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.optString(k).trim()
+            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+        }
+        return out
+    }
+
+    fun satelliteRoomFor(ip: String): String = parseSatelliteRooms()[ip.trim()].orEmpty()
+
+    fun setSatelliteRoom(ip: String, roomName: String) {
+        val cleanIp = ip.trim()
+        if (cleanIp.isEmpty()) return
+        val map = parseSatelliteRooms().toMutableMap()
+        val cleanRoom = roomName.trim().take(32)
+        if (cleanRoom.isEmpty()) map.remove(cleanIp) else map[cleanIp] = cleanRoom
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        updateSettings { it.copy(satelliteRoomsJson = obj.toString()) }
+        _notice.value = if (cleanRoom.isEmpty()) "ล้างชื่อห้องของ $cleanIp แล้ว" else "ผูกบอร์ด $cleanIp กับห้อง \"$cleanRoom\" แล้ว"
+    }
+
+    fun broadcastAnnouncementToSatellites(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val pcm = ttsBroadcaster.synthesizeTo24kPcm(clean, _settings.value.ttsSpeed)
+            if (pcm != null && pcm.isNotEmpty()) {
+                satelliteHub.broadcastSpeaker24k(pcm)
+            } else {
+                eventLog.warn("SAT", "TTS broadcast synthesis returned empty for: $clean")
+            }
+        }
+    }
+
+    private fun priceAlertTool(): Tool = Tool(
+        name = "set_price_alert",
+        description = "ตั้งแจ้งเตือนราคาทองคำไทย (GOLD_THB), ทองคำโลก (GC=F), หุ้น หรือคริปโต (เช่น NVDA, BTC-USD, PTT.BK) เมื่อราคาขึ้นถึง (above) หรือลงถึง (below) เป้าหมาย",
+        schema = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put("symbol", JSONObject().put("type", "string").put("description", "GOLD_THB สำหรับทองคำแท่งไทย 96.5%, GC=F ทองโลก, BTC-USD, NVDA, TSLA, PTT.BK"))
+                    .put("operator", JSONObject().put("type", "string").put("enum", org.json.JSONArray(listOf("above", "below"))))
+                    .put("target", JSONObject().put("type", "number").put("description", "ราคาเป้าหมาย"))
+            )
+            .put("required", org.json.JSONArray(listOf("symbol", "operator", "target")))
+    ) { args ->
+        val sym = args.optString("symbol", "GOLD_THB")
+        val op = args.optString("operator", "below")
+        val target = args.optDouble("target", 0.0)
+        if (target <= 0.0) {
+            JSONObject().put("error", "ราคาเป้าหมายต้องมากกว่า 0")
+        } else {
+            addPriceAlert(sym, op, target)
+            JSONObject().put("ok", true).put("symbol", sym).put("operator", op).put("target", target)
+        }
+    }
+
+    private fun broadcastSatellitesTool(): Tool = Tool(
+        name = "broadcast_satellites",
+        description = "ประกาศข้อความเสียงออกลำโพงบอร์ดรอง ESP32 ทุกตัวในบ้านพร้อมกัน (อินเตอร์คอม / แจ้งเตือน)",
+        schema = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject().put("message", JSONObject().put("type", "string").put("description", "ข้อความที่จะประกาศ"))
+            )
+            .put("required", org.json.JSONArray(listOf("message")))
+    ) { args ->
+        val msg = args.optString("message").trim()
+        if (msg.isEmpty()) {
+            JSONObject().put("error", "ข้อความว่าง")
+        } else {
+            broadcastAnnouncementToSatellites(msg)
+            JSONObject().put("ok", true).put("sent", msg).put("peers", satellitePeers.value.count { it.isOnline() })
         }
     }
 

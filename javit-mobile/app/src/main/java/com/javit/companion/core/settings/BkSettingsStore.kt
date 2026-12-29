@@ -55,7 +55,13 @@ data class BkSettings(
     val homeGlassAlphaPct: Int = 34,        // 0..85% translucent frosted glass alpha for floating HUD overlays
     val homeShowQuickDock: Boolean = false, // Optional bottom quick shortcuts dock (hidden by default for 86% robot stage)
     val homeShowFavoriteApps: Boolean = false, // Optional favorite apps strip on Home (hidden by default for 86% robot stage)
-    val homeTranscriptAutoHide: Boolean = true // Auto-hide live transcript when quiet so robot stage stays unobstructed
+    val homeTranscriptAutoHide: Boolean = true, // Auto-hide live transcript when quiet so robot stage stays unobstructed
+    val marketEnabled: Boolean = true,          // Live Gold + Stock + Crypto dashboard & ES3C28P chart feed
+    val marketSymbols: String = "GC=F,BTC-USD,NVDA,TSLA,PTT.BK,^SET.BK",
+    val marketRefreshMin: Int = 5,              // 1..60 min auto-refresh interval
+    val marketAlertsJson: String = "[]",        // Persisted JSON list of MarketPriceAlert
+    val satelliteRoomsJson: String = "{}",      // IP -> Room name map for Room-Aware AI & Smart Home
+    val satelliteBroadcastAlerts: Boolean = true // Broadcast routines, reminders & price alerts to all satellites
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -91,7 +97,9 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         phoneNightStartHour = raw.phoneNightStartHour.coerceIn(0, 23),
         phoneNightEndHour = raw.phoneNightEndHour.coerceIn(0, 23),
         phoneNightBrightnessPct = raw.phoneNightBrightnessPct.coerceIn(5, 60),
-        homeGlassAlphaPct = raw.homeGlassAlphaPct.coerceIn(0, 85)
+        homeGlassAlphaPct = raw.homeGlassAlphaPct.coerceIn(0, 85),
+        marketSymbols = raw.marketSymbols.trim().take(120).ifBlank { "GC=F,BTC-USD,NVDA,TSLA,PTT.BK,^SET.BK" },
+        marketRefreshMin = raw.marketRefreshMin.coerceIn(1, 60)
     )
 
     private fun loadUnlocked(): BkSettings {
@@ -148,7 +156,13 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     homeGlassAlphaPct = o.optInt("homeGlassAlphaPct", 34),
                     homeShowQuickDock = o.optBoolean("homeShowQuickDock", false),
                     homeShowFavoriteApps = o.optBoolean("homeShowFavoriteApps", false),
-                    homeTranscriptAutoHide = o.optBoolean("homeTranscriptAutoHide", true)
+                    homeTranscriptAutoHide = o.optBoolean("homeTranscriptAutoHide", true),
+                    marketEnabled = o.optBoolean("marketEnabled", true),
+                    marketSymbols = o.optString("marketSymbols", "GC=F,BTC-USD,NVDA,TSLA,PTT.BK,^SET.BK"),
+                    marketRefreshMin = o.optInt("marketRefreshMin", 5),
+                    marketAlertsJson = o.optString("marketAlertsJson", "[]"),
+                    satelliteRoomsJson = o.optString("satelliteRoomsJson", "{}"),
+                    satelliteBroadcastAlerts = o.optBoolean("satelliteBroadcastAlerts", true)
                 )
             )
         } catch (_: Exception) {
@@ -200,6 +214,12 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("homeShowQuickDock", s.homeShowQuickDock)
             .put("homeShowFavoriteApps", s.homeShowFavoriteApps)
             .put("homeTranscriptAutoHide", s.homeTranscriptAutoHide)
+            .put("marketEnabled", s.marketEnabled)
+            .put("marketSymbols", s.marketSymbols)
+            .put("marketRefreshMin", s.marketRefreshMin)
+            .put("marketAlertsJson", s.marketAlertsJson)
+            .put("satelliteRoomsJson", s.satelliteRoomsJson)
+            .put("satelliteBroadcastAlerts", s.satelliteBroadcastAlerts)
         return store.writeText(o.toString())
     }
 

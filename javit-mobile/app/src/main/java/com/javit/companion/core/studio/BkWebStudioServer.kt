@@ -38,6 +38,8 @@ class BkWebStudioServer(
     private val smartHome: SmartHomeController,
     private val satelliteHub: SatelliteHub,
     private val backupManager: BkBackupManager,
+    private val marketProvider: () -> JSONObject = { JSONObject().put("ok", false).put("items", JSONArray()) },
+    private val tuyaToggleHandler: (deviceId: String, channel: Int) -> Boolean = { _, _ -> false },
     private val statusProvider: () -> JSONObject
 ) {
     private val _running = MutableStateFlow(false)
@@ -176,6 +178,48 @@ class BkWebStudioServer(
                 val id = query["id"].orEmpty()
                 val res = routineStore.runById(id)
                 jsonOk(JSONObject().put("ok", true).put("result", res))
+            }
+
+            method == "GET" && path == "/api/market" ->
+                jsonOk(marketProvider())
+
+            method == "GET" && path == "/api/tuya/list" -> {
+                val st = smartHome.state.value
+                val tiles = JSONArray()
+                for (d in st.devices) {
+                    val chCount = d.channels.coerceAtLeast(1)
+                    if (chCount == 1) {
+                        tiles.put(
+                            JSONObject()
+                                .put("id", d.id)
+                                .put("ch", 1)
+                                .put("name", d.name)
+                                .put("room", d.room)
+                                .put("on", d.isOn(1))
+                        )
+                    } else {
+                        for (ch in 1..chCount) {
+                            val chLabel = d.channelNames[ch]?.ifBlank { null } ?: "${d.name} #$ch"
+                            tiles.put(
+                                JSONObject()
+                                    .put("id", d.id)
+                                    .put("ch", ch)
+                                    .put("name", chLabel)
+                                    .put("room", d.room)
+                                    .put("on", d.isOn(ch))
+                            )
+                        }
+                    }
+                }
+                jsonOk(JSONObject().put("configured", st.configured).put("tiles", tiles))
+            }
+
+            method == "POST" && path == "/api/tuya/toggle" -> {
+                val id = query["id"].orEmpty().trim()
+                val ch = query["ch"]?.toIntOrNull()?.coerceIn(1, 8) ?: 1
+                if (id.isEmpty()) return jsonErr(400, "missing id")
+                val ok = runCatching { tuyaToggleHandler(id, ch) }.getOrDefault(false)
+                jsonOk(JSONObject().put("ok", ok).put("id", id).put("ch", ch))
             }
 
             method == "GET" && path == "/api/smarthome" -> {

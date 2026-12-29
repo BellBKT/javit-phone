@@ -305,6 +305,44 @@ class SatelliteHub(
         }
     }
 
+    /** Broadcasts 24kHz mono PCM audio simultaneously to EVERY online satellite board (alerts, routines, reminders). */
+    fun broadcastSpeaker24k(pcm24k: ShortArray) {
+        if (pcm24k.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val targets = peerMap.values.filter { (now - it.lastSeenMs) <= 25_000L }
+        if (targets.isEmpty()) return
+        val copy = pcm24k.copyOf()
+        lastSpkActivityMs = now
+        txExecutor.execute {
+            for (p in targets) {
+                sendRaw(p.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(SatelliteProtocol.CTRL_SPEAK_START))
+            }
+            var pos = 0
+            var burst = 0
+            while (pos < copy.size) {
+                val n = minOf(SatelliteProtocol.SPK_FRAME_SAMPLES, copy.size - pos)
+                if (burst > 0) {
+                    try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+                }
+                val payload = SatelliteProtocol.pcm16ToBytes(copy, pos, n)
+                val ts = System.currentTimeMillis()
+                lastSpkActivityMs = ts
+                for (p in targets) {
+                    if (sendRaw(p.address, SatelliteProtocol.MSG_SPK, payload)) {
+                        p.spkTxPkts++
+                        p.lastSeenMs = ts
+                    }
+                }
+                pos += n
+                burst++
+            }
+            for (p in targets) {
+                sendRaw(p.address, SatelliteProtocol.MSG_CTRL, byteArrayOf(SatelliteProtocol.CTRL_SPEAK_END))
+            }
+            log?.info("SAT", "Broadcast 24kHz alert -> ${targets.size} satellites")
+        }
+    }
+
     /**
      * Streams Gemini 4 Live 24kHz PCM back to the active ESP32 satellite.
      * If the satellite is still in `micStreaming == true` (waiting for its 1.4s local VAD end),

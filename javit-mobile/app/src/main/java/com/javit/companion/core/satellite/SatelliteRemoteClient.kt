@@ -33,6 +33,7 @@ data class SatelliteBoardConfig(
     val remoteConfigSupported: Boolean = true,
     val ssid: String = "",
     val rssi: Int = 0,
+    val bssid: String = "",
     val mainLinked: Boolean = false,
     val wake: String = "jarvis",          // jarvis | hiesp | alexa | off
     val wakeThresh: Float = 0.55f,
@@ -51,6 +52,10 @@ data class SatelliteBoardConfig(
     val city: String = "Sichon",          // ES3C28P weather city label
     val lat: Double? = null,              // Optional GPS lat sync from BK Phone
     val lon: Double? = null,              // Optional GPS lon sync from BK Phone
+    val followUpSec: Int = 0,             // Follow-up listen window after AI reply (0=off, 4/6/8 sec)
+    val meshRoam: Boolean = true,         // Auto-roam to stronger Mesh AP when idle & RSSI < -76 dBm
+    val screenMode: Int = 2,              // ES3C28P idle screen: 0=Clock, 1=Market Chart, 2=Auto Rotate
+    val tuyaTouch: Boolean = true,        // ES3C28P touchscreen Tuya switch page enabled
     val host: String = "",
     val key: String = ""
 ) {
@@ -148,6 +153,8 @@ class SatelliteRemoteClient {
                 .add("wake", cfg.wake)
                 .add("wthr", String.format(Locale.US, "%.2f", cfg.wakeThresh.coerceIn(0.20f, 0.90f)))
                 .add("vol", cfg.volume.coerceIn(0, 100).toString())
+                .add("fup", cfg.followUpSec.coerceIn(0, 12).toString())
+                .add("mroam", if (cfg.meshRoam) "1" else "0")
                 .add("host", cfg.host.trim())
                 .add("key", cfg.key.trim())
 
@@ -162,6 +169,8 @@ class SatelliteRemoteClient {
                 form.add("nstart", cfg.nightStart.coerceIn(0, 23).toString())
                 form.add("nend", cfg.nightEnd.coerceIn(0, 23).toString())
                 form.add("nbrt", cfg.nightBright.coerceIn(5, 100).toString())
+                form.add("smode", cfg.screenMode.coerceIn(0, 2).toString())
+                form.add("tuya", if (cfg.tuyaTouch) "1" else "0")
                 if (cfg.city.isNotBlank()) form.add("city", cfg.city.trim())
                 if (cfg.lat != null && cfg.lon != null) {
                     form.add("lat", String.format(Locale.US, "%.4f", cfg.lat))
@@ -235,10 +244,11 @@ class SatelliteRemoteClient {
             http.newCall(req).execute().use { r ->
                 if (r.isSuccessful) {
                     val obj = JSONObject(r.body?.string().orEmpty())
-                    parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_ES3C28P, obj)?.let { info ->
+                    val manifestObj = fetchManifestFromRelease(obj)
+                    parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_ES3C28P, obj, manifestObj)?.let { info ->
                         out[SatelliteBoardConfig.BOARD_ES3C28P] = info
                     }
-                    parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_S3_MINI, obj)?.let { info ->
+                    parseGithubReleaseAssets(SatelliteBoardConfig.BOARD_S3_MINI, obj, manifestObj)?.let { info ->
                         out[SatelliteBoardConfig.BOARD_S3_MINI] = info
                     }
                 }
@@ -277,10 +287,33 @@ class SatelliteRemoteClient {
     suspend fun fetchLatestGithubVersions(): Map<String, String> =
         fetchLatestGithubReleases().mapValues { it.value.version }
 
+    /** Fetches `manifest.json` asset from a GitHub Release when present so board versions never drift from app tag. */
+    private fun fetchManifestFromRelease(releaseJson: JSONObject): JSONObject? {
+        val assets = releaseJson.optJSONArray("assets") ?: return null
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            if (a.optString("name").equals("manifest.json", ignoreCase = true)) {
+                val url = a.optString("browser_download_url")
+                if (url.isBlank()) return null
+                return runCatching {
+                    val req = Request.Builder().url(url).header("User-Agent", "BK-Companion/2.3").build()
+                    http.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) JSONObject(resp.body?.string().orEmpty()) else null
+                    }
+                }.getOrNull()
+            }
+        }
+        return null
+    }
+
     companion object {
         private val VER_REGEX = Regex("""v?(\d+\.\d+\.\d+)""", RegexOption.IGNORE_CASE)
 
-        fun parseGithubReleaseAssets(boardType: String, releaseJson: JSONObject): RemoteReleaseInfo? {
+        fun parseGithubReleaseAssets(
+            boardType: String,
+            releaseJson: JSONObject,
+            manifestJson: JSONObject? = null
+        ): RemoteReleaseInfo? {
             val tagVer = normalizeVersion(releaseJson.optString("tag_name"))
             var factoryUrl: String? = null
             var factoryName: String? = null
@@ -317,11 +350,16 @@ class SatelliteRemoteClient {
                 }
             }
             if (factoryUrl == null && appUrl == null) return null
+            val manifestVer = when (boardType) {
+                SatelliteBoardConfig.BOARD_ES3C28P -> normalizeVersion(manifestJson?.optString("es3c28p").orEmpty())
+                SatelliteBoardConfig.BOARD_S3_MINI -> normalizeVersion(manifestJson?.optString("s3_supermini").orEmpty())
+                else -> ""
+            }
             val assetVer = normalizeVersion(factoryName.orEmpty()).ifBlank { normalizeVersion(appName.orEmpty()) }
-            val ver = if (boardType == SatelliteBoardConfig.BOARD_S3_MINI && assetVer.isNotBlank()) {
-                assetVer
-            } else {
-                tagVer.ifBlank { assetVer }
+            val ver = when {
+                manifestVer.isNotBlank() -> manifestVer
+                boardType == SatelliteBoardConfig.BOARD_S3_MINI && assetVer.isNotBlank() -> assetVer
+                else -> tagVer.ifBlank { assetVer }
             }
             if (ver.isBlank()) return null
             return RemoteReleaseInfo(
@@ -404,6 +442,7 @@ class SatelliteRemoteClient {
                 remoteConfigSupported = true,
                 ssid = j.optString("ssid", ""),
                 rssi = j.optInt("rssi", 0),
+                bssid = j.optString("bssid", ""),
                 mainLinked = j.optBoolean("main", false),
                 wake = j.optString("wake", "jarvis").lowercase(Locale.US),
                 wakeThresh = j.optDouble("wthr", 0.55).toFloat().coerceIn(0.20f, 0.90f),
@@ -420,6 +459,10 @@ class SatelliteRemoteClient {
                 nightEnd = j.optInt("nend", 6).coerceIn(0, 23),
                 nightBright = j.optInt("nbrt", if (isEs3c) 15 else 10).coerceIn(5, 100),
                 city = j.optString("city", "Sichon").ifBlank { "Sichon" },
+                followUpSec = j.optInt("fup", 0).coerceIn(0, 12),
+                meshRoam = j.optInt("mroam", 1) != 0,
+                screenMode = j.optInt("smode", 2).coerceIn(0, 2),
+                tuyaTouch = j.optInt("tuya", 1) != 0,
                 host = j.optString("host", ""),
                 key = j.optString("key", "")
             )

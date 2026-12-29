@@ -204,6 +204,16 @@ fun JavitCompanionApp(
         if (homeSignal > 0) vm.actionBus.goHome()
     }
 
+    // Auto-wake from NightStand screensaver back to the 3D Robot Home whenever a voice turn starts!
+    LaunchedEffect(activeScreen, liveState, liveSpeaking) {
+        if (activeScreen == BkScreen.NightStand &&
+            (liveSpeaking || liveState == LiveConnectionState.CONNECTING || liveState == LiveConnectionState.READY)
+        ) {
+            onMarkInteraction()
+            vm.actionBus.goHome()
+        }
+    }
+
     // Auto-Idle AMOLED Clock Screensaver & Auto-Night Stand Schedule on Phone Home!
     LaunchedEffect(
         activeScreen,

@@ -44,6 +44,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -82,6 +84,7 @@ private enum class SettingsPage(
     VOICE_WAKE("ไมค์ระยะไกล · ปลุกด้วยเสียง", Icons.Default.GraphicEq),
     AVATAR_3D("ตัวละคร 3D · แชท · Launcher", Icons.Default.SmartToy),
     HUD_CAMERA("ธีม HUD · นาฬิกา · กล้อง AI", Icons.Default.Palette),
+    MARKET("ตลาดสด · ทองคำ · หุ้น", Icons.Default.ShowChart),
     TUYA("Tuya Smart Home (ไฟบ้าน)", Icons.Default.Lightbulb),
     ROUTINES("Routines · ตั้งเวลาอัตโนมัติ", Icons.Default.AutoAwesome),
     IR_BLASTER("รีโมตอินฟราเรด · สร้างรีโมตเอง", Icons.Default.SettingsRemote),
@@ -127,10 +130,13 @@ fun SystemControlCenter(
     val studioUrl by vm.webStudioUrl.collectAsState()
     val customRemotes by vm.irStore.remotes.collectAsState()
     val usbBoards by vm.usbBoards.collectAsState()
+    val marketSnap by vm.marketSnapshot.collectAsState()
     val hasIr = remember { vm.irBlaster.hasIrEmitter() }
     val isLauncher = remember { isDefaultHomeLauncher(context) }
 
     var activePage by remember { mutableStateOf(SettingsPage.HUB) }
+    // Hoist ScrollState outside the HUB/SubPage branch so pressing Back NEVER resets scroll to top!
+    val hubScrollState = rememberScrollState()
 
     // Hardware/gesture Back inside any Settings sub-page returns cleanly to the Settings Hub
     BackHandler(enabled = activePage != SettingsPage.HUB) {
@@ -187,138 +193,144 @@ fun SystemControlCenter(
             val onlineSats = satPeers.count { it.isOnline() }
             val pal = bkThemePalette(settings.hudTheme)
             val errCount = logs.count { it.level == "ERR" }
+            val goldBadge = if (marketSnap.goldThbBaht > 0.0) {
+                "฿${String.format(Locale.US, "%,.0f", marketSnap.goldThbBaht)}"
+            } else if (settings.marketEnabled) "ทอง/หุ้น" else "ปิดอยู่"
 
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    "เลือกหมวดตั้งค่า (แตะเพื่อเปิดหน้าแยก)",
-                    color = BkColors.TextSecondary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-
-                SettingsHubRow(
+            val tiles = listOf(
+                HubTileSpec(
                     icon = SettingsPage.AI_BRAIN.icon,
                     tint = BkColors.Cyan,
-                    title = SettingsPage.AI_BRAIN.titleTh,
-                    subtitle = "${settings.agentName} · ${settings.liveVoiceName} · " +
-                        if (hasApiKey) "API Key พร้อม" else "ยังไม่ใส่ API Key",
+                    label = "สมอง AI",
+                    badge = if (hasApiKey) settings.agentName else "ใส่คีย์",
                     active = hasApiKey,
                     onClick = { activePage = SettingsPage.AI_BRAIN }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.VOICE_WAKE.icon,
                     tint = BkColors.Emerald,
-                    title = SettingsPage.VOICE_WAKE.titleTh,
-                    subtitle = buildString {
-                        append(if (wakeOn) "ฟังอัตโนมัติ: เปิด" else "ฟังอัตโนมัติ: ปิด")
-                        if (settings.standbyWakeEnabled) append(" · ประหยัดโควตา C3")
-                        if (settings.proximityWaveEnabled) append(" · โบกมือ C6")
-                    },
+                    label = "เสียง & ปลุก",
+                    badge = if (wakeOn || settings.standbyWakeEnabled) "เปิดอยู่" else "ปิดอยู่",
                     active = wakeOn || settings.standbyWakeEnabled,
                     onClick = { activePage = SettingsPage.VOICE_WAKE }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.AVATAR_3D.icon,
                     tint = BkColors.Sky,
-                    title = SettingsPage.AVATAR_3D.titleTh,
-                    subtitle = "หุ่น: ${curAv?.displayName ?: "BK"} (${allAvatars.size} ตัว) · " +
-                        if (isLauncher) "เป็นหน้าโฮมหลัก" else "ยังไม่ตั้ง Launcher",
+                    label = "หุ่น 3D",
+                    badge = curAv?.displayName?.take(10) ?: "${allAvatars.size} ตัว",
                     active = true,
                     onClick = { activePage = SettingsPage.AVATAR_3D }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.HUD_CAMERA.icon,
                     tint = BkColors.Amber,
-                    title = SettingsPage.HUD_CAMERA.titleTh,
-                    subtitle = "ธีม ${pal.labelTh.substringBefore(" ")} · " +
-                        when {
-                            visionOn -> "กล้อง AI สดเปิดอยู่"
-                            sentryOn -> "เฝ้าบ้านจับได้ $sentryCount ครั้ง"
-                            else -> "นาฬิกา AMOLED · กล้อง AI"
-                        },
+                    label = "ธีม & กล้อง",
+                    badge = pal.labelTh.substringBefore(" ").take(9),
                     active = visionOn || sentryOn,
                     onClick = { activePage = SettingsPage.HUD_CAMERA }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
+                    icon = SettingsPage.MARKET.icon,
+                    tint = BkColors.Amber,
+                    label = "ตลาด & ทอง",
+                    badge = goldBadge,
+                    active = settings.marketEnabled,
+                    onClick = { activePage = SettingsPage.MARKET }
+                ),
+                HubTileSpec(
                     icon = SettingsPage.TUYA.icon,
                     tint = BkColors.Cyan,
-                    title = SettingsPage.TUYA.titleTh,
-                    subtitle = if (smartState.configured)
-                        "เชื่อมแล้ว (${smartState.region.uppercase()}) · ${smartState.devices.size} อุปกรณ์"
-                    else "ยังไม่ได้ตั้งค่า Access ID / Secret",
+                    label = "ไฟบ้าน Tuya",
+                    badge = if (smartState.configured) "${smartState.devices.size} ตัว" else "ตั้งค่า",
                     active = smartState.configured,
                     onClick = { activePage = SettingsPage.TUYA }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.ROUTINES.icon,
                     tint = BkColors.Emerald,
-                    title = SettingsPage.ROUTINES.titleTh,
-                    subtitle = "${routines.size} รายการ · เปิดตั้งเวลา ${routines.count { it.scheduleEnabled }} งาน",
+                    label = "Routines",
+                    badge = "${routines.size} งาน",
                     active = routines.any { it.scheduleEnabled },
                     onClick = { activePage = SettingsPage.ROUTINES }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.IR_BLASTER.icon,
                     tint = BkColors.Cyan,
-                    title = SettingsPage.IR_BLASTER.titleTh,
-                    subtitle = if (hasIr) "รีโมตของฉัน ${customRemotes.size} ชุด · สแกนหารหัสยี่ห้อทั่วไป" else "อุปกรณ์นี้ไม่มีหลอด IR",
+                    label = "รีโมต IR",
+                    badge = if (hasIr) "${customRemotes.size} ชุด" else "ไม่มี IR",
                     active = hasIr,
                     onClick = { activePage = SettingsPage.IR_BLASTER }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.SATELLITE.icon,
                     tint = BkColors.Cyan,
-                    title = SettingsPage.SATELLITE.titleTh,
-                    subtitle = if (satRunning) "UDP :47810 เปิด · ออนไลน์ $onlineSats บอร์ด"
-                    else "ปิดอยู่ · อุปกรณ์เสริม: ${status.labelTh}",
+                    label = "บอร์ดรอง ESP",
+                    badge = if (satRunning) "$onlineSats ออนไลน์" else "ปิดอยู่",
                     active = satRunning && onlineSats > 0,
                     onClick = { activePage = SettingsPage.SATELLITE }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.ESP_FLASHER.icon,
                     tint = BkColors.Emerald,
-                    title = SettingsPage.ESP_FLASHER.titleTh,
-                    subtitle = if (usbBoards.isNotEmpty()) "พบ USB-OTG ${usbBoards.size} บอร์ด · พร้อมแฟลช"
-                    else "แฟลช ES3C28P Satellite & S3 Super Mini ผ่านมือถือ",
+                    label = "อัปเดต OTA",
+                    badge = if (usbBoards.isNotEmpty()) "USB ${usbBoards.size}" else "Wi-Fi/USB",
                     active = usbBoards.isNotEmpty(),
                     onClick = {
                         vm.refreshUsbBoards()
                         activePage = SettingsPage.ESP_FLASHER
                     }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.WEB_BACKUP.icon,
                     tint = BkColors.Sky,
-                    title = SettingsPage.WEB_BACKUP.titleTh,
-                    subtitle = if (studioRunning && studioUrl.isNotEmpty()) studioUrl
-                    else "ปิดอยู่ · สำรอง/กู้คืนไฟล์ .zip",
+                    label = "Web & ZIP",
+                    badge = if (studioRunning) ":8080 เปิด" else "สำรองข้อมูล",
                     active = studioRunning,
                     onClick = { activePage = SettingsPage.WEB_BACKUP }
-                )
-
-                SettingsHubRow(
+                ),
+                HubTileSpec(
                     icon = SettingsPage.DATA_LOG.icon,
                     tint = if (errCount > 0) BkColors.Amber else BkColors.Sky,
-                    title = SettingsPage.DATA_LOG.titleTh,
-                    subtitle = "${logs.size} บรรทัด" + if (errCount > 0) " · พบ ERR $errCount" else " · ปกติ",
+                    label = "Log ระบบ",
+                    badge = if (errCount > 0) "ERR $errCount" else "${logs.size} แถว",
                     active = false,
                     onClick = { activePage = SettingsPage.DATA_LOG }
                 )
+            )
+
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(hubScrollState)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("ศูนย์ควบคุม BK v2.3.0", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("แตะไอคอนเพื่อตั้งค่า", color = BkColors.TextSecondary, fontSize = 11.sp)
+                }
+
+                tiles.chunked(3).forEach { rowTiles ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowTiles.forEach { t ->
+                            SettingsHubIconTile(
+                                spec = t,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(3 - rowTiles.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
 
                 if (notice.isNotEmpty()) {
                     Text(notice, fontSize = 12.sp, color = BkColors.Amber, modifier = Modifier.padding(4.dp))
@@ -391,6 +403,7 @@ fun SystemControlCenter(
                             requireCamera = ::requireCamera,
                             requireMic = ::requireMic
                         )
+                        SettingsPage.MARKET -> MarketSettingsPage(vm = vm)
                         SettingsPage.TUYA -> TuyaSettingsPage(
                             vm = vm,
                             onPickTuyaJson = { tuyaJsonPicker.launch(arrayOf("*/*")) }
@@ -428,40 +441,67 @@ fun SystemControlCenter(
     }
 }
 
+private data class HubTileSpec(
+    val icon: ImageVector,
+    val tint: Color,
+    val label: String,
+    val badge: String,
+    val active: Boolean,
+    val onClick: () -> Unit
+)
+
 @Composable
-private fun SettingsHubRow(
-    icon: ImageVector,
-    tint: Color,
-    title: String,
-    subtitle: String,
-    active: Boolean,
-    onClick: () -> Unit
+private fun SettingsHubIconTile(
+    spec: HubTileSpec,
+    modifier: Modifier = Modifier
 ) {
-    BkHudCard(active = active, modifier = Modifier.fillMaxWidth().clickable { onClick() }) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+    BkHudCard(
+        active = spec.active,
+        modifier = modifier.clickable { spec.onClick() }
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(tint.copy(alpha = 0.14f)),
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(spec.tint.copy(alpha = if (spec.active) 0.20f else 0.11f))
+                    .border(
+                        width = 1.dp,
+                        color = spec.tint.copy(alpha = if (spec.active) 0.55f else 0.22f),
+                        shape = RoundedCornerShape(12.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                Icon(spec.icon, contentDescription = spec.label, tint = spec.tint, modifier = Modifier.size(24.dp))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, color = BkColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text(subtitle, color = if (active) tint else BkColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = BkColors.TextSecondary,
-                modifier = Modifier.size(20.dp)
+            Text(
+                spec.label,
+                color = BkColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
+            Surface(
+                color = if (spec.active) spec.tint.copy(alpha = 0.15f) else Color(0xFF0A1B33),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    spec.badge,
+                    color = if (spec.active) spec.tint else BkColors.TextSecondary,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
     }
 }
@@ -2363,6 +2403,31 @@ private fun SatelliteEsp32SettingsPage(
                     onCheckedChange = { on -> vm.updateSettings { it.copy(satelliteMirrorPhone = on) } }
                 )
             }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("ประกาศแจ้งเตือน / Routine / ราคาทอง ออกทุกบอร์ด", color = BkColors.TextPrimary, fontSize = 12.sp)
+                    Text("ส่งเสียงประกาศพร้อมกันทุกบอร์ดรองที่ออนไลน์อยู่", color = BkColors.TextSecondary, fontSize = 10.sp)
+                }
+                Switch(
+                    checked = settings.satelliteBroadcastAlerts,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(satelliteBroadcastAlerts = on) } }
+                )
+            }
+            if (satPeers.any { it.isOnline() }) {
+                OutlinedButton(
+                    onClick = { vm.broadcastAnnouncementToSatellites("ทดสอบระบบประกาศเสียงออกบอร์ดรองทุกตัวในบ้านครับ") },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("📢 ทดสอบประกาศเสียงออกบอร์ดรองทุกตัว", fontSize = 11.sp)
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = satKeyInput,
@@ -2397,6 +2462,7 @@ private fun SatelliteEsp32SettingsPage(
                         SatelliteRemoteClient.compareSemver(curVer, latestVer) < 0
                     val isEditing = editingBoardIp == p.ip
 
+                    val roomTag = vm.satelliteRoomFor(p.ip)
                     Surface(
                         color = if (isEditing) BkColors.Cyan.copy(alpha = 0.14f) else Color(0xFF06162E),
                         shape = RoundedCornerShape(10.dp),
@@ -2408,7 +2474,7 @@ private fun SatelliteEsp32SettingsPage(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        "${if (on) "🟢" else "⚪"} ${cfg?.name ?: p.label}",
+                                        "${if (on) "🟢" else "⚪"} ${cfg?.name ?: p.label}" + if (roomTag.isNotBlank()) " · [$roomTag]" else "",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = if (on) BkColors.Emerald else BkColors.TextSecondary
@@ -2456,8 +2522,10 @@ private fun SatelliteEsp32SettingsPage(
                         val liveCfg = cfg ?: SatelliteBoardConfig(ip = p.ip, boardType = boardType, name = p.label)
                         SatelliteRemoteConfigEditor(
                             initialCfg = liveCfg,
+                            initialRoom = vm.satelliteRoomFor(p.ip),
                             busy = boardBusy,
                             onSave = { updated -> vm.saveSatelliteConfig(updated) },
+                            onSaveRoom = { newRoom -> vm.setSatelliteRoom(p.ip, newRoom) },
                             onBeep = { vm.beepSatellite(p.ip) },
                             onReboot = { vm.rebootSatellite(p.ip) },
                             onOpenOta = onOpenOtaFlasher
@@ -2696,13 +2764,16 @@ private fun DataLogSettingsPage(vm: JavitViewModel, context: Context) {
 @Composable
 private fun SatelliteRemoteConfigEditor(
     initialCfg: SatelliteBoardConfig,
+    initialRoom: String = "",
     busy: Boolean,
     onSave: (SatelliteBoardConfig) -> Unit,
+    onSaveRoom: (String) -> Unit = {},
     onBeep: () -> Unit,
     onReboot: () -> Unit,
     onOpenOta: () -> Unit
 ) {
     var draft by remember(initialCfg) { mutableStateOf(initialCfg) }
+    var roomDraft by remember(initialRoom, initialCfg.ip) { mutableStateOf(initialRoom) }
     val isEs3c = draft.boardType == SatelliteBoardConfig.BOARD_ES3C28P
 
     Surface(
@@ -2742,6 +2813,35 @@ private fun SatelliteRemoteConfigEditor(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            // 0. Room-Aware Smart Home Binding (stored on BK Phone Hub)
+            Text("ชื่อห้องประจำบอร์ด (เวลาสั่ง \"เปิดไฟ\" จะรู้ว่าห้องไหน):", fontSize = 11.sp, color = BkColors.Cyan)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = roomDraft,
+                    onValueChange = { roomDraft = it.take(28) },
+                    label = { Text("เช่น ห้องนอน / ห้องนั่งเล่น") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = { onSaveRoom(roomDraft) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text("ผูกห้อง", fontSize = 11.sp) }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("ห้องนั่งเล่น", "ห้องนอน", "ห้องทำงาน", "ห้องครัว").forEach { r ->
+                    FilterChip(
+                        selected = roomDraft == r,
+                        onClick = {
+                            roomDraft = r
+                            onSaveRoom(r)
+                        },
+                        label = { Text(r, fontSize = 9.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             // 1. Offline Wake Word Picker
@@ -2862,6 +2962,64 @@ private fun SatelliteRemoteConfigEditor(
             }
 
             // Shared Auto Night Dimming Schedule (BOTH ES3C28P v1.6.0+ & S3 Super Mini v0.5.2!)
+            HorizontalDivider(color = BkColors.Border)
+
+            // Follow-up Conversation Mode (BOTH boards!)
+            Text("คุยต่อเนื่องหลัง AI ตอบจบ (ไม่ต้องเรียกคำปลุกซ้ำ):", fontSize = 11.sp, color = BkColors.Cyan, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(0 to "ปิด", 4 to "4 วิ", 6 to "6 วิ", 8 to "8 วิ").forEach { (sec, flbl) ->
+                    FilterChip(
+                        selected = draft.followUpSec == sec,
+                        onClick = { draft = draft.copy(followUpSec = sec) },
+                        label = { Text(flbl, fontSize = 10.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Mesh Auto-Roam (BOTH boards!)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("สลับ Mesh Wi-Fi ตัวใกล้สุดอัตโนมัติ (Auto-Roam)", fontSize = 11.sp, color = BkColors.TextPrimary)
+                    Text(
+                        if (draft.rssi != 0) "สัญญาณตอนนี้: ${draft.rssi} dBm" + if (draft.bssid.isNotBlank()) " · ${draft.bssid}" else ""
+                        else "สแกนหาตัวแรงกว่าเมื่อ RSSI ต่ำกว่า -76 dBm",
+                        fontSize = 9.sp,
+                        color = BkColors.TextSecondary,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Switch(
+                    checked = draft.meshRoam,
+                    onCheckedChange = { draft = draft.copy(meshRoam = it) }
+                )
+            }
+
+            if (isEs3c) {
+                // ES3C28P Idle Screen Mode (Clock / Gold-Stock Chart / Auto Rotate) + Tuya Touch Switches
+                Text("โหมดหน้าพักจอ 2.8\" (นาฬิกา & กราฟทอง-หุ้น):", fontSize = 11.sp, color = BkColors.Amber, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(0 to "นาฬิกา", 1 to "กราฟทอง", 2 to "สลับอัตโนมัติ").forEach { (m, mlbl) ->
+                        FilterChip(
+                            selected = draft.screenMode == m,
+                            onClick = { draft = draft.copy(screenMode = m) },
+                            label = { Text(mlbl, fontSize = 10.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("ปุ่มแตะคุมไฟ Tuya บนจอ 2.8\"", fontSize = 11.sp, color = BkColors.TextPrimary)
+                        Text("ปัด/แตะแถบด้านล่างเพื่อเปิด-ปิดไฟบ้านจากจอบอร์ดได้", fontSize = 9.sp, color = BkColors.TextSecondary)
+                    }
+                    Switch(
+                        checked = draft.tuyaTouch,
+                        onCheckedChange = { draft = draft.copy(tuyaTouch = it) }
+                    )
+                }
+            }
+
             HorizontalDivider(color = BkColors.Border)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

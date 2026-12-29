@@ -162,10 +162,21 @@ jobs:
           name: bk-s3-supermini-satellite-fw
           path: dist-all
 
-      - name: Generate SHA256SUMS
+      - name: Generate manifest.json and SHA256SUMS
         run: |
+          APK_VER=$(grep -Eo 'versionName = "[0-9]+\.[0-9]+\.[0-9]+"' javit-mobile/app/build.gradle.kts | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          ES3C_VER=$(grep -Eo 'kFwVersion = "[0-9]+\.[0-9]+\.[0-9]+"' firmware/es3c28p-satellite/src/main.cpp | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+          MINI_VER=$(grep -Eo 'v[0-9]+\.[0-9]+\.[0-9]+' firmware/s3-supermini-satellite/src/wake/SatWebUi.h | head -n 1 | tr -d 'v')
+          cat > dist-all/manifest.json <<EOF
+          {
+            "apk": "${APK_VER:-2.3.0}",
+            "es3c28p": "${ES3C_VER:-2.3.0}",
+            "s3_supermini": "${MINI_VER:-0.5.5}"
+          }
+          EOF
+          cat dist-all/manifest.json
           cd dist-all
-          sha256sum BK.apk BK-ES3C28P-Satellite-factory.bin BK-ES3C28P-Satellite-app.bin BK-S3-SuperMini-*.bin > SHA256SUMS.txt
+          sha256sum BK.apk BK-ES3C28P-Satellite-factory.bin BK-ES3C28P-Satellite-app.bin BK-S3-SuperMini-*.bin manifest.json > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish single latest official release (on v* tag)

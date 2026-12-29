@@ -121,6 +121,8 @@ struct Config {
     uint8_t nightStart = 22;   // ชั่วโมงเริ่มโหมดกลางคืน (0..23)
     uint8_t nightEnd   = 6;    // ชั่วโมงจบโหมดกลางคืน (0..23)
     uint8_t nightBright = 10;  // ความสว่างจอ+ไฟตอนกลางคืนเวลาพักจอ (ค่าเริ่มต้น 10%)
+    uint8_t followUpSec = 0;   // คุยต่อเนื่องหลัง AI ตอบจบ (0=ปิด, 4/6/8 วิ)
+    bool meshRoam      = true; // สลับไป Mesh ตัวใกล้สุดอัตโนมัติเมื่อสัญญาณอ่อนกว่า -76 dBm
 };
 
 static Config cfg;
@@ -152,6 +154,8 @@ static volatile uint32_t lastMainRxMs = 0;
 static uint32_t lastHelloMs = 0;
 static uint32_t lastPingMs = 0;
 static volatile uint32_t lastSpkRxMs = 0;
+static uint32_t followUpTriggerAtMs = 0;
+static bool isFollowUpTurn = false;
 static uint32_t errorUntilMs = 0;
 static volatile bool spkActive = false;
 static volatile bool spkEndFlag = false;
@@ -261,6 +265,9 @@ static void loadConfig() {
     cfg.nightStart = prefs.getUChar("nstart", 22);
     cfg.nightEnd = prefs.getUChar("nend", 6);
     cfg.nightBright = prefs.getUChar("nbrt", 10);
+    cfg.followUpSec = prefs.getUChar("fup", 0);
+    cfg.meshRoam = prefs.getBool("mroam", true);
+    if (cfg.followUpSec > 12) cfg.followUpSec = 12;
     if (cfg.oledBright > 100) cfg.oledBright = 100;
     if (cfg.ledBright > 100) cfg.ledBright = 100;
     if (cfg.nightBright > 100) cfg.nightBright = 100;
@@ -285,6 +292,8 @@ static void saveConfig() {
     prefs.putUChar("nstart", cfg.nightStart);
     prefs.putUChar("nend", cfg.nightEnd);
     prefs.putUChar("nbrt", cfg.nightBright);
+    prefs.putUChar("fup", cfg.followUpSec);
+    prefs.putBool("mroam", cfg.meshRoam);
     prefs.end();
 }
 
@@ -602,7 +611,7 @@ static void updateOledDisplay() {
 }
 
 static void printStatus() {
-    Serial.println("--- JAVIT Satellite v0.5.4 (Jarvis Calibrated + Fast Save + Stable Reconnect) ---");
+    Serial.println("--- JAVIT Satellite v0.5.5 (Follow-up + Mesh Auto-Roam + Jarvis Calibrated) ---");
     Serial.printf("Wi-Fi SSID : %s (%s)\n", cfg.ssid[0] ? cfg.ssid : "(ยังไม่ตั้ง)",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "ไม่ได้เชื่อมต่อ");
     Serial.printf("Host config: %s\n", cfg.host[0] ? cfg.host : "(ค้นหาอัตโนมัติ)");
@@ -843,6 +852,8 @@ static void setupWebServer() {
         j += "\"nstart\":" + String(cfg.nightStart) + ",";
         j += "\"nend\":" + String(cfg.nightEnd) + ",";
         j += "\"nbrt\":" + String(cfg.nightBright) + ",";
+        j += "\"fup\":" + String(cfg.followUpSec) + ",";
+        j += "\"mroam\":" + String(cfg.meshRoam ? 1 : 0) + ",";
         j += "\"is_night\":" + String(isNightNow() ? "true" : "false");
         j += "}";
         webServer.send(200, "application/json; charset=utf-8", j);
@@ -935,6 +946,15 @@ static void setupWebServer() {
             if (v < 0) v = 0; if (v > 100) v = 100;
             cfg.nightBright = (uint8_t)v;
         }
+        if (webServer.hasArg("fup")) {
+            int v = webServer.arg("fup").toInt();
+            if (v < 0) v = 0; if (v > 12) v = 12;
+            cfg.followUpSec = (uint8_t)v;
+        }
+        if (webServer.hasArg("mroam")) {
+            String mr = webServer.arg("mroam");
+            cfg.meshRoam = (mr == "1" || mr == "true" || mr == "on");
+        }
         oled.setBrightness(effectiveOledBrightness());
         updateLed();
         if (webServer.hasArg("host")) {
@@ -993,7 +1013,7 @@ void setup() {
     digitalWrite(PIN_SPK_SD, LOW);
     setLed(40, 15, 0);
 
-    Serial.println("\n=== JAVIT Satellite v0.5.4 (Jarvis Calibrated + Fast Save + Stable Reconnect) ===");
+    Serial.println("\n=== JAVIT Satellite v0.5.5 (Follow-up + Mesh Auto-Roam + Jarvis Calibrated) ===");
     Serial.printf("PSRAM: %u bytes, Free Internal: %u bytes\n",
                   (unsigned)ESP.getPsramSize(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
@@ -1177,7 +1197,7 @@ void loop() {
     if (!mainLinked) {
         if ((int32_t)(now - lastHelloMs) >= (int32_t)kHelloIntervalMs) {
             lastHelloMs = now;
-            const char* name = "javit-sat-s3|v0.5.4";
+            const char* name = "javit-sat-s3|v0.5.5";
             // ส่งทั้ง Unicast ไป IP ล่าสุด (ทะลุ Android Doze/HyperOS) และ Broadcast เผื่อ IP เปลี่ยน
             IPAddress unicastIp(0, 0, 0, 0);
             if (cfg.host[0]) unicastIp.fromString(cfg.host);
@@ -1200,11 +1220,71 @@ void loop() {
         sendUdp(mainIp, MSG_PING, nullptr, 0);
     }
 
+    // 0) ตรวจจบการตอบของ AI -> เปิดโหมดคุยต่อเนื่อง (Follow-up) อัตโนมัติถ้าเปิดใช้งาน
+    static bool prevSpkActive = false;
+    if (prevSpkActive && !spkActive && cfg.followUpSec > 0 && !micStreaming && mainLinked) {
+        followUpTriggerAtMs = now + 380;
+    }
+    prevSpkActive = spkActive;
+    if (followUpTriggerAtMs != 0 && (int32_t)(now - followUpTriggerAtMs) >= 0) {
+        followUpTriggerAtMs = 0;
+        if (!micStreaming && !spkActive && mainLinked && cfg.followUpSec > 0) {
+            Serial.printf("[SAT] คุยต่อเนื่อง (%us)...\n", (unsigned)cfg.followUpSec);
+            wakeStartMs = now;
+            wakeLastVoiceMs = now;
+            wakeHeardSpeech = false;
+            wakeModeActive = true;
+            isFollowUpTurn = true;
+            micStreaming = true;
+            sendCtrl(CTRL_START);
+        }
+    }
+
+    // Mesh Auto-Roam ตอนพักจอ (Idle) เมื่อสัญญาณอ่อนกว่า -76 dBm ต่อเนื่อง 2 นาที
+    static uint32_t weakRssiSinceMs = 0;
+    static uint32_t lastRoamCheckMs = 0;
+    if (cfg.meshRoam && wifiUp && !micStreaming && !spkActive) {
+        int curRssi = WiFi.RSSI();
+        if (curRssi < -76 && curRssi > -120) {
+            if (weakRssiSinceMs == 0) weakRssiSinceMs = now;
+            if ((int32_t)(now - weakRssiSinceMs) > 120000 && (int32_t)(now - lastRoamCheckMs) > 120000) {
+                lastRoamCheckMs = now;
+                weakRssiSinceMs = 0;
+                int n = WiFi.scanNetworks(false, false, false, 200);
+                int bestIdx = -1, bestRssi = curRssi;
+                for (int i = 0; i < n; i++) {
+                    if (WiFi.SSID(i) == cfg.ssid && WiFi.RSSI(i) > bestRssi) {
+                        bestRssi = WiFi.RSSI(i);
+                        bestIdx = i;
+                    }
+                }
+                if (bestIdx >= 0 && bestRssi >= curRssi + 12) {
+                    uint8_t bssid[6];
+                    memcpy(bssid, WiFi.BSSID(bestIdx), 6);
+                    int32_t ch = WiFi.channel(bestIdx);
+                    Serial.printf("[WiFi] Mesh Auto-Roam: %d -> %d dBm (%s)\n",
+                                  curRssi, bestRssi, WiFi.BSSIDstr(bestIdx).c_str());
+                    WiFi.scanDelete();
+                    WiFi.disconnect(false);
+                    WiFi.begin(cfg.ssid, cfg.pass, ch, bssid, true);
+                } else {
+                    WiFi.scanDelete();
+                }
+            }
+        } else {
+            weakRssiSinceMs = 0;
+        }
+    } else {
+        weakRssiSinceMs = 0;
+    }
+
     // 1) ตรวจการเรียกคำปลุก (Wake Word)
     if (wakeWord.takeDetection()) {
         if (!micStreaming && !spkActive) {
             Serial.printf("[Wake] ได้ยินคำปลุก \"%s\" -> เริ่มฟังคำสั่ง...\n",
                           SatWakeWord::modelToLabel(wakeWord.model()));
+            followUpTriggerAtMs = 0;
+            isFollowUpTurn = false;
             chimeRequested = true;
             wakeStartMs = now;
             wakeLastVoiceMs = now;
@@ -1217,14 +1297,18 @@ void loop() {
 
     // 2) ตรวจจบประโยคอัตโนมัติในโหมดคำปลุก (Auto-VAD)
     if (wakeModeActive && micStreaming) {
+        const uint32_t noSpeechLimit = isFollowUpTurn
+            ? (uint32_t)constrain((int)cfg.followUpSec, 3, 12) * 1000UL
+            : kWakeNoSpeechMs;
         const bool silenceDone = wakeHeardSpeech && ((int32_t)(now - wakeLastVoiceMs) >= (int32_t)kWakeSilenceEndMs);
-        const bool noSpeech    = !wakeHeardSpeech && ((int32_t)(now - wakeStartMs) >= (int32_t)kWakeNoSpeechMs);
+        const bool noSpeech    = !wakeHeardSpeech && ((int32_t)(now - wakeStartMs) >= (int32_t)noSpeechLimit);
         const bool tooLong     = ((int32_t)(now - wakeStartMs) >= (int32_t)kWakeMaxTalkMs);
 
         if (silenceDone || noSpeech || tooLong) {
             Serial.printf("[Wake] จบการฟัง (%s)\n",
                           silenceDone ? "เงียบหลังพูด" : (noSpeech ? "ไม่มีเสียงพูด" : "ครบ 15 วิ"));
             wakeModeActive = false;
+            isFollowUpTurn = false;
             micStreaming = false;
             sendCtrl(CTRL_STOP);
         }

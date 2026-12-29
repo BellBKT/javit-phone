@@ -7,7 +7,7 @@
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "2.2.8";
+constexpr const char* kFwVersion = "2.3.0";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
@@ -135,8 +135,41 @@ struct SatConfig {
     char city[32]       = "Sichon";
     float lat           = 8.983f;   // Sichon, Nakhon Si Thammarat default
     float lon           = 99.888f;
+    uint8_t followUpSec = 0;        // Follow-up listening window after AI reply (0=off, 4/6/8 sec)
+    bool meshRoam       = true;     // Auto-roam to stronger Mesh AP when idle & RSSI < -76 dBm
+    uint8_t screenMode  = 2;        // Idle screensaver: 0=Clock, 1=Market Chart, 2=Auto Rotate
+    bool tuyaTouch      = true;     // Show Tuya Smart Home touch switches tab
 };
 static SatConfig cfg;
+
+struct MarketItem {
+    char sym[18]   = "";
+    char sub[22]   = "";
+    char price[22] = "";
+    float chg      = 0.0f;
+    uint8_t pts[24] = {0};
+    uint8_t ptCount = 0;
+};
+static MarketItem marketItems[6];
+static volatile int marketCount = 0;
+static volatile int marketIdx   = 0;
+static volatile bool marketRefreshNow = false;
+
+struct TuyaTile {
+    char id[36]   = "";
+    uint8_t ch    = 1;
+    char name[26] = "";
+    bool on       = false;
+};
+static TuyaTile tuyaTiles[6];
+static volatile int tuyaCount = 0;
+static volatile bool tuyaRefreshNow = false;
+static volatile int pendingTuyaToggle = -1;
+
+// Active 2.8" touchscreen tab: 0=AI/Clock, 1=Gold & Stock Charts, 2=Tuya Switches
+static volatile uint8_t uiPage = 0;
+static volatile uint32_t followUpTriggerAtMs = 0;
+static volatile bool isFollowUpTurn = false;
 
 struct WeatherData {
     bool valid = false;
@@ -341,10 +374,8 @@ static bool initTouchFt6336() {
     return ok;
 }
 
-static bool isScreenTouched() {
+static bool readTouchPoint(int& tx, int& ty) {
     if (!touchPresent) return false;
-    // Fast hardware interrupt check (Active LOW while finger is down)
-    if (digitalRead(kPinTouchInt) == LOW) return true;
     uint8_t d[5] = {0};
     xSemaphoreTake(i2cMtx, portMAX_DELAY);
     Wire.beginTransmission(kFt6336Addr);
@@ -358,7 +389,23 @@ static bool isScreenTouched() {
     xSemaphoreGive(i2cMtx);
     if (got < 5) return false;
     uint8_t pts = d[0] & 0x0F;
-    return (pts >= 1 && pts <= 2);
+    if (pts < 1 || pts > 2) return false;
+    int rx = ((d[1] & 0x0F) << 8) | d[2];
+    int ry = ((d[3] & 0x0F) << 8) | d[4];
+    rx = constrain(rx, 0, 239);
+    ry = constrain(ry, 0, 319);
+    switch (cfg.rotation & 3) {
+        case 0:  tx = rx;       ty = ry;       break;
+        case 1:  tx = ry;       ty = 239 - rx; break;
+        case 2:  tx = 239 - rx; ty = 319 - ry; break;
+        default: tx = 319 - ry; ty = rx;       break;
+    }
+    return true;
+}
+
+static bool isScreenTouched() {
+    int x = 0, y = 0;
+    return readTouchPoint(x, y);
 }
 
 // ---- UDP Helpers (thread-safe across micTask & loop) ----
@@ -378,8 +425,11 @@ static void sendCtrl(CtrlCode code) {
     sendUdp(mainIp, MSG_CTRL, &c, 1);
 }
 
-static void startTalking(bool playChime = false) {
+static void startTalking(bool playChime = false, bool followUp = false) {
     if (mainIp == IPAddress(0, 0, 0, 0)) return;
+    followUpTriggerAtMs = 0;
+    isFollowUpTurn = followUp;
+    uiPage = 0; // Return to Robot Face HUD when talking
     lastActivityMs = millis();
     if (state == SatState::Speaking) {
         spkRing.clear();
@@ -400,6 +450,7 @@ static void stopTalking() {
     if (!micStreaming) return;
     lastActivityMs = millis();
     micStreaming = false;
+    isFollowUpTurn = false;
     state = SatState::Idle;
     wakeWord.reset();
     sendCtrl(CTRL_STOP);
@@ -513,7 +564,12 @@ static void spkTask(void*) {
                 if (paActive && (int32_t)(millis() - lastSpkRxMs) > 900) {
                     setPaEnabled(false);
                     paActive = false;
-                    if (state == SatState::Speaking) state = SatState::Idle;
+                    if (state == SatState::Speaking) {
+                        state = SatState::Idle;
+                        if (cfg.followUpSec > 0 && mainIp != IPAddress(0, 0, 0, 0)) {
+                            followUpTriggerAtMs = millis() + 380;
+                        }
+                    }
                 }
                 vTaskDelay(pdMS_TO_TICKS(8));
                 continue;
@@ -591,8 +647,11 @@ static void micTask(void*) {
                     heardVoice = true;
                     lastVoiceMs = now;
                 }
+                const uint32_t noSpeechLimit = isFollowUpTurn
+                    ? (uint32_t)constrain((int)cfg.followUpSec, 3, 12) * 1000UL
+                    : 5500UL;
                 if ((heardVoice && now - lastVoiceMs > 1500) ||
-                    (!heardVoice && now - talkStartMs > 5500) ||
+                    (!heardVoice && now - talkStartMs > noSpeechLimit) ||
                     (now - talkStartMs > 15000)) {
                     stopTalking();
                 }
@@ -669,14 +728,175 @@ static int extractJsonInt(const String& body, const char* key, int fallback) {
     return body.substring(p, min<int>(p + 10, body.length())).toInt();
 }
 
+static String extractJsonStr(const String& body, const char* key) {
+    int p = body.indexOf(key);
+    if (p < 0) return "";
+    p += strlen(key);
+    while (p < (int)body.length() && (body[p] == ' ' || body[p] == ':')) p++;
+    if (p >= (int)body.length() || body[p] != '"') return "";
+    p++;
+    String out;
+    while (p < (int)body.length() && body[p] != '"') {
+        if (body[p] == '\\' && p + 1 < (int)body.length()) {
+            p++;
+        }
+        out += body[p++];
+    }
+    return out;
+}
+
+static void fetchLanMarket(const IPAddress& hub) {
+    char url[96];
+    snprintf(url, sizeof(url), "http://%s:8080/api/market", hub.toString().c_str());
+    HTTPClient http;
+    http.setConnectTimeout(2500);
+    http.setTimeout(3500);
+    if (!http.begin(url)) return;
+    if (http.GET() == 200) {
+        String body = http.getString();
+        int itemsPos = body.indexOf("\"items\":[");
+        if (itemsPos >= 0) {
+            int pos = itemsPos + 9;
+            int cnt = 0;
+            MarketItem tmp[6];
+            while (cnt < 6) {
+                int ob = body.indexOf('{', pos);
+                if (ob < 0) break;
+                int cb = body.indexOf('}', ob);
+                if (cb < 0) break;
+                String obj = body.substring(ob, cb + 1);
+                pos = cb + 1;
+                String sym = extractJsonStr(obj, "\"sym\"");
+                if (sym.length() == 0) continue;
+                strlcpy(tmp[cnt].sym, sym.c_str(), sizeof(tmp[cnt].sym));
+                strlcpy(tmp[cnt].sub, extractJsonStr(obj, "\"sub\"").c_str(), sizeof(tmp[cnt].sub));
+                strlcpy(tmp[cnt].price, extractJsonStr(obj, "\"price\"").c_str(), sizeof(tmp[cnt].price));
+                tmp[cnt].chg = extractJsonFloat(obj, "\"chg\":", 0.0f);
+                tmp[cnt].ptCount = 0;
+                int pStart = obj.indexOf("\"pts\":[");
+                if (pStart >= 0) {
+                    int a = pStart + 7;
+                    int e = obj.indexOf(']', a);
+                    if (e > a) {
+                        while (a < e && tmp[cnt].ptCount < 24) {
+                            while (a < e && (obj[a] == ',' || obj[a] == ' ')) a++;
+                            if (a >= e) break;
+                            int v = obj.substring(a, min(e, a + 4)).toInt();
+                            tmp[cnt].pts[tmp[cnt].ptCount++] = (uint8_t)constrain(v, 0, 100);
+                            while (a < e && obj[a] != ',') a++;
+                        }
+                    }
+                }
+                cnt++;
+            }
+            if (cnt > 0) {
+                xSemaphoreTake(wxMtx, portMAX_DELAY);
+                for (int i = 0; i < cnt; i++) marketItems[i] = tmp[i];
+                marketCount = cnt;
+                if (marketIdx >= cnt) marketIdx = 0;
+                xSemaphoreGive(wxMtx);
+                forceHudRedraw = true;
+            }
+        }
+    }
+    http.end();
+}
+
+static void fetchLanTuya(const IPAddress& hub) {
+    char url[96];
+    snprintf(url, sizeof(url), "http://%s:8080/api/tuya/list", hub.toString().c_str());
+    HTTPClient http;
+    http.setConnectTimeout(2500);
+    http.setTimeout(3500);
+    if (!http.begin(url)) return;
+    if (http.GET() == 200) {
+        String body = http.getString();
+        int tilesPos = body.indexOf("\"tiles\":[");
+        if (tilesPos >= 0) {
+            int pos = tilesPos + 9;
+            int cnt = 0;
+            TuyaTile tmp[6];
+            while (cnt < 6) {
+                int ob = body.indexOf('{', pos);
+                if (ob < 0) break;
+                int cb = body.indexOf('}', ob);
+                if (cb < 0) break;
+                String obj = body.substring(ob, cb + 1);
+                pos = cb + 1;
+                String id = extractJsonStr(obj, "\"id\"");
+                if (id.length() == 0) continue;
+                strlcpy(tmp[cnt].id, id.c_str(), sizeof(tmp[cnt].id));
+                tmp[cnt].ch = (uint8_t)constrain(extractJsonInt(obj, "\"ch\":", 1), 1, 8);
+                String nm = extractJsonStr(obj, "\"name\"");
+                strlcpy(tmp[cnt].name, nm.length() ? nm.c_str() : "Switch", sizeof(tmp[cnt].name));
+                tmp[cnt].on = (obj.indexOf("\"on\":true") >= 0);
+                cnt++;
+            }
+            xSemaphoreTake(wxMtx, portMAX_DELAY);
+            for (int i = 0; i < cnt; i++) tuyaTiles[i] = tmp[i];
+            tuyaCount = cnt;
+            xSemaphoreGive(wxMtx);
+            forceHudRedraw = true;
+        }
+    }
+    http.end();
+}
+
 static void weatherTask(void*) {
     uint32_t lastFetchMs = 0;
+    uint32_t lastMarketMs = 0;
+    uint32_t lastTuyaMs = 0;
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1500));
+        vTaskDelay(pdMS_TO_TICKS(400));
         if (otaInProgress || WiFi.status() != WL_CONNECTED) continue;
         if (micStreaming || paActive || state == SatState::Talking || state == SatState::Speaking) continue;
         uint32_t now = millis();
-        bool due = weatherRefreshNow || !wx.valid || (now - lastFetchMs >= 900000UL); // every 15 min
+        IPAddress hub = (mainIp != IPAddress(0, 0, 0, 0)) ? mainIp : lastGoodMainIp;
+
+        // 1. Immediate Tuya touch toggle request from 2.8" screen
+        int tog = pendingTuyaToggle;
+        if (tog >= 0 && hub != IPAddress(0, 0, 0, 0)) {
+            pendingTuyaToggle = -1;
+            char idCopy[36] = "";
+            uint8_t chCopy = 1;
+            xSemaphoreTake(wxMtx, portMAX_DELAY);
+            if (tog < tuyaCount) {
+                strlcpy(idCopy, tuyaTiles[tog].id, sizeof(idCopy));
+                chCopy = tuyaTiles[tog].ch;
+            }
+            xSemaphoreGive(wxMtx);
+            if (idCopy[0]) {
+                char url[140];
+                snprintf(url, sizeof(url), "http://%s:8080/api/tuya/toggle?id=%s&ch=%u",
+                         hub.toString().c_str(), idCopy, (unsigned)chCopy);
+                HTTPClient http;
+                http.setConnectTimeout(2500);
+                http.setTimeout(4500);
+                if (http.begin(url)) {
+                    http.POST("");
+                    http.end();
+                }
+                fetchLanTuya(hub);
+                lastTuyaMs = millis();
+            }
+        }
+
+        // 2. Live Gold + Stock sparkline sync from BK Phone (:8080/api/market) every 60s
+        if (hub != IPAddress(0, 0, 0, 0) && (marketRefreshNow || lastMarketMs == 0 || (now - lastMarketMs >= 60000UL))) {
+            marketRefreshNow = false;
+            lastMarketMs = now;
+            fetchLanMarket(hub);
+        }
+
+        // 3. Tuya switch list sync from BK Phone (:8080/api/tuya/list) every 90s (or when entering TUYA tab)
+        if (cfg.tuyaTouch && hub != IPAddress(0, 0, 0, 0) && (tuyaRefreshNow || lastTuyaMs == 0 || (now - lastTuyaMs >= 90000UL))) {
+            tuyaRefreshNow = false;
+            lastTuyaMs = now;
+            fetchLanTuya(hub);
+        }
+
+        // 4. Open-Meteo Weather every 15 min
+        bool due = weatherRefreshNow || !wx.valid || (now - lastFetchMs >= 900000UL);
         if (!due) continue;
         weatherRefreshNow = false;
         lastFetchMs = now;
@@ -738,6 +958,10 @@ static void saveConfig() {
     prefs.putString("city",  cfg.city);
     prefs.putFloat("lat",    cfg.lat);
     prefs.putFloat("lon",    cfg.lon);
+    prefs.putUChar("fup",    cfg.followUpSec);
+    prefs.putBool("mroam",   cfg.meshRoam);
+    prefs.putUChar("smode",  cfg.screenMode);
+    prefs.putBool("tuya",    cfg.tuyaTouch);
     prefs.end();
 }
 
@@ -765,6 +989,10 @@ static void loadConfig() {
     if (cfg.city[0] == '\0') strlcpy(cfg.city, "Sichon", sizeof(cfg.city));
     cfg.lat         = prefs.getFloat("lat", 8.983f);
     cfg.lon         = prefs.getFloat("lon", 99.888f);
+    cfg.followUpSec = constrain((int)prefs.getUChar("fup", 0), 0, 12);
+    cfg.meshRoam    = prefs.getBool("mroam", true);
+    cfg.screenMode  = constrain((int)prefs.getUChar("smode", 2), 0, 2);
+    cfg.tuyaTouch   = prefs.getBool("tuya", true);
     prefs.end();
 }
 
@@ -832,6 +1060,10 @@ static String buildStatusJson() {
     j += "\"nbrt\":" + String(cfg.nightBright) + ",";
     j += "\"is_night\":" + String(isNightNow() ? "true" : "false") + ",";
     j += "\"city\":\"" + jsonEscape(cfg.city) + "\",";
+    j += "\"fup\":" + String(cfg.followUpSec) + ",";
+    j += "\"mroam\":" + String(cfg.meshRoam ? 1 : 0) + ",";
+    j += "\"smode\":" + String(cfg.screenMode) + ",";
+    j += "\"tuya\":" + String(cfg.tuyaTouch ? 1 : 0) + ",";
     j += "\"host\":\"" + jsonEscape(cfg.host) + "\",";
     j += "\"key\":\"" + jsonEscape(cfg.key) + "\"";
     j += "}";
@@ -937,6 +1169,23 @@ static void handleApiSave(bool returnJson) {
             cfg.lon = lo;
             weatherRefreshNow = true;
         }
+    }
+    if (web.hasArg("fup")) {
+        cfg.followUpSec = (uint8_t)constrain(web.arg("fup").toInt(), 0, 12);
+    }
+    if (web.hasArg("mroam")) {
+        String mr = web.arg("mroam");
+        cfg.meshRoam = (mr == "1" || mr == "true" || mr == "on");
+    }
+    if (web.hasArg("smode")) {
+        cfg.screenMode = (uint8_t)constrain(web.arg("smode").toInt(), 0, 2);
+        forceHudRedraw = true;
+    }
+    if (web.hasArg("tuya")) {
+        String ty = web.arg("tuya");
+        cfg.tuyaTouch = (ty == "1" || ty == "true" || ty == "on");
+        if (!cfg.tuyaTouch && uiPage == 2) uiPage = 0;
+        forceHudRedraw = true;
     }
 
     // ALWAYS persist to NVS BEFORE responding or scheduling display/reboot!
@@ -1220,6 +1469,8 @@ static void drawWeatherVectorIcon(int cx, int cy, int wmo, bool night) {
     }
 }
 
+static void drawBottomNavTabs(int W, int H, uint8_t activeTab);
+
 static void drawClockWeatherHud(int W, int H, bool landscape) {
     const bool night = isNightNow();
     const uint32_t primary = night ? 0x38BDF8 : 0x00E5FF;
@@ -1396,8 +1647,214 @@ static void drawClockWeatherHud(int W, int H, bool landscape) {
         canvas.drawString("Tap or Say Wake Word", W / 2, H - 8);
     }
 
+    if (state == SatState::Idle) {
+        drawBottomNavTabs(W, H, 0);
+    }
     canvas.setFont(&fonts::Font0);
     canvas.setTextSize(1);
+    canvas.pushSprite(0, 0);
+}
+
+static void drawBottomNavTabs(int W, int H, uint8_t activeTab) {
+    const int barH = 26;
+    const int y0 = H - barH;
+    const int tabCount = cfg.tuyaTouch ? 3 : 2;
+    const int tw = W / tabCount;
+    canvas.fillRect(0, y0, W, barH, 0x0820);
+    canvas.drawFastHLine(0, y0, W, 0x1A6B);
+    const char* labels[3] = { "AI", "GOLD", "TUYA" };
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextSize(1);
+    canvas.setTextDatum(MC_DATUM);
+    for (int i = 0; i < tabCount; i++) {
+        int x0 = i * tw;
+        bool sel = (activeTab == (uint8_t)i);
+        if (sel) {
+            uint16_t accent = (i == 1) ? 0xFD20 : (i == 2 ? 0x07E8 : 0x07FF);
+            canvas.fillRect(x0 + 2, y0 + 2, tw - 4, barH - 4, 0x1148);
+            canvas.drawFastHLine(x0 + 6, y0 + 1, tw - 12, accent);
+            canvas.setTextColor(accent);
+        } else {
+            canvas.setTextColor(0x7BEF);
+        }
+        canvas.drawString(labels[i], x0 + tw / 2, y0 + barH / 2 + 1);
+    }
+}
+
+static void drawMarketHud(int W, int H, bool landscape, bool showTabs) {
+    const int barH = showTabs ? 26 : 0;
+    const int availH = H - barH;
+    canvas.fillScreen(0x0000);
+
+    MarketItem itemsCopy[6];
+    int cnt = 0;
+    int idx = 0;
+    xSemaphoreTake(wxMtx, portMAX_DELAY);
+    cnt = marketCount;
+    idx = (cnt > 0) ? (marketIdx % cnt) : 0;
+    for (int i = 0; i < cnt; i++) itemsCopy[i] = marketItems[i];
+    xSemaphoreGive(wxMtx);
+
+    canvas.setFont(&fonts::Font0);
+    if (cnt <= 0) {
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextSize(2);
+        canvas.setTextColor(0xFD20);
+        canvas.drawString("GOLD & STOCKS", W / 2, availH / 2 - 14);
+        canvas.setTextSize(1);
+        canvas.setTextColor(0x94B2);
+        canvas.drawString("Syncing from BK Phone :8080...", W / 2, availH / 2 + 12);
+        if (showTabs) drawBottomNavTabs(W, H, 1);
+        canvas.pushSprite(0, 0);
+        return;
+    }
+
+    const MarketItem& cur = itemsCopy[idx];
+    const bool up = (cur.chg >= 0.0f);
+    const uint16_t lineCol = up ? 0x07E8 : 0xF8A8;
+    const uint16_t hdrCol  = (strstr(cur.sym, "GOLD") != nullptr) ? 0xFD20 : 0x07FF;
+
+    // Header
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextSize(2);
+    canvas.setTextColor(hdrCol);
+    canvas.drawString(cur.sym, 10, 8);
+
+    char chgBuf[18];
+    snprintf(chgBuf, sizeof(chgBuf), "%+.2f%%", cur.chg);
+    canvas.setTextDatum(TR_DATUM);
+    canvas.setTextSize(2);
+    canvas.setTextColor(lineCol);
+    canvas.drawString(chgBuf, W - 10, 8);
+
+    // Big Price + Sub label
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextSize(2);
+    canvas.setTextColor(0xFFFF);
+    canvas.drawString(cur.price, 10, 32);
+
+    canvas.setTextDatum(TR_DATUM);
+    canvas.setTextSize(1);
+    canvas.setTextColor(0x94B2);
+    canvas.drawString(cur.sub, W - 10, 38);
+
+    // Sparkline Chart Box
+    const int gx = 10;
+    const int gy = 58;
+    const int gw = W - 20;
+    const int gh = availH - (landscape ? 96 : 114);
+    canvas.fillRoundRect(gx, gy, gw, gh, 8, 0x0842);
+    canvas.drawRoundRect(gx, gy, gw, gh, 8, 0x1A6B);
+
+    // Subtle horizontal grid lines
+    for (int g = 1; g <= 3; g++) {
+        int yy = gy + (gh * g) / 4;
+        for (int xx = gx + 6; xx < gx + gw - 6; xx += 6) {
+            canvas.drawPixel(xx, yy, 0x2146);
+        }
+    }
+
+    if (cur.ptCount >= 2) {
+        const int pad = 10;
+        const int plotW = gw - pad * 2;
+        const int plotH = gh - pad * 2;
+        int prevX = 0, prevY = 0;
+        for (int i = 0; i < cur.ptCount; i++) {
+            int px = gx + pad + (plotW * i) / (cur.ptCount - 1);
+            int py = gy + pad + plotH - (plotH * (int)cur.pts[i]) / 100;
+            if (i > 0) {
+                canvas.drawLine(prevX, prevY, px, py, lineCol);
+                canvas.drawLine(prevX, prevY + 1, px, py + 1, lineCol);
+            }
+            prevX = px;
+            prevY = py;
+        }
+        canvas.fillCircle(prevX, prevY, 3, 0xFFFF);
+        canvas.drawCircle(prevX, prevY, 5, lineCol);
+    }
+
+    // Mini ticker dots & next-item strip
+    const int stripY = gy + gh + 8;
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextSize(1);
+    canvas.setTextColor(0x94B2);
+    char foot[48];
+    snprintf(foot, sizeof(foot), "Tap chart: next (%d/%d)", idx + 1, cnt);
+    canvas.drawString(foot, 10, stripY);
+
+    if (cnt > 1) {
+        const MarketItem& nxt = itemsCopy[(idx + 1) % cnt];
+        char nxtBuf[44];
+        snprintf(nxtBuf, sizeof(nxtBuf), "%s %s (%+.1f%%)", nxt.sym, nxt.price, nxt.chg);
+        canvas.setTextDatum(TL_DATUM);
+        canvas.setTextColor(nxt.chg >= 0.0f ? 0x07E8 : 0xF8A8);
+        canvas.drawString(nxtBuf, 10, stripY + 14);
+    }
+
+    if (showTabs) drawBottomNavTabs(W, H, 1);
+    canvas.pushSprite(0, 0);
+}
+
+static void drawTuyaHud(int W, int H, bool landscape) {
+    const int barH = 26;
+    const int availH = H - barH;
+    canvas.fillScreen(0x0000);
+
+    TuyaTile tilesCopy[6];
+    int cnt = 0;
+    xSemaphoreTake(wxMtx, portMAX_DELAY);
+    cnt = tuyaCount;
+    for (int i = 0; i < cnt; i++) tilesCopy[i] = tuyaTiles[i];
+    xSemaphoreGive(wxMtx);
+
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextSize(2);
+    canvas.setTextColor(0x07E8);
+    canvas.drawString("TUYA SWITCHES", 10, 8);
+
+    if (cnt <= 0) {
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextSize(1);
+        canvas.setTextColor(0x94B2);
+        canvas.drawString("No Tuya switches synced yet", W / 2, availH / 2 - 8);
+        canvas.drawString("Check Tuya in BK Phone App", W / 2, availH / 2 + 10);
+        drawBottomNavTabs(W, H, 2);
+        canvas.pushSprite(0, 0);
+        return;
+    }
+
+    const int cols = 2;
+    const int rows = (cnt + 1) / 2;
+    const int topY = 34;
+    const int pad = 8;
+    const int cellW = (W - pad * (cols + 1)) / cols;
+    const int cellH = min(76, (availH - topY - pad * (rows + 1)) / max(1, rows));
+
+    for (int i = 0; i < cnt; i++) {
+        int r = i / cols;
+        int c = i % cols;
+        int x = pad + c * (cellW + pad);
+        int y = topY + pad + r * (cellH + pad);
+        bool on = tilesCopy[i].on;
+        uint16_t bg = on ? 0x0326 : 0x0842;
+        uint16_t bd = on ? 0x07E8 : 0x2968;
+        canvas.fillRoundRect(x, y, cellW, cellH, 10, bg);
+        canvas.drawRoundRect(x, y, cellW, cellH, 10, bd);
+
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextSize(1);
+        canvas.setTextColor(0xFFFF);
+        char lbl[16];
+        strlcpy(lbl, tilesCopy[i].name, sizeof(lbl));
+        canvas.drawString(lbl, x + cellW / 2, y + cellH / 2 - 10);
+
+        canvas.setTextSize(2);
+        canvas.setTextColor(on ? 0x07E8 : 0x7BEF);
+        canvas.drawString(on ? "ON" : "OFF", x + cellW / 2, y + cellH / 2 + 12);
+    }
+
+    drawBottomNavTabs(W, H, 2);
     canvas.pushSprite(0, 0);
 }
 
@@ -1407,7 +1864,7 @@ static void drawClassicHud() {
     static uint32_t lastDrawMs = 0;
     uint32_t now = millis();
     const bool screensaver = isScreensaverActive();
-    uint32_t minGap = screensaver ? 350 : ((state == SatState::Speaking) ? 90 : 55);
+    uint32_t minGap = (screensaver || uiPage != 0) ? 350 : ((state == SatState::Speaking) ? 90 : 55);
     if (!forceHudRedraw && now - lastDrawMs < minGap) return;
     forceHudRedraw = false;
     lastDrawMs = now;
@@ -1417,8 +1874,23 @@ static void drawClassicHud() {
     const bool landscape = (W > H);
     canvas.fillScreen(0x0000);
 
+    // Interactive Tabs (GOLD / TUYA) when not actively talking/speaking
+    if (state == SatState::Idle && uiPage == 1) {
+        drawMarketHud(W, H, landscape, true);
+        return;
+    }
+    if (state == SatState::Idle && uiPage == 2 && cfg.tuyaTouch) {
+        drawTuyaHud(W, H, landscape);
+        return;
+    }
+
     if (screensaver) {
-        drawClockWeatherHud(W, H, landscape);
+        bool showChart = (cfg.screenMode == 1) || (cfg.screenMode == 2 && ((now / 15000UL) & 1) == 1 && marketCount > 0);
+        if (showChart) {
+            drawMarketHud(W, H, landscape, true);
+        } else {
+            drawClockWeatherHud(W, H, landscape);
+        }
         return;
     }
 
@@ -1571,6 +2043,9 @@ static void drawClassicHud() {
         canvas.drawString(btnLabel, rcx, 162);
     }
 
+    if (state == SatState::Idle) {
+        drawBottomNavTabs(W, H, 0);
+    }
     canvas.setFont(&fonts::Font0);
     canvas.setTextSize(1);
     canvas.pushSprite(0, 0);
@@ -1651,7 +2126,7 @@ void setup() {
     xTaskCreatePinnedToCore(spkTask,     "spk",   6144, nullptr, 6, nullptr, 0);
     xTaskCreatePinnedToCore(webTask,     "http",  8192, nullptr, 3, nullptr, 0);
     xTaskCreatePinnedToCore(micTask,     "mic",   6144, nullptr, 5, nullptr, 1);
-    xTaskCreatePinnedToCore(weatherTask, "wx",    4096, nullptr, 1, nullptr, 1);
+    xTaskCreatePinnedToCore(weatherTask, "wx",    6144, nullptr, 1, nullptr, 1);
     drawClassicHud();
 }
 
@@ -1783,11 +2258,59 @@ void loop() {
     }
     prevExtBtn = extBtn;
 
-    // Physical BOOT Button (short press = Talk/Stop, 5s hold = Reset Wi-Fi) + 2.8" Touch Tap
+    // Follow-up Conversation Mode: auto-listen after AI finishes speaking!
+    if (followUpTriggerAtMs != 0 && (int32_t)(now - followUpTriggerAtMs) >= 0) {
+        followUpTriggerAtMs = 0;
+        if (state == SatState::Idle && !micStreaming && !paActive && mainIp != IPAddress(0, 0, 0, 0) && cfg.followUpSec > 0) {
+            Serial.printf("[SAT] Follow-up listening (%us)...\n", (unsigned)cfg.followUpSec);
+            startTalking(false, true);
+        }
+    }
+
+    // Mesh Auto-Roam: while Idle, if RSSI stays weak (< -76 dBm) for 2 minutes, scan & switch to closer Mesh AP!
+    static uint32_t weakRssiSinceMs = 0;
+    static uint32_t lastRoamCheckMs = 0;
+    if (cfg.meshRoam && wifiNow && state == SatState::Idle && !micStreaming && !paActive) {
+        int curRssi = WiFi.RSSI();
+        if (curRssi < -76 && curRssi > -120) {
+            if (weakRssiSinceMs == 0) weakRssiSinceMs = now;
+            if ((int32_t)(now - weakRssiSinceMs) > 120000 && (int32_t)(now - lastRoamCheckMs) > 120000) {
+                lastRoamCheckMs = now;
+                weakRssiSinceMs = 0;
+                int n = WiFi.scanNetworks(false, false, false, 200);
+                int bestIdx = -1, bestRssi = curRssi;
+                for (int i = 0; i < n; i++) {
+                    if (WiFi.SSID(i) == cfg.ssid && WiFi.RSSI(i) > bestRssi) {
+                        bestRssi = WiFi.RSSI(i);
+                        bestIdx = i;
+                    }
+                }
+                if (bestIdx >= 0 && bestRssi >= curRssi + 12) {
+                    uint8_t bssid[6];
+                    memcpy(bssid, WiFi.BSSID(bestIdx), 6);
+                    int32_t ch = WiFi.channel(bestIdx);
+                    Serial.printf("[WiFi] Mesh Auto-Roam: %d -> %d dBm (%s)\n",
+                                  curRssi, bestRssi, WiFi.BSSIDstr(bestIdx).c_str());
+                    WiFi.scanDelete();
+                    WiFi.disconnect(false);
+                    WiFi.begin(cfg.ssid, cfg.pass, ch, bssid, true);
+                } else {
+                    WiFi.scanDelete();
+                }
+            }
+        } else {
+            weakRssiSinceMs = 0;
+        }
+    } else {
+        weakRssiSinceMs = 0;
+    }
+
+    // Physical BOOT Button (short press = Talk/Stop, 5s hold = Reset Wi-Fi) + 2.8" Interactive Touch
     static bool prevTouch = false, prevBtn = false;
     static uint32_t btnDownMs = 0;
     bool btn = (digitalRead(kPinBootBtn) == LOW);
-    bool touch = isScreenTouched();
+    int tx = 0, ty = 0;
+    bool touch = readTouchPoint(tx, ty);
 
     if (btn && !prevBtn) btnDownMs = now;
     if (btn && now - btnDownMs > 5000) {
@@ -1799,14 +2322,58 @@ void loop() {
     const bool touchEdge = (touch && !prevTouch) && (now - lastTapMs > 300);
     const bool bootEdge  = (!btn && prevBtn && now - btnDownMs < 2000) && (now - lastTapMs > 400);
 
-    if (touchEdge && isScreensaverActive()) {
-        // First tap on Clock+Weather screensaver -> WAKE immediately to Classic Robot Face!
+    if (touchEdge) {
         lastTapMs = now;
         lastActivityMs = now;
         forceHudRedraw = true;
         updateDynamicBrightness(true);
-        Serial.println("[Touch] Woke from Clock Screensaver");
-    } else if ((touchEdge || bootEdge)) {
+        const int W = canvas.width();
+        const int H = canvas.height();
+        const int tabCount = cfg.tuyaTouch ? 3 : 2;
+        if (state == SatState::Idle && ty >= H - 30) {
+            // Bottom tab bar switch: AI (0) | GOLD (1) | TUYA (2)
+            uint8_t nextTab = (uint8_t)constrain((tx * tabCount) / max(1, W), 0, tabCount - 1);
+            uiPage = nextTab;
+            if (uiPage == 1) marketRefreshNow = true;
+            if (uiPage == 2) tuyaRefreshNow = true;
+        } else if (state == SatState::Idle && uiPage == 1) {
+            // Tap chart body -> cycle to next Gold/Stock/Crypto chart!
+            if (marketCount > 0) marketIdx = (marketIdx + 1) % marketCount;
+            marketRefreshNow = true;
+        } else if (state == SatState::Idle && uiPage == 2 && cfg.tuyaTouch) {
+            // Tap Tuya tile -> toggle house light!
+            const int cnt = tuyaCount;
+            if (cnt > 0 && ty >= 34) {
+                const int cols = 2;
+                const int rows = (cnt + 1) / 2;
+                const int availH = H - 26;
+                const int cellH = min(76, (availH - 34 - 8 * (rows + 1)) / max(1, rows));
+                int c = constrain((tx * cols) / max(1, W), 0, cols - 1);
+                int r = (ty - 42) / max(1, cellH + 8);
+                int idx = r * cols + c;
+                if (idx >= 0 && idx < cnt) {
+                    xSemaphoreTake(wxMtx, portMAX_DELAY);
+                    tuyaTiles[idx].on = !tuyaTiles[idx].on; // optimistic UI flip
+                    xSemaphoreGive(wxMtx);
+                    pendingTuyaToggle = idx;
+                }
+            } else {
+                tuyaRefreshNow = true;
+            }
+        } else if (isScreensaverActive()) {
+            // First tap on screensaver -> wake cleanly
+            Serial.println("[Touch] Woke from Screensaver");
+        } else if (mainIp != IPAddress(0, 0, 0, 0)) {
+            if (micStreaming) stopTalking();
+            else if (state == SatState::Speaking) {
+                spkRing.clear();
+                sendCtrl(CTRL_INTERRUPT);
+                state = SatState::Idle;
+            } else {
+                startTalking(true);
+            }
+        }
+    } else if (bootEdge) {
         lastTapMs = now;
         lastActivityMs = now;
         forceHudRedraw = true;

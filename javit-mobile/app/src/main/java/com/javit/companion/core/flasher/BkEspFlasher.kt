@@ -629,7 +629,7 @@ class BkEspFlasher(private val context: Context?) {
                 flashOffset = 0x0L,
                 isFactory = true,
                 boardType = "ES3C28P",
-                latestVersion = "2.2.8",
+                latestVersion = "2.3.0",
                 otaAppFileName = "BK-ES3C28P-Satellite-app.bin",
                 otaAppUrl = "https://github.com/BellBKT/javit-phone/releases/latest/download/BK-ES3C28P-Satellite-app.bin"
             ),
@@ -637,15 +637,15 @@ class BkEspFlasher(private val context: Context?) {
                 id = "s3_supermini_oled",
                 titleTh = "บอร์ดรอง ESP32-S3 Super Mini + จอ OLED 0.96\"",
                 boardTh = "ESP32-S3 Super Mini (INMP441 + MAX98357A + SSD1306)",
-                descriptionTh = "เฟิร์มแวร์บอร์ดลูก v0.5.4 (รวมใน javit-phone) รองรับคำปลุก Hi ESP / Jarvis / Alexa + จอ OLED + ปรับหมุนจอ/แสงจากแอพได้ทันที",
-                fileName = "BK-S3-SuperMini-v0.5.4-factory.bin",
-                downloadUrl = "https://github.com/BellBKT/javit-phone/releases/latest/download/BK-S3-SuperMini-v0.5.4-factory.bin",
+                descriptionTh = "เฟิร์มแวร์บอร์ดลูก v0.5.5 (รวมใน javit-phone) รองรับคำปลุก Hi ESP / Jarvis / Alexa + คุยต่อเนื่อง + Mesh Auto-Roam + จอ OLED",
+                fileName = "BK-S3-SuperMini-v0.5.5-factory.bin",
+                downloadUrl = "https://github.com/BellBKT/javit-phone/releases/latest/download/BK-S3-SuperMini-v0.5.5-factory.bin",
                 flashOffset = 0x0L,
                 isFactory = true,
                 boardType = "S3_SUPER_MINI",
-                latestVersion = "0.5.4",
-                otaAppFileName = "BK-S3-SuperMini-v0.5.4-app.bin",
-                otaAppUrl = "https://github.com/BellBKT/javit-phone/releases/latest/download/BK-S3-SuperMini-v0.5.4-app.bin"
+                latestVersion = "0.5.5",
+                otaAppFileName = "BK-S3-SuperMini-v0.5.5-app.bin",
+                otaAppUrl = "https://github.com/BellBKT/javit-phone/releases/latest/download/BK-S3-SuperMini-v0.5.5-app.bin"
             ),
             FirmwareCatalogItem(
                 id = "s3_supermini_basic",
