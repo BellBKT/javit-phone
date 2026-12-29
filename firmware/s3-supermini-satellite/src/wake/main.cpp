@@ -822,6 +822,8 @@ static void setupWebServer() {
         j += "\"wifi\":" + String(wUp ? "true" : "false") + ",";
         j += "\"ssid\":\"" + jsonEsc(cfg.ssid) + "\",";
         j += "\"ip\":\"" + (wUp ? WiFi.localIP().toString() : WiFi.softAPIP().toString()) + "\",";
+        j += "\"rssi\":" + String(wUp ? WiFi.RSSI() : 0) + ",";
+        j += "\"bssid\":\"" + (wUp ? WiFi.BSSIDstr() : String("")) + "\",";
         j += "\"main\":" + String(mainLinked ? "true" : "false") + ",";
         j += "\"main_ip\":\"" + (mainLinked ? mainIp.toString() : String("")) + "\",";
         j += "\"wake\":\"" + jsonEsc(cfg.wake) + "\",";
@@ -1036,12 +1038,35 @@ void setup() {
     // ไม่อย่างนั้น Arduino-ESP32 3.3.x จะ assert failed: xQueueSemaphoreTake
     const bool forceSetup = (digitalRead(PIN_BUTTON) == LOW);
     if (cfg.ssid[0] && !forceSetup) {
+        WiFi.persistent(false);
         WiFi.mode(WIFI_STA);
         WiFi.setSleep(false);
         WiFi.setAutoReconnect(true);
+        WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);      // สแกนทุกช่องเพื่อหาตัว Mesh ที่ใกล้สุด
+        WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);  // บังคับเกาะตัวที่สัญญาณแรงสุด
         delay(50);
-        Serial.printf("[WiFi] กำลังเชื่อมต่อ %s...\n", cfg.ssid);
-        WiFi.begin(cfg.ssid, cfg.pass);
+        int n = WiFi.scanNetworks(false, false, false, 250);
+        int bestIdx = -1;
+        int bestRssi = -999;
+        for (int i = 0; i < n; i++) {
+            if (WiFi.SSID(i) == cfg.ssid && WiFi.RSSI(i) > bestRssi) {
+                bestRssi = WiFi.RSSI(i);
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0) {
+            uint8_t bssid[6];
+            memcpy(bssid, WiFi.BSSID(bestIdx), 6);
+            int32_t ch = WiFi.channel(bestIdx);
+            Serial.printf("[WiFi] เลือก Mesh ตัวสัญญาณแรงสุด: %s ch=%d rssi=%d BSSID=%s\n",
+                          cfg.ssid, (int)ch, bestRssi, WiFi.BSSIDstr(bestIdx).c_str());
+            WiFi.scanDelete();
+            WiFi.begin(cfg.ssid, cfg.pass, ch, bssid, true);
+        } else {
+            WiFi.scanDelete();
+            Serial.printf("[WiFi] กำลังเชื่อมต่อ %s...\n", cfg.ssid);
+            WiFi.begin(cfg.ssid, cfg.pass);
+        }
         wifiConnectStartMs = millis();
         curState = State::ConnectingWifi;
     } else {

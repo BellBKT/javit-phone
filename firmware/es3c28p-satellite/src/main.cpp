@@ -814,6 +814,7 @@ static String buildStatusJson() {
     j += "\"ssid\":\"" + jsonEscape(cfg.ssid) + "\",";
     j += "\"ip\":\"" + (wUp ? WiFi.localIP().toString() : WiFi.softAPIP().toString()) + "\",";
     j += "\"rssi\":" + String(wUp ? WiFi.RSSI() : 0) + ",";
+    j += "\"bssid\":\"" + (wUp ? WiFi.BSSIDstr() : String("")) + "\",";
     j += "\"main\":" + String(linked ? "true" : "false") + ",";
     j += "\"main_ip\":\"" + (linked ? mainIp.toString() : String("")) + "\",";
     j += "\"wake\":\"" + jsonEscape(cfg.wake) + "\",";
@@ -1615,11 +1616,34 @@ void setup() {
         setupWebServer();
     } else {
         state = SatState::ConnectingWifi;
+        WiFi.persistent(false);
         WiFi.mode(WIFI_STA);
         WiFi.setSleep(false);   // CRITICAL: disable Wi-Fi modem sleep so 24kHz UDP audio never stutters!
         WiFi.setAutoReconnect(true);
-        WiFi.begin(cfg.ssid, cfg.pass);
-        Serial.printf("[WiFi] Connecting to %s...\n", cfg.ssid);
+        WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);      // Scan ALL channels across every Mesh node!
+        WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);  // Prefer strongest RSSI (closest Mesh AP)!
+        int n = WiFi.scanNetworks(false, false, false, 250);
+        int bestIdx = -1;
+        int bestRssi = -999;
+        for (int i = 0; i < n; i++) {
+            if (WiFi.SSID(i) == cfg.ssid && WiFi.RSSI(i) > bestRssi) {
+                bestRssi = WiFi.RSSI(i);
+                bestIdx = i;
+            }
+        }
+        if (bestIdx >= 0) {
+            uint8_t bssid[6];
+            memcpy(bssid, WiFi.BSSID(bestIdx), 6);
+            int32_t ch = WiFi.channel(bestIdx);
+            Serial.printf("[WiFi] Mesh strongest AP: %s ch=%d rssi=%d BSSID=%s\n",
+                          cfg.ssid, (int)ch, bestRssi, WiFi.BSSIDstr(bestIdx).c_str());
+            WiFi.scanDelete();
+            WiFi.begin(cfg.ssid, cfg.pass, ch, bssid, true);
+        } else {
+            WiFi.scanDelete();
+            WiFi.begin(cfg.ssid, cfg.pass);
+            Serial.printf("[WiFi] Connecting to %s...\n", cfg.ssid);
+        }
     }
 
     udp.begin(kSatPort);
