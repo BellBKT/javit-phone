@@ -327,7 +327,7 @@ class BkMarketClient(
         ): Pair<List<Pair<MarketPriceAlert, Double>>, List<MarketPriceAlert>> {
             val fired = mutableListOf<Pair<MarketPriceAlert, Double>>()
             val updated = alerts.map { a ->
-                if (!a.enabled || (nowMs - a.lastTriggeredMs) < ALERT_COOLDOWN_MS) {
+                if (!a.enabled || (a.lastTriggeredMs > 0L && (nowMs - a.lastTriggeredMs) < ALERT_COOLDOWN_MS)) {
                     a
                 } else {
                     val cur = when (a.symbol) {
