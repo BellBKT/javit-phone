@@ -106,11 +106,14 @@ fun GodotAvatarView(
             delay(260L)
             wakeNow()
 
-            // Self-healing stall watchdog: if Godot stops ticking while visibly active on Home, hard-kick Godot's real GLSurfaceView!
+            // Self-healing stall watchdog (strictly rate-limited: max 1 gentle kick per 20s, zero requestLayout jitter!)
+            var lastHardKickMs = 0L
             while (true) {
-                delay(4_500L)
-                if (BkGodotBridge.isStageStalled()) {
-                    Log.w(GODOT_TAG, "Detected stalled Godot 3D surface while Home active -> hard-kicking Godot GL thread")
+                delay(5_000L)
+                val nowMs = System.currentTimeMillis()
+                if (BkGodotBridge.isStageStalled(nowMs) && (nowMs - lastHardKickMs) >= 20_000L) {
+                    lastHardKickMs = nowMs
+                    Log.w(GODOT_TAG, "Detected stalled Godot 3D surface while Home active -> gentle GodotRenderView resume")
                     BkGodotBridge.onLogEventCallback?.invoke("WARN", "GODOT", "Auto-recovered stalled 3D surface", -1L)
                     val frag = activity?.supportFragmentManager?.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
                     if (frag != null) resumeGodotSurface(frag, hardKick = true)
@@ -258,12 +261,11 @@ internal fun resumeGodotSurface(frag: GodotFragment, hardKick: Boolean = false) 
             if (v is SurfaceView) {
                 v.setZOrderOnTop(false)
                 if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
-                v.requestLayout()
-                v.invalidate()
             }
         }
-        root.requestLayout()
-        root.invalidate()
+        if (!hardKick) {
+            root.invalidate()
+        }
     }
 }
 
