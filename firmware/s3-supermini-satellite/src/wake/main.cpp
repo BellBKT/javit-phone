@@ -31,7 +31,7 @@ constexpr size_t   kSpkPrebufBytes   = 9600;       // 200ms jitter buffer (ก�
 constexpr uint32_t kSpkTailMs        = 750;        // รอช่วงเว้นวรรคของ AI ได้นานขึ้นก่อนปิดแอมป์
 constexpr uint32_t kHelloIntervalMs  = 2000;
 constexpr uint32_t kPingIntervalMs   = 3000;
-constexpr uint32_t kLinkTimeoutMs    = 10000;
+constexpr uint32_t kLinkTimeoutMs    = 25000;      // 25 วินาที (รองรับ Android/HyperOS Wi-Fi sleep ไม่หลุดง่าย)
 
 // Auto-VAD หลังเรียกคำปลุก (จบประโยคอัตโนมัติเมื่อเงียบ)
 constexpr uint32_t kWakeSilenceEndMs = 1400;       // เงียบหลังพูดครบ 1.4 วิ -> ส่งจบประโยค
@@ -147,6 +147,7 @@ static volatile float spkAudioLevel = 0.0f;
 static volatile State curState = State::SetupAp;
 static volatile bool mainLinked = false;
 static IPAddress mainIp;
+static IPAddress lastGoodMainIp(0, 0, 0, 0);
 static volatile uint32_t lastMainRxMs = 0;
 static uint32_t lastHelloMs = 0;
 static uint32_t lastPingMs = 0;
@@ -516,6 +517,7 @@ static void pollUdp() {
             case MSG_HELLO_ACK:
                 if (!mainLinked || mainIp != remoteIp) {
                     mainIp = remoteIp;
+                    lastGoodMainIp = remoteIp;
                     mainLinked = true;
                     Serial.printf("[SAT] เชื่อมต่อบอร์ดหลักแล้ว: %s\n", mainIp.toString().c_str());
                 }
@@ -523,6 +525,7 @@ static void pollUdp() {
             case MSG_PONG:
                 mainLinked = true;
                 mainIp = remoteIp;
+                lastGoodMainIp = remoteIp;
                 break;
             case MSG_SPK:
                 if (mainLinked && remoteIp == mainIp && !micStreaming && h.len > 0) {
@@ -599,7 +602,7 @@ static void updateOledDisplay() {
 }
 
 static void printStatus() {
-    Serial.println("--- JAVIT Satellite v0.5.2 (Smooth Audio + Day/Night OLED/LED + Wake + PTT) ---");
+    Serial.println("--- JAVIT Satellite v0.5.3 (Stable Reconnect + Smooth Audio + OLED/LED) ---");
     Serial.printf("Wi-Fi SSID : %s (%s)\n", cfg.ssid[0] ? cfg.ssid : "(ยังไม่ตั้ง)",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "ไม่ได้เชื่อมต่อ");
     Serial.printf("Host config: %s\n", cfg.host[0] ? cfg.host : "(ค้นหาอัตโนมัติ)");
@@ -985,7 +988,7 @@ void setup() {
     digitalWrite(PIN_SPK_SD, LOW);
     setLed(40, 15, 0);
 
-    Serial.println("\n=== JAVIT Satellite v0.5.2 (Smooth Audio + Day/Night OLED/LED + Wake + PTT) ===");
+    Serial.println("\n=== JAVIT Satellite v0.5.3 (Stable Reconnect + Smooth Audio + OLED/LED) ===");
     Serial.printf("PSRAM: %u bytes, Free Internal: %u bytes\n",
                   (unsigned)ESP.getPsramSize(), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
@@ -1032,6 +1035,7 @@ void setup() {
     if (cfg.ssid[0] && !forceSetup) {
         WiFi.mode(WIFI_STA);
         WiFi.setSleep(false);
+        WiFi.setAutoReconnect(true);
         delay(50);
         Serial.printf("[WiFi] กำลังเชื่อมต่อ %s...\n", cfg.ssid);
         WiFi.begin(cfg.ssid, cfg.pass);
@@ -1084,10 +1088,15 @@ void loop() {
     }
 
     static bool wasWifiUp = false;
+    static uint32_t lastWifiRetryMs = 0;
     const bool wifiUp = (WiFi.status() == WL_CONNECTED);
 
     if (wifiUp && !wasWifiUp) {
         everConnectedWifi = true;
+        xSemaphoreTake(udpMtx, portMAX_DELAY);
+        udp.stop();
+        udp.begin(kSatPort);
+        xSemaphoreGive(udpMtx);
         Serial.printf("[WiFi] เชื่อมต่อแล้ว IP: %s (เข้าหน้าเว็บตั้งค่าได้ที่ http://javit-sat.local หรือ http://%s)\n",
                       WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str());
         if (!mdnsStarted && MDNS.begin("javit-sat")) {
@@ -1100,10 +1109,11 @@ void loop() {
         }
         lastHelloMs = 0;
     } else if (!wifiUp && wasWifiUp) {
-        Serial.println("[WiFi] หลุดการเชื่อมต่อ");
+        Serial.println("[WiFi] หลุดการเชื่อมต่อ — กำลังเชื่อมต่อใหม่อัตโนมัติ...");
         mainLinked = false;
         micStreaming = false;
         wakeModeActive = false;
+        lastWifiRetryMs = now;
     }
     wasWifiUp = wifiUp;
 
@@ -1113,6 +1123,11 @@ void loop() {
             Serial.println("[WiFi] เชื่อมต่อไม่สำเร็จใน 25 วิ -> เปิดโหมดตั้งค่า (AP)");
             startSetupAp();
             return;
+        }
+        if (everConnectedWifi && (int32_t)(now - lastWifiRetryMs) > 8000) {
+            lastWifiRetryMs = now;
+            Serial.println("[WiFi] ลองเชื่อม Wi-Fi ใหม่...");
+            WiFi.reconnect();
         }
         curState = State::ConnectingWifi;
         updateLed();
@@ -1132,12 +1147,18 @@ void loop() {
     }
 
     if (!mainLinked) {
-        if (now - lastHelloMs >= kHelloIntervalMs) {
+        if ((int32_t)(now - lastHelloMs) >= (int32_t)kHelloIntervalMs) {
             lastHelloMs = now;
-            IPAddress target(255, 255, 255, 255);
-            if (cfg.host[0]) target.fromString(cfg.host);
-            const char* name = "javit-sat-s3";
-            sendUdp(target, MSG_HELLO, name, (uint16_t)strlen(name));
+            const char* name = "javit-sat-s3|v0.5.3";
+            // ส่งทั้ง Unicast ไป IP ล่าสุด (ทะลุ Android Doze/HyperOS) และ Broadcast เผื่อ IP เปลี่ยน
+            IPAddress unicastIp(0, 0, 0, 0);
+            if (cfg.host[0]) unicastIp.fromString(cfg.host);
+            else if (lastGoodMainIp != IPAddress(0, 0, 0, 0)) unicastIp = lastGoodMainIp;
+            if (unicastIp != IPAddress(0, 0, 0, 0)) {
+                sendUdp(unicastIp, MSG_HELLO, name, (uint16_t)strlen(name));
+                delay(12);
+            }
+            sendUdp(IPAddress(255, 255, 255, 255), MSG_HELLO, name, (uint16_t)strlen(name));
         }
         curState = State::SearchingMain;
         updateLed();
@@ -1146,7 +1167,7 @@ void loop() {
         return;
     }
 
-    if (!micStreaming && !spkActive && (now - lastPingMs >= kPingIntervalMs)) {
+    if (!micStreaming && (int32_t)(now - lastPingMs) >= (int32_t)kPingIntervalMs) {
         lastPingMs = now;
         sendUdp(mainIp, MSG_PING, nullptr, 0);
     }

@@ -7,7 +7,7 @@
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "2.2.5";
+constexpr const char* kFwVersion = "2.2.6";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
@@ -169,6 +169,7 @@ static volatile uint32_t lastMainSeenMs = 0;
 static volatile float    micLevel = 0.0f;
 static volatile float    speechLevel = 0.0f;
 static IPAddress         mainIp(0, 0, 0, 0);
+static IPAddress         lastGoodMainIp(0, 0, 0, 0);
 static uint16_t          txSeq = 1;
 static uint32_t          talkStartMs = 0;
 static uint32_t          lastVoiceMs = 0;
@@ -447,11 +448,13 @@ static void udpRxTask(void*) {
         const uint8_t* payload = nullptr;
         if (n > 0 && parsePacket(buf, (size_t)n, h, payload, cfg.key)) {
             lastMainSeenMs = now;
-            if (h.type == MSG_HELLO_ACK) {
+            if (h.type == MSG_HELLO_ACK || h.type == MSG_PONG) {
                 mainIp = remote;
+                lastGoodMainIp = remote;
                 if (state == SatState::SearchingBk) state = SatState::Idle;
             } else if (h.type == MSG_SPK && !micStreaming) {
                 mainIp = remote;
+                lastGoodMainIp = remote;
                 state = SatState::Speaking;
                 lastSpkRxMs = now;
                 lastActivityMs = now;
@@ -502,12 +505,12 @@ static void spkTask(void*) {
         // Wait for 200ms jitter buffer before starting playback (prevents choppy stutter over Wi-Fi!)
         if (!playing) {
             size_t avail = spkRing.count;
-            if (avail >= kSpkPrebufBytes || (avail >= 960 && (spkEndHint || millis() - lastSpkRxMs > 250))) {
+            if (avail >= kSpkPrebufBytes || (avail >= 960 && (spkEndHint || (int32_t)(millis() - lastSpkRxMs) > 250))) {
                 playing = true;
                 if (!paActive) { setPaEnabled(true); paActive = true; }
             } else {
                 speechLevel *= 0.80f;
-                if (paActive && millis() - lastSpkRxMs > 900) {
+                if (paActive && (int32_t)(millis() - lastSpkRxMs) > 900) {
                     setPaEnabled(false);
                     paActive = false;
                     if (state == SatState::Speaking) state = SatState::Idle;
@@ -626,7 +629,7 @@ static bool isScreensaverActive() {
     if (cfg.idleSec == 0) return false;
     if (state != SatState::Idle && state != SatState::SearchingBk) return false;
     if (micStreaming || paActive) return false;
-    return (millis() - lastActivityMs) >= ((uint32_t)cfg.idleSec * 1000UL);
+    return (int32_t)(millis() - lastActivityMs) >= (int32_t)((uint32_t)cfg.idleSec * 1000UL);
 }
 
 static uint8_t computeEffectiveBrightnessPct() {
@@ -1614,6 +1617,7 @@ void setup() {
         state = SatState::ConnectingWifi;
         WiFi.mode(WIFI_STA);
         WiFi.setSleep(false);   // CRITICAL: disable Wi-Fi modem sleep so 24kHz UDP audio never stutters!
+        WiFi.setAutoReconnect(true);
         WiFi.begin(cfg.ssid, cfg.pass);
         Serial.printf("[WiFi] Connecting to %s...\n", cfg.ssid);
     }
@@ -1641,38 +1645,71 @@ void loop() {
         return;
     }
 
-    if (state == SatState::ConnectingWifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            state = SatState::SearchingBk;
-            lastActivityMs = now;
-            if (cfg.host[0] != '\0') mainIp.fromString(cfg.host);
-            if (!webStarted) setupWebServer();
-            if (!ntpStarted) {
-                ntpStarted = true;
-                configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com", "time.nist.gov");
-            }
-            weatherRefreshNow = true;
-            Serial.printf("[WiFi] Connected! IP=%s\n", WiFi.localIP().toString().c_str());
-        } else if (now > 18000) {
+    static bool everWifiConnected = false;
+    static bool wasWifiConnected = false;
+    static uint32_t lastWifiRetryMs = 0;
+    const bool wifiNow = (WiFi.status() == WL_CONNECTED);
+
+    if (wifiNow && !wasWifiConnected) {
+        everWifiConnected = true;
+        xSemaphoreTake(udpMtx, portMAX_DELAY);
+        udp.stop();
+        udp.begin(kSatPort);
+        xSemaphoreGive(udpMtx);
+        if (state == SatState::ConnectingWifi) state = SatState::SearchingBk;
+        lastActivityMs = now;
+        if (cfg.host[0] != '\0') {
+            mainIp.fromString(cfg.host);
+            lastGoodMainIp = mainIp;
+        }
+        if (!webStarted) setupWebServer();
+        if (!ntpStarted) {
+            ntpStarted = true;
+            configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com", "time.nist.gov");
+        }
+        weatherRefreshNow = true;
+        Serial.printf("[WiFi] Connected! IP=%s\n", WiFi.localIP().toString().c_str());
+    } else if (!wifiNow && wasWifiConnected) {
+        Serial.println("[WiFi] Disconnected — auto-reconnecting...");
+        mainIp = IPAddress(0, 0, 0, 0);
+        micStreaming = false;
+        if (state != SatState::SetupAp) state = SatState::ConnectingWifi;
+        lastWifiRetryMs = now;
+    } else if (!wifiNow && state != SatState::SetupAp) {
+        if (!everWifiConnected && now > 18000) {
             state = SatState::SetupAp;
             WiFi.mode(WIFI_AP_STA);
             WiFi.softAP("BK-ES3C28P-Setup");
             if (!webStarted) setupWebServer();
+        } else if (everWifiConnected && (int32_t)(now - lastWifiRetryMs) > 8000) {
+            lastWifiRetryMs = now;
+            Serial.println("[WiFi] Retry reconnect...");
+            WiFi.reconnect();
         }
     }
+    wasWifiConnected = wifiNow;
 
     static uint32_t lastHelloMs = 0, lastPingMs = 0;
-    if (WiFi.status() == WL_CONNECTED) {
-        if (mainIp == IPAddress(0, 0, 0, 0) || now - lastMainSeenMs > 25000) {
-            if (now - lastHelloMs > 2000) {
+    if (wifiNow) {
+        now = millis();
+        const bool linkTimedOut = (mainIp == IPAddress(0, 0, 0, 0)) || ((int32_t)(now - lastMainSeenMs) > 25000);
+        if (linkTimedOut) {
+            if ((int32_t)(now - lastHelloMs) > 2000) {
                 lastHelloMs = now;
-                IPAddress target = (cfg.host[0] != '\0' && mainIp != IPAddress(0,0,0,0)) ? mainIp : IPAddress(255, 255, 255, 255);
                 char tag[40];
                 snprintf(tag, sizeof(tag), "%s|v%s", cfg.boardName, kFwVersion);
-                sendUdp(target, MSG_HELLO, tag, strlen(tag));
+                // ส่งทั้ง Unicast (ทะลุ Android Doze/HyperOS) และ Broadcast (เผื่อ IP มือถือเปลี่ยน)
+                IPAddress unicastIp(0, 0, 0, 0);
+                if (cfg.host[0] != '\0') unicastIp.fromString(cfg.host);
+                else if (lastGoodMainIp != IPAddress(0, 0, 0, 0)) unicastIp = lastGoodMainIp;
+                if (unicastIp != IPAddress(0, 0, 0, 0)) {
+                    sendUdp(unicastIp, MSG_HELLO, tag, strlen(tag));
+                    delay(12);
+                }
+                sendUdp(IPAddress(255, 255, 255, 255), MSG_HELLO, tag, strlen(tag));
                 if (state != SatState::Talking && state != SatState::Speaking) state = SatState::SearchingBk;
             }
-        } else if (now - lastPingMs > 4000) {
+        } else if ((int32_t)(now - lastPingMs) > 4000) {
             lastPingMs = now;
             sendUdp(mainIp, MSG_PING, nullptr, 0);
         }

@@ -148,7 +148,7 @@ bool SatOled::begin(int pinSda, int pinScl, bool flip180, uint8_t brightnessPct)
     setBrightness(brightnessPct);
     clear();
     drawTextCentered(18, "JAVIT SAT", 2);
-    drawTextCentered(42, "v0.5.2 OLED READY", 1);
+    drawTextCentered(42, "v0.5.3 OLED READY", 1);
     flush();
     return true;
 }

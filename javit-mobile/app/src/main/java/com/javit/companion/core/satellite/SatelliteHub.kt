@@ -67,8 +67,16 @@ class SatelliteHub(
     @Volatile private var mirrorPhoneSpeaker: Boolean = false // Match ESP32 default: reply to satellite only unless mirrored!
     @Volatile private var speakStartSentForTurn: Boolean = false
     @Volatile private var lastStartCtrlMs: Long = 0L
-    private var socket: DatagramSocket? = null
+    @Volatile private var socket: DatagramSocket? = null
     private var rxThread: Thread? = null
+
+    private fun openBoundSocket(): DatagramSocket = DatagramSocket(null).apply {
+        reuseAddress = true
+        broadcast = true
+        soTimeout = 500
+        receiveBufferSize = 131_072
+        bind(InetSocketAddress(SatelliteProtocol.MAIN_PORT))
+    }
 
     private data class PeerState(
         val address: InetAddress,
@@ -116,16 +124,11 @@ class SatelliteHub(
     fun start(): Boolean {
         if (runningFlag.getAndSet(true)) return true
         return try {
-            val ds = DatagramSocket(null).apply {
-                reuseAddress = true
-                broadcast = true
-                soTimeout = 500
-                bind(InetSocketAddress(SatelliteProtocol.MAIN_PORT))
-            }
+            val ds = openBoundSocket()
             socket = ds
             _running.value = true
             log?.info("SAT", "Multi-Satellite Hub listening UDP :${SatelliteProtocol.MAIN_PORT}")
-            rxThread = Thread({ rxLoop(ds) }, "bk-sat-hub").apply {
+            rxThread = Thread({ rxLoop() }, "bk-sat-hub").apply {
                 isDaemon = true
                 start()
             }
@@ -234,15 +237,30 @@ class SatelliteHub(
         }
     }
 
-    private fun rxLoop(ds: DatagramSocket) {
+    private fun rxLoop() {
         val buf = ByteArray(SatelliteProtocol.MAX_PACKET + 32)
         val dp = DatagramPacket(buf, buf.size)
         var lastPublishMs = 0L
+        var consecutiveErrors = 0
 
-        while (runningFlag.get() && !ds.isClosed && !Thread.currentThread().isInterrupted) {
+        while (runningFlag.get() && !Thread.currentThread().isInterrupted) {
+            val ds = socket
+            if (ds == null || ds.isClosed) {
+                try {
+                    Thread.sleep(1000L)
+                    if (!runningFlag.get()) break
+                    socket = openBoundSocket()
+                    consecutiveErrors = 0
+                    log?.info("SAT", "UDP socket re-bound on :${SatelliteProtocol.MAIN_PORT}")
+                } catch (_: Throwable) {
+                    continue
+                }
+                continue
+            }
             try {
                 dp.length = buf.size
                 ds.receive(dp)
+                consecutiveErrors = 0
                 val parsed = SatelliteProtocol.parsePacket(dp.data, dp.length, secretKey) ?: continue
                 val addr = dp.address
                 val ip = addr.hostAddress ?: continue
@@ -253,6 +271,7 @@ class SatelliteHub(
                     log?.info("SAT", "Satellite #$idx linked: $ip")
                     PeerState(addr, ip, "บอร์ดรอง #$idx", now)
                 }
+                val wasOffline = (now - peer.lastSeenMs) > 15_000L
                 peer.lastSeenMs = now
 
                 when (parsed.type) {
@@ -272,6 +291,7 @@ class SatelliteHub(
                     }
                     SatelliteProtocol.MSG_PING -> {
                         sendRaw(addr, SatelliteProtocol.MSG_PONG, ByteArray(0))
+                        if (wasOffline) publishPeers()
                     }
                     SatelliteProtocol.MSG_CTRL -> {
                         if (parsed.payload.isNotEmpty()) {
@@ -326,6 +346,13 @@ class SatelliteHub(
                 }
             } catch (_: Throwable) {
                 if (!runningFlag.get()) break
+                consecutiveErrors++
+                if (consecutiveErrors >= 5) {
+                    log?.error("SAT", "UDP RX error x$consecutiveErrors — rebinding socket :${SatelliteProtocol.MAIN_PORT}")
+                    try { ds.close() } catch (_: Throwable) {}
+                    socket = null
+                    consecutiveErrors = 0
+                }
             }
         }
     }

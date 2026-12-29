@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -15,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.javit.companion.MainActivity
 import com.javit.companion.R
+import com.javit.companion.core.satellite.SatelliteHub
 
 /**
  * Foreground Service ประเภท microphone เพื่อคงการเชื่อมต่อ Wi-Fi และไมค์ระยะไกลไว้
@@ -120,6 +122,43 @@ class JavitBackgroundService : Service() {
     }
 
     private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    private fun acquireConnectivityLocks() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (cpuWakeLock == null) {
+                cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bk:bg_wake")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (cpuWakeLock?.isHeld != true) cpuWakeLock?.acquire()
+        } catch (_: Throwable) {}
+
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wifiLock == null && wm != null) {
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "bk:sat_wifi")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld != true) wifiLock?.acquire()
+
+            if (multicastLock == null && wm != null) {
+                multicastLock = wm.createMulticastLock("bk:sat_multicast")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld != true) multicastLock?.acquire()
+        } catch (_: Throwable) {}
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -136,18 +175,25 @@ class JavitBackgroundService : Service() {
             startForeground(NOTIF_ID, notif)
         }
 
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bk:bg_wake")
-            cpuWakeLock?.acquire(4 * 60 * 60 * 1000L)
-        } catch (_: Throwable) {}
+        acquireConnectivityLocks()
+        SatelliteHub.shared.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        acquireConnectivityLocks()
+        SatelliteHub.shared.start()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        } catch (_: Throwable) {}
+        multicastLock = null
+        try {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        } catch (_: Throwable) {}
+        wifiLock = null
         try {
             if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
         } catch (_: Throwable) {}
