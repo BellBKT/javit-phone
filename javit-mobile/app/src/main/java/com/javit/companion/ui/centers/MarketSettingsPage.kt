@@ -14,8 +14,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -25,11 +27,15 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.javit.companion.core.market.BkMarketClient
+import com.javit.companion.core.market.MarketCandle
 import com.javit.companion.core.market.MarketQuote
 import com.javit.companion.ui.theme.BkColors
 import com.javit.companion.ui.theme.BkHudCard
 import com.javit.companion.viewmodel.JavitViewModel
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 @Composable
 internal fun MarketSettingsPage(vm: JavitViewModel) {
@@ -73,7 +79,14 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
             if (snap.goldThbBaht > 0.0) {
                 val up = snap.goldChangePct >= 0.0
                 val chgColor = if (up) BkColors.Emerald else BkColors.Crimson
-                val goldSpark = snap.quotes.firstOrNull { it.symbol.equals("GC=F", true) }?.sparkline.orEmpty()
+                val goldQuote = snap.quotes.firstOrNull { it.symbol.equals("GC=F", true) }
+                val goldScale = if (snap.goldUsd > 0.0) (snap.goldThbBaht / snap.goldUsd) else 1.0
+                val goldCandlesThb = remember(goldQuote, goldScale) {
+                    goldQuote?.candles.orEmpty().map {
+                        MarketCandle(it.ts, it.open * goldScale, it.high * goldScale, it.low * goldScale, it.close * goldScale)
+                    }
+                }
+                val goldPrevThb = (goldQuote?.prevClose ?: 0.0) * goldScale
 
                 Surface(
                     color = Color(0xFF141106),
@@ -82,7 +95,7 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                         .fillMaxWidth()
                         .border(1.dp, BkColors.Amber.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                 ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column {
                                 Text("ทองคำแท่งไทย 96.5% (ประมาณการ/บาท)", fontSize = 10.sp, color = BkColors.TextSecondary)
@@ -110,11 +123,13 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                                 )
                             }
                         }
-                        if (goldSpark.size >= 2) {
-                            MarketSparklineCanvas(
-                                points = goldSpark,
-                                lineColor = chgColor,
-                                modifier = Modifier.fillMaxWidth().height(54.dp)
+                        if (goldCandlesThb.size >= 2) {
+                            RealCandlestickChart(
+                                candles = goldCandlesThb,
+                                prevClose = goldPrevThb,
+                                currency = "THB",
+                                rangeLabel = goldQuote?.rangeLabel ?: "5D · 1H",
+                                chartHeight = 138.dp
                             )
                         }
                     }
@@ -125,9 +140,14 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                 Text("กำลังดึงข้อมูลราคาทองคำและหุ้นสด (ฟรี ไม่ใช้ API Key)...", fontSize = 11.sp, color = BkColors.TextSecondary)
             }
 
-            // Watchlist Sparkline Cards
+            // Watchlist Candlestick Cards (tap any stock/crypto to expand full OHLC chart!)
+            var expandedSym by remember { mutableStateOf("") }
             snap.quotes.filterNot { it.symbol.equals("GC=F", true) }.forEach { q ->
-                MarketQuoteRow(q)
+                MarketQuoteRow(
+                    q = q,
+                    expanded = expandedSym == q.symbol,
+                    onToggleExpand = { expandedSym = if (expandedSym == q.symbol) "" else q.symbol }
+                )
             }
         }
     }
@@ -297,7 +317,11 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
 }
 
 @Composable
-private fun MarketQuoteRow(q: MarketQuote) {
+private fun MarketQuoteRow(
+    q: MarketQuote,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit
+) {
     val up = q.changePct >= 0.0
     val col = if (up) BkColors.Emerald else BkColors.Crimson
     Surface(
@@ -305,39 +329,51 @@ private fun MarketQuoteRow(q: MarketQuote) {
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, BkColors.Border, RoundedCornerShape(10.dp))
+            .border(1.dp, if (expanded) BkColors.Cyan else BkColors.Border, RoundedCornerShape(10.dp))
+            .clickable { onToggleExpand() }
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Column(Modifier.width(72.dp)) {
-                Text(q.label, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                Text(q.symbol, color = BkColors.TextSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(Modifier.width(72.dp)) {
+                    Text(q.label, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                    Text(q.symbol, color = BkColors.TextSecondary, fontSize = 9.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                }
+                if (q.candles.size >= 2) {
+                    MiniCandleStrip(
+                        candles = q.candles,
+                        prevClose = q.prevClose,
+                        modifier = Modifier.weight(1f).height(32.dp)
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        BkMarketClient.formatCompactPrice(q.price, q.currency),
+                        color = BkColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "${if (up) "+" else ""}${String.format(Locale.US, "%.2f", q.changePct)}%",
+                        color = col,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
-            if (q.sparkline.size >= 2) {
-                MarketSparklineCanvas(
-                    points = q.sparkline,
-                    lineColor = col,
-                    modifier = Modifier.weight(1f).height(32.dp)
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    BkMarketClient.formatCompactPrice(q.price, q.currency),
-                    color = BkColors.TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    "${if (up) "+" else ""}${String.format(Locale.US, "%.2f", q.changePct)}%",
-                    color = col,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
+            if (expanded && q.candles.size >= 2) {
+                RealCandlestickChart(
+                    candles = q.candles,
+                    prevClose = q.prevClose,
+                    currency = q.currency,
+                    rangeLabel = q.rangeLabel,
+                    chartHeight = 124.dp
                 )
             }
         }
@@ -345,45 +381,173 @@ private fun MarketQuoteRow(q: MarketQuote) {
 }
 
 @Composable
-private fun MarketSparklineCanvas(
-    points: List<Double>,
-    lineColor: Color,
+private fun RealCandlestickChart(
+    candles: List<MarketCandle>,
+    prevClose: Double,
+    currency: String,
+    rangeLabel: String,
+    chartHeight: androidx.compose.ui.unit.Dp
+) {
+    if (candles.size < 2) return
+    val rawHi = candles.maxOf { it.high }
+    val rawLo = candles.minOf { it.low }
+    val maxV = if (prevClose > 0.0) max(rawHi, prevClose) else rawHi
+    val minV = if (prevClose > 0.0) min(rawLo, prevClose) else rawLo
+    val midV = (maxV + minV) / 2.0
+    val span = (maxV - minV).takeIf { it > 1e-9 } ?: 1.0
+
+    val hiStr = BkMarketClient.formatAxisPrice(maxV, currency)
+    val midStr = BkMarketClient.formatAxisPrice(midV, currency)
+    val loStr = BkMarketClient.formatAxisPrice(minV, currency)
+    val prevStr = if (prevClose > 0.0) BkMarketClient.formatAxisPrice(prevClose, currency) else "-"
+    val tStart = BkMarketClient.formatShortDate(candles.first().ts, "5D")
+    val tMid = BkMarketClient.formatShortDate(candles[candles.size / 2].ts, "")
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().height(chartHeight),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Left: Real OHLC Candlestick Plot + Dotted Grid + Dashed Previous Close Baseline
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(Color(0xFF030B16), RoundedCornerShape(8.dp))
+                    .border(1.dp, Color(0xFF163253), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                val w = size.width
+                val h = size.height
+                fun yOf(v: Double): Float = h * (1f - ((v - minV) / span).toFloat().coerceIn(0f, 1f))
+
+                // Subtle horizontal grid lines (Top, Mid, Bottom)
+                val gridDash = PathEffect.dashPathEffect(floatArrayOf(5f, 6f), 0f)
+                listOf(0f, h / 2f, h).forEach { gy ->
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.08f),
+                        start = Offset(0f, gy),
+                        end = Offset(w, gy),
+                        strokeWidth = 1f,
+                        pathEffect = gridDash
+                    )
+                }
+
+                // Dashed Amber Previous-Close Reference Baseline
+                if (prevClose > 0.0) {
+                    val py = yOf(prevClose)
+                    drawLine(
+                        color = BkColors.Amber.copy(alpha = 0.72f),
+                        start = Offset(0f, py),
+                        end = Offset(w, py),
+                        strokeWidth = 1.8f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+                    )
+                }
+
+                // Green/Red OHLC Candlesticks (wick + solid body)
+                val slotW = w / candles.size.toFloat()
+                val bodyW = (slotW * 0.62f).coerceIn(3f, 14f)
+                candles.forEachIndexed { i, c ->
+                    val cx = slotW * i + slotW / 2f
+                    val bullish = c.close >= c.open
+                    val col = if (bullish) BkColors.Emerald else BkColors.Crimson
+                    val yHigh = yOf(c.high)
+                    val yLow = yOf(c.low)
+                    val yOpen = yOf(c.open)
+                    val yClose = yOf(c.close)
+
+                    // High-Low shadow wick
+                    drawLine(
+                        color = col.copy(alpha = 0.85f),
+                        start = Offset(cx, yHigh),
+                        end = Offset(cx, yLow),
+                        strokeWidth = 1.8f
+                    )
+                    // Open-Close candle body
+                    val top = min(yOpen, yClose)
+                    val bh = max(abs(yClose - yOpen), 2.2f)
+                    drawRect(
+                        color = col,
+                        topLeft = Offset(cx - bodyW / 2f, top),
+                        size = Size(bodyW, bh)
+                    )
+                }
+            }
+
+            // Right: Y-Axis Real Price Scale (High / Mid / Low)
+            Column(
+                Modifier.width(58.dp).fillMaxHeight().padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(hiStr, fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.Emerald, maxLines = 1)
+                Text(midStr, fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.TextSecondary, maxLines = 1)
+                Text(loStr, fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.Crimson, maxLines = 1)
+            }
+        }
+
+        // Bottom X-Axis Time Labels
+        Row(
+            Modifier.fillMaxWidth().padding(end = 64.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(tStart, fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.TextSecondary)
+            if (tMid.isNotEmpty()) Text(tMid, fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.TextSecondary)
+            Text("Now ($rangeLabel)", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.Cyan)
+        }
+
+        // Comparison Summary Strip (High / Low / Previous Close)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF06162E), RoundedCornerShape(6.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("สูงสุด: ${BkMarketClient.formatAxisPrice(rawHi, currency)}", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.Emerald)
+            Text("ต่ำสุด: ${BkMarketClient.formatAxisPrice(rawLo, currency)}", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.Crimson)
+            Text("ปิดเดิม: $prevStr", fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = BkColors.Amber)
+        }
+    }
+}
+
+@Composable
+private fun MiniCandleStrip(
+    candles: List<MarketCandle>,
+    prevClose: Double,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        if (points.size < 2) return@Canvas
-        val minV = points.minOrNull() ?: return@Canvas
-        val maxV = points.maxOrNull() ?: return@Canvas
+        if (candles.size < 2) return@Canvas
+        val rawHi = candles.maxOf { it.high }
+        val rawLo = candles.minOf { it.low }
+        val maxV = if (prevClose > 0.0) max(rawHi, prevClose) else rawHi
+        val minV = if (prevClose > 0.0) min(rawLo, prevClose) else rawLo
         val span = (maxV - minV).takeIf { it > 1e-9 } ?: 1.0
-        val padY = 4f
+        val padY = 3f
         val h = (size.height - padY * 2).coerceAtLeast(1f)
-        val stepX = size.width / (points.size - 1).toFloat()
+        fun yOf(v: Double): Float = padY + h * (1f - ((v - minV) / span).toFloat().coerceIn(0f, 1f))
 
-        // Subtle baseline grid
-        drawLine(
-            color = Color.White.copy(alpha = 0.08f),
-            start = Offset(0f, size.height / 2f),
-            end = Offset(size.width, size.height / 2f),
-            strokeWidth = 1f
-        )
-
-        val path = Path()
-        points.forEachIndexed { idx, v ->
-            val x = idx * stepX
-            val norm = ((v - minV) / span).toFloat().coerceIn(0f, 1f)
-            val y = padY + h * (1f - norm)
-            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        if (prevClose > 0.0) {
+            val py = yOf(prevClose)
+            drawLine(
+                color = BkColors.Amber.copy(alpha = 0.5f),
+                start = Offset(0f, py),
+                end = Offset(size.width, py),
+                strokeWidth = 1.2f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
+            )
         }
-        drawPath(
-            path = path,
-            color = lineColor,
-            style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        val lastNorm = ((points.last() - minV) / span).toFloat().coerceIn(0f, 1f)
-        drawCircle(
-            color = lineColor,
-            radius = 4.5f,
-            center = Offset(size.width, padY + h * (1f - lastNorm))
-        )
+        val slotW = size.width / candles.size.toFloat()
+        val bodyW = (slotW * 0.6f).coerceIn(2f, 7f)
+        candles.forEachIndexed { i, c ->
+            val cx = slotW * i + slotW / 2f
+            val col = if (c.close >= c.open) BkColors.Emerald else BkColors.Crimson
+            drawLine(col.copy(alpha = 0.75f), Offset(cx, yOf(c.high)), Offset(cx, yOf(c.low)), strokeWidth = 1.2f)
+            val yO = yOf(c.open)
+            val yC = yOf(c.close)
+            drawRect(col, Offset(cx - bodyW / 2f, min(yO, yC)), Size(bodyW, max(abs(yC - yO), 1.8f)))
+        }
     }
 }

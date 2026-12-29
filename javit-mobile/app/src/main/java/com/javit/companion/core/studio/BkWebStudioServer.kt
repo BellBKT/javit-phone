@@ -187,6 +187,8 @@ class BkWebStudioServer(
                 val st = smartHome.state.value
                 val tiles = JSONArray()
                 for (d in st.devices) {
+                    if (!d.isSwitchable() && !d.isAc()) continue
+                    if (d.name.contains("gateway", ignoreCase = true) || d.name.contains("hub", ignoreCase = true)) continue
                     val chCount = d.channels.coerceAtLeast(1)
                     if (chCount == 1) {
                         tiles.put(

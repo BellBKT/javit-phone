@@ -10,11 +10,23 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+data class MarketCandle(
+    val ts: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double
+)
 
 data class MarketQuote(
     val symbol: String,
@@ -23,6 +35,11 @@ data class MarketQuote(
     val changePct: Double,
     val currency: String = "USD",
     val sparkline: List<Double> = emptyList(),
+    val prevClose: Double = 0.0,
+    val periodHigh: Double = 0.0,
+    val periodLow: Double = 0.0,
+    val candles: List<MarketCandle> = emptyList(),
+    val rangeLabel: String = "5D · 1H",
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -129,27 +146,38 @@ class BkMarketClient(
     fun toSatelliteJson(): JSONObject {
         val s = _snapshot.value
         val arr = JSONArray()
-        // Always put Thai Gold 96.5% card first if we have gold data!
-        val goldSpark = s.quotes.firstOrNull { it.symbol.equals("GC=F", true) }?.sparkline.orEmpty()
+        // Always put Thai Gold 96.5% card first if we have gold data, scaled to real THB/Baht prices!
+        val goldQuote = s.quotes.firstOrNull { it.symbol.equals("GC=F", true) }
         if (s.goldThbBaht > 0.0) {
+            val scale = if (s.goldUsd > 0.0) (s.goldThbBaht / s.goldUsd) else 1.0
             arr.put(
-                JSONObject()
-                    .put("sym", "GOLD 96.5%")
-                    .put("sub", "XAU \$${String.format(Locale.US, "%.0f", s.goldUsd)}")
-                    .put("price", String.format(Locale.US, "%,.0f THB", s.goldThbBaht))
-                    .put("chg", round2(s.goldChangePct))
-                    .put("pts", JSONArray(normalizeSparkline(goldSpark, 24)))
+                buildSatelliteItem(
+                    sym = "GOLD 96.5%",
+                    sub = "XAU \$${String.format(Locale.US, "%.0f", s.goldUsd)}",
+                    priceText = String.format(Locale.US, "%,.0f THB", s.goldThbBaht),
+                    chg = s.goldChangePct,
+                    candles = goldQuote?.candles.orEmpty(),
+                    spark = goldQuote?.sparkline.orEmpty(),
+                    prevClose = goldQuote?.prevClose ?: 0.0,
+                    currency = "THB",
+                    scale = scale
+                )
             )
         }
         for (q in s.quotes.take(6)) {
             if (q.symbol.equals("GC=F", true)) continue
             arr.put(
-                JSONObject()
-                    .put("sym", q.label)
-                    .put("sub", q.symbol)
-                    .put("price", formatCompactPrice(q.price, q.currency))
-                    .put("chg", round2(q.changePct))
-                    .put("pts", JSONArray(normalizeSparkline(q.sparkline, 24)))
+                buildSatelliteItem(
+                    sym = q.label,
+                    sub = q.symbol,
+                    priceText = formatCompactPrice(q.price, q.currency),
+                    chg = q.changePct,
+                    candles = q.candles,
+                    spark = q.sparkline,
+                    prevClose = q.prevClose,
+                    currency = q.currency,
+                    scale = 1.0
+                )
             )
         }
         return JSONObject()
@@ -160,6 +188,57 @@ class BkMarketClient(
             .put("usd_thb", round2(s.usdThb))
             .put("updated_ms", s.updatedAtMs)
             .put("items", arr)
+    }
+
+    private fun buildSatelliteItem(
+        sym: String,
+        sub: String,
+        priceText: String,
+        chg: Double,
+        candles: List<MarketCandle>,
+        spark: List<Double>,
+        prevClose: Double,
+        currency: String,
+        scale: Double
+    ): JSONObject {
+        val scaledCandles = candles.map {
+            MarketCandle(it.ts, it.open * scale, it.high * scale, it.low * scale, it.close * scale)
+        }
+        val sampled = downsampleCandles(scaledCandles, 18)
+        val scaledSpark = spark.map { it * scale }
+        val prevScaled = if (prevClose > 0.0) prevClose * scale else 0.0
+
+        val rawHi = sampled.maxOfOrNull { it.high } ?: scaledSpark.maxOrNull() ?: prevScaled
+        val rawLo = sampled.minOfOrNull { it.low } ?: scaledSpark.minOrNull() ?: prevScaled
+        val maxV = if (prevScaled > 0.0) max(rawHi, prevScaled) else rawHi
+        val minV = if (prevScaled > 0.0) min(rawLo, prevScaled) else rawLo
+        val span = (maxV - minV).takeIf { it > 1e-9 } ?: 1.0
+        fun norm(v: Double): Int = (((v - minV) / span) * 100.0).roundToInt().coerceIn(0, 100)
+
+        val ohlcArr = JSONArray()
+        sampled.forEach { c ->
+            ohlcArr.put(JSONArray().put(norm(c.open)).put(norm(c.high)).put(norm(c.low)).put(norm(c.close)))
+        }
+        val ptsArr = if (sampled.isNotEmpty()) {
+            JSONArray(sampled.map { norm(it.close) })
+        } else {
+            JSONArray(normalizeSparkline(scaledSpark, 24))
+        }
+        val t0 = formatShortDate(sampled.firstOrNull()?.ts ?: 0L, "5D")
+        return JSONObject()
+            .put("sym", sym)
+            .put("sub", sub)
+            .put("price", priceText)
+            .put("chg", round2(chg))
+            .put("hi_s", formatAxisPrice(maxV, currency))
+            .put("mid_s", formatAxisPrice((maxV + minV) / 2.0, currency))
+            .put("lo_s", formatAxisPrice(minV, currency))
+            .put("prev_s", if (prevScaled > 0.0) formatAxisPrice(prevScaled, currency) else "")
+            .put("prev_y", if (prevScaled > 0.0) norm(prevScaled) else -1)
+            .put("t0", t0)
+            .put("t1", "Now")
+            .put("ohlc", ohlcArr)
+            .put("pts", ptsArr)
     }
 
     companion object {
@@ -211,13 +290,28 @@ class BkMarketClient(
             val meta = result.optJSONObject("meta") ?: return null
 
             val closes = mutableListOf<Double>()
+            val rawCandles = mutableListOf<MarketCandle>()
+            val tsArr = result.optJSONArray("timestamp")
             val quoteObj = result.optJSONObject("indicators")?.optJSONArray("quote")?.optJSONObject(0)
+            val openArr = quoteObj?.optJSONArray("open")
+            val highArr = quoteObj?.optJSONArray("high")
+            val lowArr = quoteObj?.optJSONArray("low")
             val closeArr = quoteObj?.optJSONArray("close")
             if (closeArr != null) {
                 for (i in 0 until closeArr.length()) {
                     if (!closeArr.isNull(i)) {
-                        val v = closeArr.optDouble(i, Double.NaN)
-                        if (!v.isNaN() && v > 0.0) closes += v
+                        val c = closeArr.optDouble(i, Double.NaN)
+                        if (!c.isNaN() && c > 0.0) {
+                            closes += c
+                            val oRaw = if (openArr != null && !openArr.isNull(i)) openArr.optDouble(i, c) else c
+                            val o = if (!oRaw.isNaN() && oRaw > 0.0) oRaw else c
+                            val hRaw = if (highArr != null && !highArr.isNull(i)) highArr.optDouble(i, max(o, c)) else max(o, c)
+                            val lRaw = if (lowArr != null && !lowArr.isNull(i)) lowArr.optDouble(i, min(o, c)) else min(o, c)
+                            val h = max(if (!hRaw.isNaN() && hRaw > 0.0) hRaw else max(o, c), max(o, c))
+                            val l = min(if (!lRaw.isNaN() && lRaw > 0.0) lRaw else min(o, c), min(o, c))
+                            val ts = tsArr?.optLong(i, 0L) ?: 0L
+                            rawCandles += MarketCandle(ts = ts, open = o, high = h, low = l, close = c)
+                        }
                     }
                 }
             }
@@ -233,9 +327,12 @@ class BkMarketClient(
                 ?: price
             val chgPct = if (prev > 0.0) ((price - prev) / prev) * 100.0 else 0.0
             val currency = meta.optString("currency", "USD").ifBlank { "USD" }
+            val periodHigh = rawCandles.maxOfOrNull { it.high } ?: closes.maxOrNull() ?: price
+            val periodLow = rawCandles.minOfOrNull { it.low } ?: closes.minOrNull() ?: price
 
-            // Downsample to at most 28 clean points for crisp sparkline rendering
+            // Downsample to 28 OHLC candles preserving true high/low wicks in every bucket
             val spark = downsample(closes, 28)
+            val candles = downsampleCandles(rawCandles, 28)
             return MarketQuote(
                 symbol = symbol.uppercase(Locale.US),
                 label = friendlyLabel(symbol),
@@ -243,8 +340,58 @@ class BkMarketClient(
                 changePct = chgPct,
                 currency = currency,
                 sparkline = spark,
+                prevClose = prev,
+                periodHigh = periodHigh,
+                periodLow = periodLow,
+                candles = candles,
+                rangeLabel = "5D · 1H",
                 updatedAtMs = System.currentTimeMillis()
             )
+        }
+
+        fun downsampleCandles(candles: List<MarketCandle>, maxCandles: Int): List<MarketCandle> {
+            if (candles.size <= maxCandles || maxCandles <= 1) return candles
+            val out = ArrayList<MarketCandle>(maxCandles)
+            val n = candles.size
+            for (b in 0 until maxCandles) {
+                val start = (b * n) / maxCandles
+                val end = (((b + 1) * n) / maxCandles).coerceAtLeast(start + 1).coerceAtMost(n)
+                var hi = Double.NEGATIVE_INFINITY
+                var lo = Double.POSITIVE_INFINITY
+                for (i in start until end) {
+                    hi = max(hi, candles[i].high)
+                    lo = min(lo, candles[i].low)
+                }
+                out += MarketCandle(
+                    ts = candles[end - 1].ts,
+                    open = candles[start].open,
+                    high = hi,
+                    low = lo,
+                    close = candles[end - 1].close
+                )
+            }
+            return out
+        }
+
+        fun formatAxisPrice(price: Double, currency: String = ""): String {
+            if (price <= 0.0 || price.isNaN()) return "-"
+            val prefix = when (currency.uppercase(Locale.US)) {
+                "USD" -> "$"
+                else -> ""
+            }
+            return when {
+                price >= 10_000.0 -> "$prefix${String.format(Locale.US, "%,.0f", price)}"
+                price >= 1_000.0 -> "$prefix${String.format(Locale.US, "%,.0f", price)}"
+                price >= 100.0 -> "$prefix${String.format(Locale.US, "%.1f", price)}"
+                else -> "$prefix${String.format(Locale.US, "%.2f", price)}"
+            }
+        }
+
+        fun formatShortDate(epochSec: Long, fallback: String = "5D"): String {
+            if (epochSec <= 0L) return fallback
+            return runCatching {
+                SimpleDateFormat("d MMM", Locale.US).format(Date(epochSec * 1000L))
+            }.getOrDefault(fallback)
         }
 
         fun downsample(pts: List<Double>, maxPoints: Int): List<Double> {

@@ -64,4 +64,36 @@ class BkMarketAndManifestTest {
         assertEquals("2.3.0", es3c!!.version)
         assertEquals("0.5.5", mini!!.version)
     }
+
+    @Test
+    fun parsesYahooOhlcCandlesAndAxisMetadata() {
+        val raw = """
+            {
+              "chart": {
+                "result": [{
+                  "meta": {
+                    "regularMarketPrice": 145.5,
+                    "chartPreviousClose": 142.0,
+                    "currency": "USD"
+                  },
+                  "timestamp": [1735000000, 1735003600, 1735007200],
+                  "indicators": {
+                    "quote": [{
+                      "open": [141.0, 143.0, 144.0],
+                      "high": [144.0, 145.0, 147.0],
+                      "low": [140.5, 142.5, 143.5],
+                      "close": [143.0, 144.0, 145.5]
+                    }]
+                  }
+                }]
+              }
+            }
+        """.trimIndent()
+        val q = BkMarketClient.parseYahooChartJson("NVDA", raw)
+        assertNotNull(q)
+        assertEquals(3, q!!.candles.size)
+        assertEquals(147.0, q.periodHigh, 0.01)
+        assertEquals(140.5, q.periodLow, 0.01)
+        assertEquals(142.0, q.prevClose, 0.01)
+    }
 }

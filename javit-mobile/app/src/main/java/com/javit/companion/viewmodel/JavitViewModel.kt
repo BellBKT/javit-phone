@@ -130,7 +130,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val boardConfigs = _boardConfigs.asStateFlow()
     private val _latestBoardVersions = MutableStateFlow<Map<String, String>>(
         mapOf(
-            SatelliteBoardConfig.BOARD_ES3C28P to "2.3.0",
+            SatelliteBoardConfig.BOARD_ES3C28P to "2.3.1",
             SatelliteBoardConfig.BOARD_S3_MINI to "0.5.5"
         )
     )
@@ -405,7 +405,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.3.0")
+                .put("version", "2.3.1")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -1210,6 +1210,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             SatelliteProtocol.CTRL_START -> {
                 val room = satelliteRoomFor(ip)
                 eventLog.info("SAT", "Satellite $ip${if (room.isNotBlank()) " [$room]" else ""} START talking")
+                // Wake phone out of NightStand screensaver back to 3D Robot immediately when a satellite wakes!
+                if (actionBus.screen.value == BkScreen.NightStand) {
+                    actionBus.goHome()
+                }
                 // ALWAYS mute phone mic & disarm phone Standby VAD when a satellite takes the turn!
                 // Otherwise an already-open phone mic hears the satellite speaker -> infinite echo loop!
                 liveAudio.setStandbyGate(false)
@@ -1527,7 +1531,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.3.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.3.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         // Periodic Live Market (Gold + Stocks + Crypto) refresh & Price Alert monitor
         viewModelScope.launch(Dispatchers.IO) {

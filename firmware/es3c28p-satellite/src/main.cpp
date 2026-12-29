@@ -7,7 +7,7 @@
  * - Unified HTTP Remote Config API (/api/status, /api/save, /api/beep, /api/reboot, /ota) + Smooth 3-Task Audio
  */
 
-constexpr const char* kFwVersion = "2.3.0";
+constexpr const char* kFwVersion = "2.3.1";
 
 #include <Arduino.h>
 #define LGFX_USE_V1
@@ -27,6 +27,7 @@ constexpr const char* kFwVersion = "2.3.0";
 #include "LineArtFx.h"
 #include "SatWakeWord.h"
 #include "SatelliteProtocol.h"
+#include "ThaiFont20.h"
 #include "lineart_data.h"
 
 using namespace satproto;
@@ -106,6 +107,9 @@ public:
 
 static Es3c28pDisplay lcd;
 static LGFX_Sprite canvas(&lcd);
+static lgfx::VLWfont thaiFont;
+static lgfx::PointerWrapper thaiFontData;
+static bool thaiFontOk = false;
 static Preferences prefs;
 static WebServer web(80);
 static WiFiUDP udp;
@@ -137,18 +141,27 @@ struct SatConfig {
     float lon           = 99.888f;
     uint8_t followUpSec = 0;        // Follow-up listening window after AI reply (0=off, 4/6/8 sec)
     bool meshRoam       = true;     // Auto-roam to stronger Mesh AP when idle & RSSI < -76 dBm
-    uint8_t screenMode  = 2;        // Idle screensaver: 0=Clock, 1=Market Chart, 2=Auto Rotate
+    uint8_t screenMode  = 0;        // Idle screensaver: 0=Clock & Weather (default), 1=Candlestick Chart, 2=Auto Rotate
     bool tuyaTouch      = true;     // Show Tuya Smart Home touch switches tab
 };
 static SatConfig cfg;
 
 struct MarketItem {
-    char sym[18]   = "";
-    char sub[22]   = "";
-    char price[22] = "";
-    float chg      = 0.0f;
-    uint8_t pts[24] = {0};
-    uint8_t ptCount = 0;
+    char sym[18]     = "";
+    char sub[22]     = "";
+    char price[22]   = "";
+    char hiStr[14]   = "";
+    char midStr[14]  = "";
+    char loStr[14]   = "";
+    char prevStr[14] = "";
+    char t0[12]      = "";
+    char t1[10]      = "";
+    float chg        = 0.0f;
+    int8_t prevY     = -1;
+    uint8_t ohlc[18][4] = {{0}};
+    uint8_t candleCount = 0;
+    uint8_t pts[24]  = {0};
+    uint8_t ptCount  = 0;
 };
 static MarketItem marketItems[6];
 static volatile int marketCount = 0;
@@ -166,8 +179,9 @@ static volatile int tuyaCount = 0;
 static volatile bool tuyaRefreshNow = false;
 static volatile int pendingTuyaToggle = -1;
 
-// Active 2.8" touchscreen tab: 0=AI/Clock, 1=Gold & Stock Charts, 2=Tuya Switches
+// Active 2.8" touchscreen page: 0=AI/Clock, 1=Gold & Stock Charts, 2=Tuya Switches, 3=Main Icon Menu
 static volatile uint8_t uiPage = 0;
+static volatile bool forceClockScreen = false;
 static volatile uint32_t followUpTriggerAtMs = 0;
 static volatile bool isFollowUpTurn = false;
 
@@ -394,11 +408,13 @@ static bool readTouchPoint(int& tx, int& ty) {
     int ry = ((d[3] & 0x0F) << 8) | d[4];
     rx = constrain(rx, 0, 239);
     ry = constrain(ry, 0, 319);
-    switch (cfg.rotation & 3) {
-        case 0:  tx = rx;       ty = ry;       break;
-        case 1:  tx = ry;       ty = 239 - rx; break;
-        case 2:  tx = 239 - rx; ty = 319 - ry; break;
-        default: tx = 319 - ry; ty = rx;       break;
+    // Hardware-verified on ES3C28P: FT6336G panel is mounted rotated 180° relative to ILI9341!
+    const uint8_t r = (cfg.rotation ^ 2) & 3;
+    switch (r) {
+        case 0:  tx = rx;       ty = ry;       break; // LCD rot=2 (Portrait 180°)
+        case 1:  tx = ry;       ty = 239 - rx; break; // LCD rot=3 (Landscape 270°)
+        case 2:  tx = 239 - rx; ty = 319 - ry; break; // LCD rot=0 (Portrait 0°)
+        default: tx = 319 - ry; ty = rx;       break; // LCD rot=1 (Landscape 90°)
     }
     return true;
 }
@@ -429,6 +445,7 @@ static void startTalking(bool playChime = false, bool followUp = false) {
     if (mainIp == IPAddress(0, 0, 0, 0)) return;
     followUpTriggerAtMs = 0;
     isFollowUpTurn = followUp;
+    forceClockScreen = false;
     uiPage = 0; // Return to Robot Face HUD when talking
     lastActivityMs = millis();
     if (state == SatState::Speaking) {
@@ -771,7 +788,42 @@ static void fetchLanMarket(const IPAddress& hub) {
                 strlcpy(tmp[cnt].sym, sym.c_str(), sizeof(tmp[cnt].sym));
                 strlcpy(tmp[cnt].sub, extractJsonStr(obj, "\"sub\"").c_str(), sizeof(tmp[cnt].sub));
                 strlcpy(tmp[cnt].price, extractJsonStr(obj, "\"price\"").c_str(), sizeof(tmp[cnt].price));
+                strlcpy(tmp[cnt].hiStr, extractJsonStr(obj, "\"hi_s\"").c_str(), sizeof(tmp[cnt].hiStr));
+                strlcpy(tmp[cnt].midStr, extractJsonStr(obj, "\"mid_s\"").c_str(), sizeof(tmp[cnt].midStr));
+                strlcpy(tmp[cnt].loStr, extractJsonStr(obj, "\"lo_s\"").c_str(), sizeof(tmp[cnt].loStr));
+                strlcpy(tmp[cnt].prevStr, extractJsonStr(obj, "\"prev_s\"").c_str(), sizeof(tmp[cnt].prevStr));
+                strlcpy(tmp[cnt].t0, extractJsonStr(obj, "\"t0\"").c_str(), sizeof(tmp[cnt].t0));
+                strlcpy(tmp[cnt].t1, extractJsonStr(obj, "\"t1\"").c_str(), sizeof(tmp[cnt].t1));
                 tmp[cnt].chg = extractJsonFloat(obj, "\"chg\":", 0.0f);
+                tmp[cnt].prevY = (int8_t)constrain(extractJsonInt(obj, "\"prev_y\":", -1), -1, 100);
+                tmp[cnt].candleCount = 0;
+                int oStart = obj.indexOf("\"ohlc\":[");
+                if (oStart >= 0) {
+                    int a = oStart + 8;
+                    int endLimit = obj.indexOf("]]", a);
+                    if (endLimit > a) {
+                        while (a <= endLimit && tmp[cnt].candleCount < 18) {
+                            int lb = obj.indexOf('[', a);
+                            if (lb < 0 || lb > endLimit) break;
+                            int rb = obj.indexOf(']', lb);
+                            if (rb < 0 || rb > endLimit + 1) break;
+                            int cur = lb + 1;
+                            uint8_t vals[4] = {50, 50, 50, 50};
+                            int vi = 0;
+                            while (cur < rb && vi < 4) {
+                                while (cur < rb && (obj[cur] == ',' || obj[cur] == ' ')) cur++;
+                                if (cur >= rb) break;
+                                vals[vi++] = (uint8_t)constrain(obj.substring(cur, min(rb, cur + 4)).toInt(), 0, 100);
+                                while (cur < rb && obj[cur] != ',') cur++;
+                            }
+                            if (vi == 4) {
+                                int ci = tmp[cnt].candleCount++;
+                                for (int k = 0; k < 4; k++) tmp[cnt].ohlc[ci][k] = vals[k];
+                            }
+                            a = rb + 1;
+                        }
+                    }
+                }
                 tmp[cnt].ptCount = 0;
                 int pStart = obj.indexOf("\"pts\":[");
                 if (pStart >= 0) {
@@ -828,6 +880,8 @@ static void fetchLanTuya(const IPAddress& hub) {
                 strlcpy(tmp[cnt].id, id.c_str(), sizeof(tmp[cnt].id));
                 tmp[cnt].ch = (uint8_t)constrain(extractJsonInt(obj, "\"ch\":", 1), 1, 8);
                 String nm = extractJsonStr(obj, "\"name\"");
+                String nmLow = nm; nmLow.toLowerCase();
+                if (nmLow.indexOf("gateway") >= 0 || nmLow.indexOf("zigbee") >= 0 || nmLow.indexOf("hub") >= 0) continue;
                 strlcpy(tmp[cnt].name, nm.length() ? nm.c_str() : "Switch", sizeof(tmp[cnt].name));
                 tmp[cnt].on = (obj.indexOf("\"on\":true") >= 0);
                 cnt++;
@@ -991,7 +1045,7 @@ static void loadConfig() {
     cfg.lon         = prefs.getFloat("lon", 99.888f);
     cfg.followUpSec = constrain((int)prefs.getUChar("fup", 0), 0, 12);
     cfg.meshRoam    = prefs.getBool("mroam", true);
-    cfg.screenMode  = constrain((int)prefs.getUChar("smode", 2), 0, 2);
+    cfg.screenMode  = constrain((int)prefs.getUChar("smode", 0), 0, 2);
     cfg.tuyaTouch   = prefs.getBool("tuya", true);
     prefs.end();
 }
@@ -1524,165 +1578,242 @@ static void drawClockWeatherHud(int W, int H, bool landscape) {
     xSemaphoreGive(wxMtx);
 
     if (!landscape) {
-        // ---- PORTRAIT 240x320 SLEEK DESK CLOCK + WEATHER ----
-        // Giant 7-segment Clock
+        // ---- PORTRAIT 240x320 SLEEK DESK CLOCK + WEATHER (zero overlap with 40px bottom dock!) ----
         canvas.setFont(&fonts::Font7);
         canvas.setTextSize(1);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(night ? 0xBAE6FD : 0xFFFFFF);
-        canvas.drawString(hmStr, W / 2 - 10, 74);
+        canvas.drawString(hmStr, W / 2 - 10, 62);
 
         canvas.setFont(&fonts::Font2);
         canvas.setTextDatum(BL_DATUM);
         canvas.setTextColor(primary);
-        canvas.drawString(secStr, W - 36, 98);
+        canvas.drawString(secStr, W - 36, 86);
 
         // Glowing divider + Date pill
-        canvas.drawFastHLine(24, 114, W - 48, cardBdr);
+        canvas.drawFastHLine(24, 100, W - 48, cardBdr);
         canvas.setFont(&fonts::Font2);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(0x93C5FD);
-        canvas.drawString(dateStr, W / 2, 134);
+        canvas.drawString(dateStr, W / 2, 118);
 
-        // Hero Weather Glass Card (y=158..274)
-        canvas.fillRoundRect(14, 158, W - 28, 116, 16, cardBg);
-        canvas.drawRoundRect(14, 158, W - 28, 116, 16, cardBdr);
+        // Hero Weather Glass Card (y=136..246, cleanly above 40px dock at y=280!)
+        canvas.fillRoundRect(14, 136, W - 28, 110, 14, cardBg);
+        canvas.drawRoundRect(14, 136, W - 28, 110, 14, cardBdr);
         if (w.valid) {
-            drawWeatherVectorIcon(54, 212, w.wmoCode, night);
+            drawWeatherVectorIcon(54, 190, w.wmoCode, night);
             char tempBuf[16];
             snprintf(tempBuf, sizeof(tempBuf), "%.1f", w.tempC);
             canvas.setFont(&fonts::Font4);
             canvas.setTextDatum(TL_DATUM);
             canvas.setTextColor(0xFFFFFF);
-            canvas.drawString(tempBuf, 98, 174);
+            canvas.drawString(tempBuf, 98, 152);
             int tw = canvas.textWidth(tempBuf);
-            canvas.drawCircle(98 + tw + 6, 178, 3, primary);
+            canvas.drawCircle(98 + tw + 6, 156, 3, primary);
             canvas.setFont(&fonts::Font2);
             canvas.setTextColor(primary);
-            canvas.drawString("C", 98 + tw + 12, 176);
+            canvas.drawString("C", 98 + tw + 12, 154);
 
             canvas.setFont(&fonts::Font2);
             canvas.setTextColor(0xE2F4FF);
-            canvas.drawString(wmoToLabel(w.wmoCode), 98, 210);
+            canvas.drawString(wmoToLabel(w.wmoCode), 98, 188);
 
             char subBuf[40];
             snprintf(subBuf, sizeof(subBuf), "%s  |  RH %d%%", cfg.city, w.humidity);
             canvas.setFont(&fonts::Font0);
             canvas.setTextColor(0x94A3B8);
-            canvas.drawString(subBuf, 98, 240);
+            canvas.drawString(subBuf, 98, 218);
         } else {
             canvas.setFont(&fonts::Font2);
             canvas.setTextDatum(MC_DATUM);
             canvas.setTextColor(0x64748B);
-            canvas.drawString("Loading weather...", W / 2, 214);
+            canvas.drawString("Loading weather...", W / 2, 190);
         }
 
-        // Subtle wake footer
+        // Subtle wake footer safely above dock (y=264)
         canvas.setFont(&fonts::Font0);
-        canvas.setTextDatum(BC_DATUM);
-        canvas.setTextColor(0x475569);
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(0x64748B);
         char foot[40];
         if (wakeWord.ready() && strcasecmp(cfg.wake, "off") != 0) {
-            snprintf(foot, sizeof(foot), "Say \"%s\" or Tap to Talk", SatWakeWord::modelToLabel(wakeWord.model()));
+            snprintf(foot, sizeof(foot), "Say \"%s\" or Tap Below", SatWakeWord::modelToLabel(wakeWord.model()));
         } else {
-            snprintf(foot, sizeof(foot), "Tap Screen or Button to Talk");
+            snprintf(foot, sizeof(foot), "Tap Below for Robot / Menu");
         }
-        canvas.drawString(foot, W / 2, H - 14);
+        canvas.drawString(foot, W / 2, 263);
     } else {
-        // ---- LANDSCAPE 320x240 SLEEK DESK CLOCK + WEATHER ----
+        // ---- LANDSCAPE 320x240 SLEEK DESK CLOCK + WEATHER (cleanly above 40px dock!) ----
         canvas.setFont(&fonts::Font7);
         canvas.setTextSize(1);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(night ? 0xBAE6FD : 0xFFFFFF);
-        canvas.drawString(hmStr, W / 2 - 14, 62);
+        canvas.drawString(hmStr, W / 2 - 14, 52);
 
         canvas.setFont(&fonts::Font2);
         canvas.setTextDatum(BL_DATUM);
         canvas.setTextColor(primary);
-        canvas.drawString(secStr, W / 2 + 78, 86);
+        canvas.drawString(secStr, W / 2 + 78, 76);
 
         canvas.setFont(&fonts::Font2);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(0x93C5FD);
-        canvas.drawString(dateStr, W / 2, 108);
+        canvas.drawString(dateStr, W / 2, 94);
 
-        // Wide Weather Card (y=128..214)
-        canvas.fillRoundRect(16, 128, W - 32, 86, 14, cardBg);
-        canvas.drawRoundRect(16, 128, W - 32, 86, 14, cardBdr);
+        // Wide Weather Card (y=110..190)
+        canvas.fillRoundRect(16, 110, W - 32, 80, 12, cardBg);
+        canvas.drawRoundRect(16, 110, W - 32, 80, 12, cardBdr);
         if (w.valid) {
-            drawWeatherVectorIcon(56, 170, w.wmoCode, night);
+            drawWeatherVectorIcon(56, 150, w.wmoCode, night);
             char tempBuf[16];
             snprintf(tempBuf, sizeof(tempBuf), "%.1f", w.tempC);
             canvas.setFont(&fonts::Font4);
             canvas.setTextDatum(TL_DATUM);
             canvas.setTextColor(0xFFFFFF);
-            canvas.drawString(tempBuf, 98, 144);
+            canvas.drawString(tempBuf, 98, 124);
             int tw = canvas.textWidth(tempBuf);
-            canvas.drawCircle(98 + tw + 6, 148, 3, primary);
+            canvas.drawCircle(98 + tw + 6, 128, 3, primary);
             canvas.setFont(&fonts::Font2);
             canvas.setTextColor(primary);
-            canvas.drawString("C", 98 + tw + 12, 146);
+            canvas.drawString("C", 98 + tw + 12, 126);
 
             canvas.setFont(&fonts::Font2);
             canvas.setTextColor(0xE2F4FF);
-            canvas.drawString(wmoToLabel(w.wmoCode), 98, 178);
+            canvas.drawString(wmoToLabel(w.wmoCode), 98, 158);
 
             canvas.setFont(&fonts::Font0);
             canvas.setTextDatum(TR_DATUM);
             canvas.setTextColor(0x94A3B8);
-            canvas.drawString(cfg.city, W - 28, 152);
+            canvas.drawString(cfg.city, W - 28, 132);
             char rhBuf[16];
             snprintf(rhBuf, sizeof(rhBuf), "RH %d%%", w.humidity);
-            canvas.drawString(rhBuf, W - 28, 172);
+            canvas.drawString(rhBuf, W - 28, 152);
         } else {
             canvas.setFont(&fonts::Font2);
             canvas.setTextDatum(MC_DATUM);
             canvas.setTextColor(0x64748B);
-            canvas.drawString("Loading weather...", W / 2, 170);
+            canvas.drawString("Loading weather...", W / 2, 150);
         }
-
-        canvas.setFont(&fonts::Font0);
-        canvas.setTextDatum(BC_DATUM);
-        canvas.setTextColor(0x475569);
-        canvas.drawString("Tap or Say Wake Word", W / 2, H - 8);
     }
 
-    if (state == SatState::Idle) {
-        drawBottomNavTabs(W, H, 0);
+    if (state == SatState::Idle || state == SatState::SearchingBk) {
+        drawBottomNavTabs(W, H, 255);
     }
     canvas.setFont(&fonts::Font0);
     canvas.setTextSize(1);
     canvas.pushSprite(0, 0);
 }
 
+static void setThaiOrFallbackFont() {
+    if (thaiFontOk) {
+        canvas.setFont(&thaiFont);
+        canvas.setTextSize(1);
+    } else {
+        canvas.setFont(&fonts::Font2);
+        canvas.setTextSize(1);
+    }
+}
+
 static void drawBottomNavTabs(int W, int H, uint8_t activeTab) {
-    const int barH = 26;
+    const int barH = 40;
     const int y0 = H - barH;
     const int tabCount = cfg.tuyaTouch ? 3 : 2;
     const int tw = W / tabCount;
-    canvas.fillRect(0, y0, W, barH, 0x0820);
+    canvas.fillRect(0, y0, W, barH, 0x0821);
     canvas.drawFastHLine(0, y0, W, 0x1A6B);
-    const char* labels[3] = { "AI", "GOLD", "TUYA" };
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextSize(1);
+    // 1-tap instant Robot Face | Main 2x2 Menu (Candlestick Chart, Clock, Lights, Robot) | Tuya House Lights
+    const char* labelsTh[3] = { "หน้าหุ่น", "เมนู", "ไฟบ้าน" };
+    const char* labelsEn[3] = { "ROBOT", "MENU", "LIGHTS" };
+    setThaiOrFallbackFont();
     canvas.setTextDatum(MC_DATUM);
     for (int i = 0; i < tabCount; i++) {
         int x0 = i * tw;
         bool sel = (activeTab == (uint8_t)i);
+        uint16_t accent = (i == 0) ? 0x07FF : (i == 1 ? 0xFD20 : 0x07E8);
         if (sel) {
-            uint16_t accent = (i == 1) ? 0xFD20 : (i == 2 ? 0x07E8 : 0x07FF);
-            canvas.fillRect(x0 + 2, y0 + 2, tw - 4, barH - 4, 0x1148);
-            canvas.drawFastHLine(x0 + 6, y0 + 1, tw - 12, accent);
+            canvas.fillRoundRect(x0 + 4, y0 + 4, tw - 8, barH - 8, 8, 0x1169);
+            canvas.drawRoundRect(x0 + 4, y0 + 4, tw - 8, barH - 8, 8, accent);
             canvas.setTextColor(accent);
         } else {
-            canvas.setTextColor(0x7BEF);
+            canvas.fillRoundRect(x0 + 4, y0 + 4, tw - 8, barH - 8, 8, 0x0842);
+            canvas.setTextColor(0xAD55);
         }
-        canvas.drawString(labels[i], x0 + tw / 2, y0 + barH / 2 + 1);
+        canvas.drawString(thaiFontOk ? labelsTh[i] : labelsEn[i], x0 + tw / 2, y0 + barH / 2 + 1);
     }
+    canvas.setFont(&fonts::Font0);
+}
+
+static void drawMenuHud(int W, int H, bool landscape) {
+    const int barH = 40;
+    const int availH = H - barH;
+    canvas.fillScreen(0x0000);
+
+    // Header
+    canvas.fillRect(0, 0, W, 32, 0x0842);
+    canvas.drawFastHLine(0, 32, W, 0x1A6B);
+    setThaiOrFallbackFont();
+    canvas.setTextDatum(MC_DATUM);
+    canvas.setTextColor(0x07FF);
+    canvas.drawString(thaiFontOk ? "เมนูหลัก BK" : "MAIN MENU", W / 2, 16);
+
+    const int pad = 10;
+    const int topY = 38;
+    const int cellW = (W - pad * 3) / 2;
+    const int cellH = (availH - topY - pad * 3) / 2;
+
+    const char* titlesTh[4] = { "หน้าหุ่น AI", "กราฟทอง/หุ้น", "คุมไฟบ้าน", "นาฬิกา" };
+    const char* titlesEn[4] = { "ROBOT AI", "CHARTS", "LIGHTS", "CLOCK" };
+    const uint16_t accents[4] = { 0x07FF, 0xFD20, 0x07E8, 0x5DDF };
+    const uint16_t bgs[4]     = { 0x08A4, 0x18A0, 0x0242, 0x08A5 };
+
+    for (int i = 0; i < 4; i++) {
+        int r = i / 2;
+        int c = i % 2;
+        int x = pad + c * (cellW + pad);
+        int y = topY + pad + r * (cellH + pad);
+        int cx = x + cellW / 2;
+        int cy = y + cellH / 2 - 12;
+
+        canvas.fillRoundRect(x, y, cellW, cellH, 12, bgs[i]);
+        canvas.drawRoundRect(x, y, cellW, cellH, 12, accents[i]);
+        canvas.drawRoundRect(x + 1, y + 1, cellW - 2, cellH - 2, 11, accents[i]);
+
+        // Crisp Vector Icons for each menu card
+        if (i == 0) { // AI Robot icon
+            canvas.drawRoundRect(cx - 15, cy - 13, 30, 24, 6, accents[i]);
+            canvas.fillCircle(cx - 6, cy - 3, 3, accents[i]);
+            canvas.fillCircle(cx + 6, cy - 3, 3, accents[i]);
+            canvas.drawFastHLine(cx - 6, cy + 5, 12, accents[i]);
+        } else if (i == 1) { // Real Candlestick icon
+            canvas.drawFastVLine(cx - 11, cy - 6, 18, 0xF8A8);
+            canvas.fillRect(cx - 14, cy - 2, 7, 10, 0xF8A8);
+            canvas.drawFastVLine(cx, cy - 10, 20, 0x07E8);
+            canvas.fillRect(cx - 3, cy - 6, 7, 11, 0x07E8);
+            canvas.drawFastVLine(cx + 11, cy - 14, 18, 0x07E8);
+            canvas.fillRect(cx + 8, cy - 10, 7, 10, 0x07E8);
+        } else if (i == 2) { // Lightbulb icon
+            canvas.drawCircle(cx, cy - 3, 12, accents[i]);
+            canvas.fillRect(cx - 5, cy + 9, 10, 6, accents[i]);
+            canvas.drawFastHLine(cx - 4, cy + 17, 8, accents[i]);
+        } else { // Clock icon
+            canvas.drawCircle(cx, cy, 15, accents[i]);
+            canvas.drawLine(cx, cy, cx, cy - 9, accents[i]);
+            canvas.drawLine(cx, cy, cx + 8, cy + 3, accents[i]);
+            canvas.fillCircle(cx, cy, 2, 0xFFFF);
+        }
+
+        setThaiOrFallbackFont();
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(0xFFFF);
+        canvas.drawString(thaiFontOk ? titlesTh[i] : titlesEn[i], cx, y + cellH - 18);
+    }
+
+    drawBottomNavTabs(W, H, 1);
+    canvas.setFont(&fonts::Font0);
+    canvas.pushSprite(0, 0);
 }
 
 static void drawMarketHud(int W, int H, bool landscape, bool showTabs) {
-    const int barH = showTabs ? 26 : 0;
+    const int barH = showTabs ? 40 : 0;
     const int availH = H - barH;
     canvas.fillScreen(0x0000);
 
@@ -1695,15 +1826,15 @@ static void drawMarketHud(int W, int H, bool landscape, bool showTabs) {
     for (int i = 0; i < cnt; i++) itemsCopy[i] = marketItems[i];
     xSemaphoreGive(wxMtx);
 
-    canvas.setFont(&fonts::Font0);
     if (cnt <= 0) {
+        setThaiOrFallbackFont();
         canvas.setTextDatum(MC_DATUM);
-        canvas.setTextSize(2);
         canvas.setTextColor(0xFD20);
-        canvas.drawString("GOLD & STOCKS", W / 2, availH / 2 - 14);
+        canvas.drawString(thaiFontOk ? "ทองคำ & ตลาดหุ้น" : "GOLD & STOCKS", W / 2, availH / 2 - 14);
+        canvas.setFont(&fonts::Font0);
         canvas.setTextSize(1);
         canvas.setTextColor(0x94B2);
-        canvas.drawString("Syncing from BK Phone :8080...", W / 2, availH / 2 + 12);
+        canvas.drawString("Syncing from BK Phone :8080...", W / 2, availH / 2 + 16);
         if (showTabs) drawBottomNavTabs(W, H, 1);
         canvas.pushSprite(0, 0);
         return;
@@ -1712,56 +1843,106 @@ static void drawMarketHud(int W, int H, bool landscape, bool showTabs) {
     const MarketItem& cur = itemsCopy[idx];
     const bool up = (cur.chg >= 0.0f);
     const uint16_t lineCol = up ? 0x07E8 : 0xF8A8;
-    const uint16_t hdrCol  = (strstr(cur.sym, "GOLD") != nullptr) ? 0xFD20 : 0x07FF;
+    const bool isGold = (strstr(cur.sym, "GOLD") != nullptr);
+    const uint16_t hdrCol = isGold ? 0xFD20 : 0x07FF;
 
-    // Header
-    canvas.setTextDatum(TL_DATUM);
-    canvas.setTextSize(2);
-    canvas.setTextColor(hdrCol);
-    canvas.drawString(cur.sym, 10, 8);
+    // Header Row 1: Asset Name + % Change
+    if (isGold && thaiFontOk) {
+        setThaiOrFallbackFont();
+        canvas.setTextDatum(TL_DATUM);
+        canvas.setTextColor(hdrCol);
+        canvas.drawString("ทองคำ 96.5%", 8, 2);
+    } else {
+        canvas.setFont(&fonts::Font0);
+        canvas.setTextDatum(TL_DATUM);
+        canvas.setTextSize(2);
+        canvas.setTextColor(hdrCol);
+        canvas.drawString(cur.sym, 8, 6);
+    }
 
     char chgBuf[18];
     snprintf(chgBuf, sizeof(chgBuf), "%+.2f%%", cur.chg);
+    canvas.setFont(&fonts::Font0);
     canvas.setTextDatum(TR_DATUM);
     canvas.setTextSize(2);
     canvas.setTextColor(lineCol);
-    canvas.drawString(chgBuf, W - 10, 8);
+    canvas.drawString(chgBuf, W - 8, 6);
 
-    // Big Price + Sub label
+    // Header Row 2: Live Price + Sub Info
     canvas.setTextDatum(TL_DATUM);
     canvas.setTextSize(2);
     canvas.setTextColor(0xFFFF);
-    canvas.drawString(cur.price, 10, 32);
+    canvas.drawString(cur.price, 8, 29);
 
     canvas.setTextDatum(TR_DATUM);
     canvas.setTextSize(1);
     canvas.setTextColor(0x94B2);
-    canvas.drawString(cur.sub, W - 10, 38);
+    canvas.drawString(cur.sub, W - 8, 35);
 
-    // Sparkline Chart Box
-    const int gx = 10;
-    const int gy = 58;
-    const int gw = W - 20;
-    const int gh = availH - (landscape ? 96 : 114);
-    canvas.fillRoundRect(gx, gy, gw, gh, 8, 0x0842);
-    canvas.drawRoundRect(gx, gy, gw, gh, 8, 0x1A6B);
+    // Real Financial Candlestick Chart Box + Right Y-Axis Price Scale!
+    const int axisW = 50;
+    const int gx = 6;
+    const int gy = 52;
+    const int gw = W - gx - axisW - 6;
+    const int gh = availH - gy - 34;
+    canvas.fillRoundRect(gx, gy, gw, gh, 6, 0x040A);
+    canvas.drawRoundRect(gx, gy, gw, gh, 6, 0x1A6B);
 
-    // Subtle horizontal grid lines
-    for (int g = 1; g <= 3; g++) {
-        int yy = gy + (gh * g) / 4;
-        for (int xx = gx + 6; xx < gx + gw - 6; xx += 6) {
+    const int padX = 5;
+    const int padY = 8;
+    const int plotW = gw - padX * 2;
+    const int plotH = gh - padY * 2;
+
+    // Dotted horizontal reference grid (High / Mid / Low)
+    for (int g = 0; g <= 2; g++) {
+        int yy = gy + padY + (plotH * g) / 2;
+        for (int xx = gx + 4; xx < gx + gw - 4; xx += 6) {
             canvas.drawPixel(xx, yy, 0x2146);
         }
     }
 
-    if (cur.ptCount >= 2) {
-        const int pad = 10;
-        const int plotW = gw - pad * 2;
-        const int plotH = gh - pad * 2;
+    // Dashed Amber Previous-Close Reference Baseline (so user immediately sees above/below yesterday's close!)
+    if (cur.prevY >= 0 && cur.prevY <= 100) {
+        int py = gy + padY + plotH - (plotH * (int)cur.prevY) / 100;
+        for (int xx = gx + 3; xx < gx + gw - 3; xx += 8) {
+            canvas.drawFastHLine(xx, py, 4, 0xFD20);
+        }
+        // Small amber tick pointing into Y-axis
+        canvas.fillTriangle(gx + gw + 1, py, gx + gw + 5, py - 3, gx + gw + 5, py + 3, 0xFD20);
+    }
+
+    // Render Real Green/Red OHLC Candlesticks (with upper/lower shadow wicks + solid body!)
+    if (cur.candleCount >= 2) {
+        const int n = cur.candleCount;
+        const int slotW = max(4, plotW / n);
+        const int bodyW = constrain(slotW - 3, 3, 9);
+        for (int i = 0; i < n; i++) {
+            int o = cur.ohlc[i][0];
+            int h = cur.ohlc[i][1];
+            int l = cur.ohlc[i][2];
+            int c = cur.ohlc[i][3];
+            bool bull = (c >= o);
+            uint16_t col = bull ? 0x07E8 : 0xF8A8;
+
+            int cx = gx + padX + (plotW * i) / n + slotW / 2;
+            int yH = gy + padY + plotH - (plotH * h) / 100;
+            int yL = gy + padY + plotH - (plotH * l) / 100;
+            int yO = gy + padY + plotH - (plotH * o) / 100;
+            int yC = gy + padY + plotH - (plotH * c) / 100;
+
+            // High-Low shadow wick
+            canvas.drawFastVLine(cx, yH, max(1, yL - yH + 1), col);
+            // Open-Close body
+            int top = min(yO, yC);
+            int bh  = max(2, abs(yC - yO));
+            canvas.fillRect(cx - bodyW / 2, top, bodyW, bh, col);
+        }
+    } else if (cur.ptCount >= 2) {
+        // Fallback line chart if phone server hasn't been upgraded yet
         int prevX = 0, prevY = 0;
         for (int i = 0; i < cur.ptCount; i++) {
-            int px = gx + pad + (plotW * i) / (cur.ptCount - 1);
-            int py = gy + pad + plotH - (plotH * (int)cur.pts[i]) / 100;
+            int px = gx + padX + (plotW * i) / (cur.ptCount - 1);
+            int py = gy + padY + plotH - (plotH * (int)cur.pts[i]) / 100;
             if (i > 0) {
                 canvas.drawLine(prevX, prevY, px, py, lineCol);
                 canvas.drawLine(prevX, prevY + 1, px, py + 1, lineCol);
@@ -1770,33 +1951,64 @@ static void drawMarketHud(int W, int H, bool landscape, bool showTabs) {
             prevY = py;
         }
         canvas.fillCircle(prevX, prevY, 3, 0xFFFF);
-        canvas.drawCircle(prevX, prevY, 5, lineCol);
     }
 
-    // Mini ticker dots & next-item strip
-    const int stripY = gy + gh + 8;
-    canvas.setTextDatum(TL_DATUM);
+    // Right Y-Axis Real Price Scale (High / Mid / Low)
+    canvas.setFont(&fonts::Font0);
     canvas.setTextSize(1);
-    canvas.setTextColor(0x94B2);
-    char foot[48];
-    snprintf(foot, sizeof(foot), "Tap chart: next (%d/%d)", idx + 1, cnt);
-    canvas.drawString(foot, 10, stripY);
-
-    if (cnt > 1) {
-        const MarketItem& nxt = itemsCopy[(idx + 1) % cnt];
-        char nxtBuf[44];
-        snprintf(nxtBuf, sizeof(nxtBuf), "%s %s (%+.1f%%)", nxt.sym, nxt.price, nxt.chg);
-        canvas.setTextDatum(TL_DATUM);
-        canvas.setTextColor(nxt.chg >= 0.0f ? 0x07E8 : 0xF8A8);
-        canvas.drawString(nxtBuf, 10, stripY + 14);
+    canvas.setTextDatum(MR_DATUM);
+    if (cur.hiStr[0]) {
+        canvas.setTextColor(0x07E8);
+        canvas.drawString(cur.hiStr, W - 4, gy + padY);
     }
+    if (cur.midStr[0]) {
+        canvas.setTextColor(0xAD55);
+        canvas.drawString(cur.midStr, W - 4, gy + padY + plotH / 2);
+    }
+    if (cur.loStr[0]) {
+        canvas.setTextColor(0xF8A8);
+        canvas.drawString(cur.loStr, W - 4, gy + padY + plotH);
+    }
+
+    // Bottom X-Axis Time Range (Start Date · 5D 1H · Now)
+    const int axY = gy + gh + 5;
+    canvas.setTextDatum(TL_DATUM);
+    canvas.setTextColor(0x94B2);
+    canvas.drawString(cur.t0[0] ? cur.t0 : "5D", gx + 2, axY);
+    canvas.setTextDatum(TC_DATUM);
+    canvas.setTextColor(0x64748B);
+    canvas.drawString("5D 1H", gx + gw / 2, axY);
+    canvas.setTextDatum(TR_DATUM);
+    canvas.setTextColor(0x07FF);
+    canvas.drawString(cur.t1[0] ? cur.t1 : "Now", gx + gw - 2, axY);
+
+    // Bottom Comparison Strip: Prev Close + Tap Next Counter
+    const int stY = axY + 13;
+    canvas.setTextDatum(TL_DATUM);
+    if (cur.prevStr[0]) {
+        char pBuf[28];
+        snprintf(pBuf, sizeof(pBuf), "Prev:%s", cur.prevStr);
+        canvas.setTextColor(0xFD20);
+        canvas.drawString(pBuf, gx + 2, stY);
+    } else if (cnt > 1) {
+        const MarketItem& nxt = itemsCopy[(idx + 1) % cnt];
+        char nxtBuf[28];
+        snprintf(nxtBuf, sizeof(nxtBuf), "Next:%s", nxt.sym);
+        canvas.setTextColor(0x94B2);
+        canvas.drawString(nxtBuf, gx + 2, stY);
+    }
+    char cntBuf[24];
+    snprintf(cntBuf, sizeof(cntBuf), "Tap next (%d/%d)", idx + 1, cnt);
+    canvas.setTextDatum(TR_DATUM);
+    canvas.setTextColor(0x94B2);
+    canvas.drawString(cntBuf, W - 6, stY);
 
     if (showTabs) drawBottomNavTabs(W, H, 1);
     canvas.pushSprite(0, 0);
 }
 
 static void drawTuyaHud(int W, int H, bool landscape) {
-    const int barH = 26;
+    const int barH = 40;
     const int availH = H - barH;
     canvas.fillScreen(0x0000);
 
@@ -1807,54 +2019,63 @@ static void drawTuyaHud(int W, int H, bool landscape) {
     for (int i = 0; i < cnt; i++) tilesCopy[i] = tuyaTiles[i];
     xSemaphoreGive(wxMtx);
 
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextDatum(TL_DATUM);
-    canvas.setTextSize(2);
+    // Header
+    canvas.fillRect(0, 0, W, 34, 0x0842);
+    canvas.drawFastHLine(0, 34, W, 0x1A6B);
+    setThaiOrFallbackFont();
+    canvas.setTextDatum(MC_DATUM);
     canvas.setTextColor(0x07E8);
-    canvas.drawString("TUYA SWITCHES", 10, 8);
+    canvas.drawString(thaiFontOk ? "ควบคุมไฟบ้าน Tuya" : "TUYA SWITCHES", W / 2, 17);
 
     if (cnt <= 0) {
+        setThaiOrFallbackFont();
         canvas.setTextDatum(MC_DATUM);
-        canvas.setTextSize(1);
         canvas.setTextColor(0x94B2);
-        canvas.drawString("No Tuya switches synced yet", W / 2, availH / 2 - 8);
-        canvas.drawString("Check Tuya in BK Phone App", W / 2, availH / 2 + 10);
+        canvas.drawString(thaiFontOk ? "กำลังซิงก์สวิตช์ไฟ..." : "Syncing Tuya...", W / 2, availH / 2);
         drawBottomNavTabs(W, H, 2);
         canvas.pushSprite(0, 0);
         return;
     }
 
-    const int cols = 2;
-    const int rows = (cnt + 1) / 2;
-    const int topY = 34;
+    // Clean full-width spacious toggle rows (super easy to read & tap in Thai!)
+    const int maxRows = min(cnt, landscape ? 3 : 4);
+    const int topY = 42;
     const int pad = 8;
-    const int cellW = (W - pad * (cols + 1)) / cols;
-    const int cellH = min(76, (availH - topY - pad * (rows + 1)) / max(1, rows));
+    const int rowH = min(56, (availH - topY - pad * (maxRows + 1)) / max(1, maxRows));
 
-    for (int i = 0; i < cnt; i++) {
-        int r = i / cols;
-        int c = i % cols;
-        int x = pad + c * (cellW + pad);
-        int y = topY + pad + r * (cellH + pad);
+    for (int i = 0; i < maxRows; i++) {
+        int x = pad;
+        int y = topY + pad + i * (rowH + pad);
+        int rw = W - pad * 2;
         bool on = tilesCopy[i].on;
         uint16_t bg = on ? 0x0326 : 0x0842;
         uint16_t bd = on ? 0x07E8 : 0x2968;
-        canvas.fillRoundRect(x, y, cellW, cellH, 10, bg);
-        canvas.drawRoundRect(x, y, cellW, cellH, 10, bd);
+        canvas.fillRoundRect(x, y, rw, rowH, 10, bg);
+        canvas.drawRoundRect(x, y, rw, rowH, 10, bd);
 
-        canvas.setTextDatum(MC_DATUM);
-        canvas.setTextSize(1);
+        // Status indicator dot
+        canvas.fillCircle(x + 18, y + rowH / 2, 6, on ? 0x07E8 : 0x4A69);
+
+        // Crisp Thai switch name
+        setThaiOrFallbackFont();
+        canvas.setTextDatum(ML_DATUM);
         canvas.setTextColor(0xFFFF);
-        char lbl[16];
-        strlcpy(lbl, tilesCopy[i].name, sizeof(lbl));
-        canvas.drawString(lbl, x + cellW / 2, y + cellH / 2 - 10);
+        canvas.drawString(tilesCopy[i].name, x + 32, y + rowH / 2);
 
-        canvas.setTextSize(2);
-        canvas.setTextColor(on ? 0x07E8 : 0x7BEF);
-        canvas.drawString(on ? "ON" : "OFF", x + cellW / 2, y + cellH / 2 + 12);
+        // ON / OFF pill on right
+        const int pillW = 54;
+        const int pillH = rowH - 14;
+        const int px = x + rw - pillW - 8;
+        const int py = y + 7;
+        canvas.fillRoundRect(px, py, pillW, pillH, 8, on ? 0x07E8 : 0x18E4);
+        setThaiOrFallbackFont();
+        canvas.setTextDatum(MC_DATUM);
+        canvas.setTextColor(on ? 0x0000 : 0xAD55);
+        canvas.drawString(thaiFontOk ? (on ? "เปิด" : "ปิด") : (on ? "ON" : "OFF"), px + pillW / 2, py + pillH / 2);
     }
 
     drawBottomNavTabs(W, H, 2);
+    canvas.setFont(&fonts::Font0);
     canvas.pushSprite(0, 0);
 }
 
@@ -1863,7 +2084,7 @@ static void drawClassicHud() {
     if (otaInProgress) return;
     static uint32_t lastDrawMs = 0;
     uint32_t now = millis();
-    const bool screensaver = isScreensaverActive();
+    const bool screensaver = forceClockScreen || isScreensaverActive();
     uint32_t minGap = (screensaver || uiPage != 0) ? 350 : ((state == SatState::Speaking) ? 90 : 55);
     if (!forceHudRedraw && now - lastDrawMs < minGap) return;
     forceHudRedraw = false;
@@ -1874,18 +2095,24 @@ static void drawClassicHud() {
     const bool landscape = (W > H);
     canvas.fillScreen(0x0000);
 
-    // Interactive Tabs (GOLD / TUYA) when not actively talking/speaking
-    if (state == SatState::Idle && uiPage == 1) {
+    // Dedicated Menu & Interactive Tabs when not actively talking/speaking
+    const bool navReady = (state == SatState::Idle || state == SatState::SearchingBk);
+    if (navReady && uiPage == 3) {
+        drawMenuHud(W, H, landscape);
+        return;
+    }
+    if (navReady && uiPage == 1) {
         drawMarketHud(W, H, landscape, true);
         return;
     }
-    if (state == SatState::Idle && uiPage == 2 && cfg.tuyaTouch) {
+    if (navReady && uiPage == 2 && cfg.tuyaTouch) {
         drawTuyaHud(W, H, landscape);
         return;
     }
 
     if (screensaver) {
-        bool showChart = (cfg.screenMode == 1) || (cfg.screenMode == 2 && ((now / 15000UL) & 1) == 1 && marketCount > 0);
+        bool showChart = !forceClockScreen &&
+            ((cfg.screenMode == 1) || (cfg.screenMode == 2 && ((now / 15000UL) & 1) == 1 && marketCount > 0));
         if (showChart) {
             drawMarketHud(W, H, landscape, true);
         } else {
@@ -1997,53 +2224,53 @@ static void drawClassicHud() {
 
     uint16_t* fb = (uint16_t*)canvas.getBuffer();
     if (!landscape) {
-        // ---- PORTRAIT 240x320 ----
-        if (fb && W >= lineart::kW && H >= 32 + lineart::kH) {
+        // ---- PORTRAIT 240x320 (cleanly above 40px bottom dock!) ----
+        if (fb && W >= lineart::kW && H >= 24 + lineart::kH) {
             int ox = (W - lineart::kW) / 2;
-            lineart::compose(kLineArt565, fb + 32 * W + ox, W, p);
+            lineart::compose(kLineArt565, fb + 24 * W + ox, W, p);
         }
         canvas.setTextDatum(TC_DATUM);
         canvas.setTextColor(0xE2F4FF);
-        canvas.drawString(line1, W / 2, 212);
+        canvas.drawString(line1, W / 2, 195);
         canvas.setTextColor(0x64748B);
-        canvas.drawString(line2, W / 2, 228);
+        canvas.drawString(line2, W / 2, 208);
 
-        // Clean TALK button (no bottom sub-text!)
-        canvas.fillRoundRect(20, 254, W - 40, 52, 16, btnFill);
-        canvas.drawRoundRect(20, 254, W - 40, 52, 16, btnBorder);
-        canvas.drawRoundRect(21, 255, W - 42, 50, 15, btnBorder);
+        // Clean TALK button safely above bottom dock (y=224..270, dock starts at y=280!)
+        canvas.fillRoundRect(20, 224, W - 40, 46, 14, btnFill);
+        canvas.drawRoundRect(20, 224, W - 40, 46, 14, btnBorder);
+        canvas.drawRoundRect(21, 225, W - 42, 44, 13, btnBorder);
         canvas.setFont(&fonts::Font4);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(0xFFFFFF);
-        canvas.drawString(btnLabel, W / 2, 281);
+        canvas.drawString(btnLabel, W / 2, 248);
     } else {
-        // ---- LANDSCAPE 320x240 ----
-        if (fb && W >= lineart::kW + 4 && H >= 36 + lineart::kH) {
-            lineart::compose(kLineArt565, fb + 36 * W + 4, W, p);
+        // ---- LANDSCAPE 320x240 (cleanly above 40px bottom dock!) ----
+        if (fb && W >= lineart::kW + 4 && H >= 26 + lineart::kH) {
+            lineart::compose(kLineArt565, fb + 26 * W + 4, W, p);
         }
         const int rx = 204;
         const int rw = W - rx - 8;
         const int rcx = rx + rw / 2;
         canvas.setTextDatum(TC_DATUM);
         canvas.setTextColor(0xE2F4FF);
-        canvas.drawString(line1, rcx, 40);
+        canvas.drawString(line1, rcx, 32);
         canvas.setTextColor(0x64748B);
-        canvas.drawString(WiFi.localIP().toString().c_str(), rcx, 58);
+        canvas.drawString(WiFi.localIP().toString().c_str(), rcx, 48);
         char rssiBuf[24];
         snprintf(rssiBuf, sizeof(rssiBuf), "WiFi %ddBm | %u%%", WiFi.RSSI(), cfg.volume);
-        canvas.drawString(rssiBuf, rcx, 74);
+        canvas.drawString(rssiBuf, rcx, 62);
 
-        // Clean TALK button (no bottom sub-text!)
-        canvas.fillRoundRect(rx, 106, rw, 112, 16, btnFill);
-        canvas.drawRoundRect(rx, 106, rw, 112, 16, btnBorder);
-        canvas.drawRoundRect(rx + 1, 107, rw - 2, 110, 15, btnBorder);
+        // Clean TALK button safely above bottom dock (y=86..188, dock starts at y=200!)
+        canvas.fillRoundRect(rx, 86, rw, 102, 14, btnFill);
+        canvas.drawRoundRect(rx, 86, rw, 102, 14, btnBorder);
+        canvas.drawRoundRect(rx + 1, 87, rw - 2, 100, 13, btnBorder);
         canvas.setFont(&fonts::Font2);
         canvas.setTextDatum(MC_DATUM);
         canvas.setTextColor(0xFFFFFF);
-        canvas.drawString(btnLabel, rcx, 162);
+        canvas.drawString(btnLabel, rcx, 137);
     }
 
-    if (state == SatState::Idle) {
+    if (state == SatState::Idle || state == SatState::SearchingBk) {
         drawBottomNavTabs(W, H, 0);
     }
     canvas.setFont(&fonts::Font0);
@@ -2070,8 +2297,10 @@ void setup() {
     loadConfig();
     lastActivityMs = millis();
     lcd.init();
+    thaiFontData.set(ThaiFont20, ThaiFont20_size);
+    thaiFontOk = thaiFont.loadFont(&thaiFontData);
     applyDisplayConfig();
-    Serial.println("[LCD] ILI9341 SPI2 initialized!");
+    Serial.printf("[LCD] ILI9341 SPI2 initialized! ThaiFont=%d\n", thaiFontOk ? 1 : 0);
 
     spkRing.init(720000); // 15 seconds @ 24kHz PCM16 in PSRAM!
     bool i2sOk = initI2s();
@@ -2330,39 +2559,71 @@ void loop() {
         const int W = canvas.width();
         const int H = canvas.height();
         const int tabCount = cfg.tuyaTouch ? 3 : 2;
-        if (state == SatState::Idle && ty >= H - 30) {
-            // Bottom tab bar switch: AI (0) | GOLD (1) | TUYA (2)
-            uint8_t nextTab = (uint8_t)constrain((tx * tabCount) / max(1, W), 0, tabCount - 1);
-            uiPage = nextTab;
-            if (uiPage == 1) marketRefreshNow = true;
-            if (uiPage == 2) tuyaRefreshNow = true;
-        } else if (state == SatState::Idle && uiPage == 1) {
-            // Tap chart body -> cycle to next Gold/Stock/Crypto chart!
+        Serial.printf("[Touch] screen(%d,%d) page=%u rot=%u\n", tx, ty, (unsigned)uiPage, (unsigned)cfg.rotation);
+
+        const bool navReady = (state == SatState::Idle || state == SatState::SearchingBk);
+        if (navReady && ty >= H - 46) {
+            // Big Bottom Dock: หน้าหุ่น (tab 0 -> Robot Face) | เมนู (tab 1 -> 2x2 Menu) | ไฟบ้าน (tab 2 -> Tuya)
+            forceClockScreen = false;
+            int tabIdx = constrain((tx * tabCount) / max(1, W), 0, tabCount - 1);
+            if (tabIdx == 0) {
+                uiPage = 0; // Instant 1-tap to Robot Face!
+            } else if (tabIdx == 1) {
+                uiPage = (uiPage == 3) ? 0 : 3; // Toggle 2x2 Big Icon Menu!
+            } else {
+                uiPage = 2;
+                tuyaRefreshNow = true;
+            }
+        } else if (navReady && uiPage == 3) {
+            // 2x2 Big Icon Menu hit test!
+            const int topY = 38;
+            if (ty >= topY && ty < H - 40) {
+                int col = (tx < W / 2) ? 0 : 1;
+                int row = (ty < topY + (H - 40 - topY) / 2) ? 0 : 1;
+                int card = row * 2 + col;
+                if (card == 0) {        // Robot Face AI
+                    forceClockScreen = false;
+                    uiPage = 0;
+                } else if (card == 1) { // Real Candlestick Gold & Stock Charts
+                    forceClockScreen = false;
+                    uiPage = 1;
+                    marketRefreshNow = true;
+                } else if (card == 2) { // Tuya Smart Home
+                    forceClockScreen = false;
+                    uiPage = 2;
+                    tuyaRefreshNow = true;
+                } else {                // Clock + Weather
+                    uiPage = 0;
+                    forceClockScreen = true;
+                }
+            }
+        } else if (navReady && uiPage == 1) {
+            // Tap chart body -> cycle to next Gold/Stock/Crypto candlestick chart!
             if (marketCount > 0) marketIdx = (marketIdx + 1) % marketCount;
             marketRefreshNow = true;
-        } else if (state == SatState::Idle && uiPage == 2 && cfg.tuyaTouch) {
-            // Tap Tuya tile -> toggle house light!
-            const int cnt = tuyaCount;
-            if (cnt > 0 && ty >= 34) {
-                const int cols = 2;
-                const int rows = (cnt + 1) / 2;
-                const int availH = H - 26;
-                const int cellH = min(76, (availH - 34 - 8 * (rows + 1)) / max(1, rows));
-                int c = constrain((tx * cols) / max(1, W), 0, cols - 1);
-                int r = (ty - 42) / max(1, cellH + 8);
-                int idx = r * cols + c;
-                if (idx >= 0 && idx < cnt) {
+        } else if (navReady && uiPage == 2 && cfg.tuyaTouch) {
+            // Tap full-width Thai Tuya switch row -> toggle house light!
+            const bool landscape = (W > H);
+            const int maxRows = min((int)tuyaCount, landscape ? 3 : 4);
+            if (maxRows > 0 && ty >= 42 && ty < H - 40) {
+                const int availH = H - 40;
+                const int pad = 8;
+                const int rowH = min(56, (availH - 42 - pad * (maxRows + 1)) / max(1, maxRows));
+                int idx = (ty - (42 + pad)) / max(1, rowH + pad);
+                if (idx >= 0 && idx < maxRows) {
                     xSemaphoreTake(wxMtx, portMAX_DELAY);
-                    tuyaTiles[idx].on = !tuyaTiles[idx].on; // optimistic UI flip
+                    tuyaTiles[idx].on = !tuyaTiles[idx].on; // instant green/off feedback
                     xSemaphoreGive(wxMtx);
                     pendingTuyaToggle = idx;
                 }
             } else {
                 tuyaRefreshNow = true;
             }
-        } else if (isScreensaverActive()) {
-            // First tap on screensaver -> wake cleanly
-            Serial.println("[Touch] Woke from Screensaver");
+        } else if (forceClockScreen || isScreensaverActive()) {
+            // First tap on clock body -> wake cleanly to AI Robot face!
+            forceClockScreen = false;
+            uiPage = 0;
+            Serial.println("[Touch] Woke from Clock Screensaver");
         } else if (mainIp != IPAddress(0, 0, 0, 0)) {
             if (micStreaming) stopTalking();
             else if (state == SatState::Speaking) {
