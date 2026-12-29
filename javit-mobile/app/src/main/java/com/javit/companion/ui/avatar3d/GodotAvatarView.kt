@@ -2,6 +2,7 @@ package com.javit.companion.ui.avatar3d
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.opengl.GLSurfaceView
 import android.util.Log
 import android.view.SurfaceView
 import android.view.View
@@ -15,11 +16,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.allViews
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentContainerView
 import com.javit.companion.MainActivity
+import kotlinx.coroutines.delay
 import org.godotengine.godot.GodotFragment
 
 private const val GODOT_TAG = "GodotAvatarView"
@@ -87,8 +90,32 @@ fun GodotAvatarView(
         BkGodotBridge.updateThemeAccent(accent.red, accent.green, accent.blue)
     }
 
+    val hostContext = LocalContext.current
     LaunchedEffect(active) {
         BkGodotBridge.setStageActive(active)
+        if (active) {
+            // Returning from Settings / NightStand / external overlay (e.g. Switch Access):
+            // force-resume GLSurfaceView once translationX is back on-screen so HyperOS never leaves a frozen frame!
+            val activity = hostContext.findFragmentActivity()
+            val wakeNow: () -> Unit = {
+                val frag = activity?.supportFragmentManager?.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
+                if (frag != null) resumeGodotSurface(frag)
+                BkGodotBridge.refreshStageOnResume(force = true)
+            }
+            wakeNow()
+            delay(260L)
+            wakeNow()
+
+            // Self-healing stall watchdog: if Godot stops ticking while visibly active on Home, auto-kick GL thread!
+            while (true) {
+                delay(3_500L)
+                if (BkGodotBridge.isStageStalled()) {
+                    Log.w(GODOT_TAG, "Detected stalled Godot 3D surface while Home active -> auto-resuming GL thread")
+                    BkGodotBridge.onLogEventCallback?.invoke("WARN", "GODOT", "Auto-recovered stalled 3D surface", -1L)
+                    wakeNow()
+                }
+            }
+        }
     }
 
     AndroidView(
@@ -134,7 +161,11 @@ fun GodotAvatarView(
                     container.post { attachGodotFragmentIfReady(container, activity, active) }
                 } else if (lastSurfaceActive.value != active) {
                     lastSurfaceActive.value = active
-                    configureGodotSurface(frag)
+                    if (active) {
+                        container.post { resumeGodotSurface(frag) }
+                    } else {
+                        configureGodotSurface(frag)
+                    }
                 }
             }
         }
@@ -187,6 +218,27 @@ private fun configureGodotSurface(frag: GodotFragment) {
             v.setZOrderOnTop(false)
             if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
         }
+    }
+}
+
+/** Aggressively wakes a paused/stalled Godot GLSurfaceView after returning from Settings, NightStand, or another Activity. */
+internal fun resumeGodotSurface(frag: GodotFragment) {
+    val root = frag.view ?: return
+    root.post {
+        for (v in root.allViews) {
+            if (v is GLSurfaceView) {
+                runCatching { v.onResume() }
+                runCatching { v.requestRender() }
+            }
+            if (v is SurfaceView) {
+                v.setZOrderOnTop(false)
+                if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
+                v.requestLayout()
+                v.invalidate()
+            }
+        }
+        root.requestLayout()
+        root.invalidate()
     }
 }
 

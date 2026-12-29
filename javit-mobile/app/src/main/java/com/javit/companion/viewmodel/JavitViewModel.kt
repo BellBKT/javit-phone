@@ -405,7 +405,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.3.1")
+                .put("version", "2.3.2")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -1531,7 +1531,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.3.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.3.2 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         // Periodic Live Market (Gold + Stocks + Crypto) refresh & Price Alert monitor
         viewModelScope.launch(Dispatchers.IO) {

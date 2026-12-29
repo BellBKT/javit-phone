@@ -105,13 +105,21 @@ private object HardwareVitalsSampler {
         }
     }
 
+    @Volatile
+    private var kgslBlocked = false
+
     private fun readGpuLoadPct(context: Context, godotGpuLoadPct: Int, cpuFallback: Int): Int {
-        // 1. Direct Qualcomm Adreno KGSL busy percentage (if readable on device)
-        try {
-            val raw = File("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage").readText().trim()
-            val num = raw.replace("%", "").trim().toIntOrNull()
-            if (num != null && num in 0..100) return num
-        } catch (_: Exception) {}
+        // 1. Direct Qualcomm Adreno KGSL busy percentage (cached once if SELinux denies access to avoid logcat spam!)
+        if (!kgslBlocked) {
+            try {
+                val raw = File("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage").readText().trim()
+                val num = raw.replace("%", "").trim().toIntOrNull()
+                if (num != null && num in 0..100) return num
+                kgslBlocked = true
+            } catch (_: Exception) {
+                kgslBlocked = true
+            }
+        }
 
         // 2. Real-time Godot 4.4 render budget utilization telemetry reported by BkGodotBridge!
         if (godotGpuLoadPct in 0..100) return godotGpuLoadPct

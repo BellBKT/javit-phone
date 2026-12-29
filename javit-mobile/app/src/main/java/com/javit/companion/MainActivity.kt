@@ -17,6 +17,7 @@ import com.javit.companion.core.ai.LiveConnectionState
 import com.javit.companion.core.settings.BkSettingsStore
 import com.javit.companion.ui.avatar3d.BkGodotBridge
 import com.javit.companion.ui.avatar3d.BkGodotBridgePlugin
+import com.javit.companion.ui.avatar3d.resumeGodotSurface
 import org.godotengine.godot.Godot
 import org.godotengine.godot.GodotFragment
 import org.godotengine.godot.GodotHost
@@ -105,20 +106,25 @@ class MainActivity : FragmentActivity(), GodotHost {
         wakeGodotSurface()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            wakeGodotSurface()
+        }
+    }
+
     private fun wakeGodotSurface() {
         val frag = godotFragmentRef ?: return
         val root = frag.view ?: return
-        root.post {
-            for (v in root.allViews) {
-                if (v is SurfaceView) {
-                    v.setZOrderOnTop(false)
-                    if (v.visibility != View.VISIBLE) v.visibility = View.VISIBLE
-                    v.requestLayout()
-                    v.invalidate()
-                }
+        resumeGodotSurface(frag)
+        BkGodotBridge.refreshStageOnResume()
+        // Second delayed kick ensures HyperOS SurfaceFlinger sees the resumed GL thread after Activity transition settles
+        root.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                resumeGodotSurface(frag)
+                BkGodotBridge.refreshStageOnResume()
             }
-            BkGodotBridge.refreshStageOnResume()
-        }
+        }, 300L)
     }
 
     private fun setNightStandWindowMode(active: Boolean, brightnessPct: Int, dimNow: Boolean) {
@@ -325,7 +331,7 @@ fun JavitCompanionApp(
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v2.3.1", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v2.3.2", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )

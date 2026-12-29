@@ -579,8 +579,29 @@ func _on_bridge_voice_rms(rms: float) -> void:
 	voice_rms_raw = clampf(rms, 0.0, 1.0)
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		last_applied_fps = -1
+		if stage_active:
+			Engine.max_fps = 30
+			last_applied_fps = 30
+			if anim_tree != null and is_instance_valid(anim_tree):
+				anim_tree.active = true
+				if sm_playback != null and not sm_playback.is_playing():
+					_travel_to_state(active_state)
+			metrics_report_accum = 2.5
+
+
 func _on_bridge_stage_active(active: bool) -> void:
 	stage_active = active
+	if active:
+		last_applied_fps = 30
+		Engine.max_fps = 30
+		if anim_tree != null and is_instance_valid(anim_tree):
+			anim_tree.active = true
+			if sm_playback != null and not sm_playback.is_playing():
+				_travel_to_state(active_state)
+		metrics_report_accum = 2.5
 
 
 func _on_bridge_theme_accent(r: float, g: float, b: float) -> void:
@@ -1313,11 +1334,12 @@ func _process(delta: float) -> void:
 		last_applied_fps = target_fps
 		Engine.max_fps = target_fps
 
-	# Report lightweight live GPU/3D render load telemetry to Android HUD every ~2.5s
+	# Report lightweight live GPU/3D render load telemetry + heartbeat to Android HUD every ~2.5s
+	# Note: Do NOT gate on bridge.has_method("onRenderMetrics") — Godot 4.4 Android JNISingleton can return false!
 	metrics_report_accum += clampf(delta, 0.0, 0.25)
 	if metrics_report_accum >= 2.5:
 		metrics_report_accum = 0.0
-		if bridge != null and bridge.has_method("onRenderMetrics"):
+		if bridge != null:
 			var cur_fps := int(Engine.get_frames_per_second())
 			var gpu_est := 4
 			if stage_active:

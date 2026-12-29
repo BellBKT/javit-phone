@@ -1,8 +1,14 @@
-# 🚀 BK v2.3.1 — Real OHLC Candlestick Charts · ES3C28P 2.8" Thai Touch Menu · Mesh Wi-Fi Auto-Roam · 3×4 Icon Hub
+# 🚀 BK v2.3.2 — Godot 3D Anti-Freeze Watchdog · Real FPS/GPU Telemetry · OHLC Candlestick Charts · ES3C28P Thai Touch Menu
 
-อัปเดตใหญ่ครบทั้ง **3 อุปกรณ์ใน Release เดียว**: แอพมือถือ **BK `v2.3.1`** (หุ่น 3D BK ต้นฉบับ) + บอร์ดจอ 2.8" **ES3C28P `v2.3.1`** (ทัชตรงนิ้ว 180° + เมนูภาษาไทย + กราฟแท่งเทียนจริง) + บอร์ดจิ๋ว **ESP32-S3 Super Mini + OLED `v0.5.5`**!
+อัปเดตครบทั้ง **3 อุปกรณ์ใน Release เดียว**: แอพมือถือ **BK `v2.3.2`** (แก้หุ่น 3D ค้าง 100% + รายงาน FPS/GPU จริง + กราฟแท่งเทียน) + บอร์ดจอ 2.8" **ES3C28P `v2.3.1`** (ทัชตรงนิ้ว 180° + เมนูภาษาไทย + กราฟแท่งเทียนจริง) + บอร์ดจิ๋ว **ESP32-S3 Super Mini + OLED `v0.5.5`**!
 
-### 📱 แอพมือถือ BK Phone Main (`v2.3.1`) — ภาพหน้าจอจริง
+### 🛡️ สิ่งที่แก้เพิ่มใน `v2.3.2`
+- **แก้หุ่น 3D ค้างหลังสลับแอพ/หน้าต่างระบบซ้อนทับ 100%:** เพิ่มการปลุก `GLSurfaceView` อัตโนมัติทุกครั้งที่กลับเข้าหน้าหุ่น (`active: false → true`) และ `onWindowFocusChanged(true)` + เพิ่ม **Self-Healing Watchdog** หากเฟรมไม่เดินเกิน 5.5 วินาทีจะปลุก GL Thread ให้อัตโนมัติทันทีไม่ต้องปิดแอพเปิดใหม่
+- **รายงานค่า FPS และ GPU จริงจาก Godot 4.4:** แก้การส่ง `onRenderMetrics` ผ่าน Android JNI เพื่อให้ Log `PERF` และเกจ GPU มุมล่างซ้ายแสดงค่าจริง (แก้ปัญหา `fps=0`)
+- **หยุดสแปม SELinux `avc: denied` ทุก 3 วินาที:** แคชสิทธิ์การอ่าน `kgsl` เพื่อลดภาระระบบบน Android 14 / HyperOS
+- **ปรับเลย์เอาต์การ์ดราคาทอง & ป้ายเวอร์ชัน `v2.3.2`:** ป้องกันข้อความ `XAU` ตกบรรทัดบนหน้าตลาดสด
+
+### 📱 แอพมือถือ BK Phone Main (`v2.3.2`) — ภาพหน้าจอจริง
 ![BK Phone Main v2.3.1 UI Showcase](https://raw.githubusercontent.com/BellBKT/javit-phone/main/docs/images/bk_app_features_guide.jpg)
 
 ### 🖥️ บอร์ดรอง ES3C28P 2.8" ทัชสกรีนภาษาไทย (`v2.3.1`)
@@ -44,7 +50,7 @@
 
 | ไฟล์ | เวอร์ชัน | ใช้สำหรับ |
 |---|---|---|
-| **`BK.apk`** | **`v2.3.1`** | แอพมือถือ Android BK (`arm64-v8a` ~105 MB) ติดตั้งทับเวอร์ชันเดิมได้เลย |
+| **`BK.apk`** | **`v2.3.2`** | แอพมือถือ Android BK (`arm64-v8a` ~105 MB) ติดตั้งทับเวอร์ชันเดิมได้เลย |
 | **`BK-ES3C28P-Satellite-factory.bin`** | **`v2.3.1`** | แฟลชบอร์ด **ES3C28P 2.8"** ครั้งแรกที่ **`0x0`** (16MB Flash) |
 | **`BK-ES3C28P-Satellite-app.bin`** | **`v2.3.1`** | อัปเดตบอร์ด **ES3C28P 2.8"** ไร้สายผ่าน **Wi-Fi OTA 1 แตะ** (หรือ `0x10000`) |
 | **`BK-S3-SuperMini-v0.5.5-factory.bin`** | **`v0.5.5`** | แฟลชบอร์ด **ESP32-S3 Super Mini + OLED** ครั้งแรกที่ **`0x0`** (4MB Flash) |

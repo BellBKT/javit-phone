@@ -84,9 +84,22 @@ object BkGodotBridge {
     @Volatile
     var liveFps: Int = 0
 
+    @Volatile
+    var lastMetricsAtMs: Long = 0L
+
     internal fun handleRenderMetrics(fps: Int, gpuLoadPct: Int) {
         liveFps = fps.coerceIn(0, 240)
         liveGpuLoadPct = gpuLoadPct.coerceIn(0, 100)
+        lastMetricsAtMs = System.currentTimeMillis()
+    }
+
+    /** True when Godot is initialized and expected to be actively animating on Home, yet hasn't ticked for >5.5s. */
+    fun isStageStalled(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!godotReady.get()) return false
+        val activeNow = synchronized(lock) { current.active }
+        if (!activeNow) return false
+        val last = lastMetricsAtMs
+        return last > 0L && (nowMs - last) > 5_500L
     }
 
     fun attachPlugin(p: BkGodotBridgePlugin) {
@@ -108,16 +121,19 @@ object BkGodotBridge {
         }
     }
 
-    /** Re-asserts stage visibility & current animation state when returning from another app or Home chooser. */
-    fun refreshStageOnResume() {
+    /** Re-asserts stage visibility & current animation state when returning from another app, overlay, or Settings. */
+    fun refreshStageOnResume(force: Boolean = false) {
         val snap: GodotStageCommand
         val p: BkGodotBridgePlugin?
         synchronized(lock) {
             if (!godotReady.get()) return
+            if (force && !current.active) {
+                current = current.copy(active = true)
+            }
             snap = current
             p = plugin
         }
-        if (snap.active) {
+        if (force || snap.active) {
             p?.emitStageActive(true)
             p?.emitAvatarState(snap.stateName)
             val now = System.currentTimeMillis()
