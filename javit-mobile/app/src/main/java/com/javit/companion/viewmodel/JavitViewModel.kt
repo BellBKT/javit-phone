@@ -2045,7 +2045,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private fun priceAlertTool(): Tool = Tool(
         name = "set_price_alert",
         description = "ตั้งแจ้งเตือนราคาทองคำไทย (GOLD_THB), ทองคำโลก (GC=F), หุ้น หรือคริปโต (เช่น NVDA, BTC-USD, PTT.BK) เมื่อราคาขึ้นถึง (above) หรือลงถึง (below) เป้าหมาย",
-        schema = JSONObject()
+        parameters = JSONObject()
             .put("type", "object")
             .put(
                 "properties",
@@ -2070,7 +2070,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private fun broadcastSatellitesTool(): Tool = Tool(
         name = "broadcast_satellites",
         description = "ประกาศข้อความเสียงออกลำโพงบอร์ดรอง ESP32 ทุกตัวในบ้านพร้อมกัน (อินเตอร์คอม / แจ้งเตือน)",
-        schema = JSONObject()
+        parameters = JSONObject()
             .put("type", "object")
             .put(
                 "properties",
