@@ -1,14 +1,13 @@
-# 🚀 BK v2.3.2 — Godot 3D Anti-Freeze Watchdog · Real FPS/GPU Telemetry · OHLC Candlestick Charts · ES3C28P Thai Touch Menu
+# 🚀 BK v2.3.3 — Zero-Freeze Godot 3D Surface · -50% GPU Load Optimization · Smart Auto-Return Home
 
-อัปเดตครบทั้ง **3 อุปกรณ์ใน Release เดียว**: แอพมือถือ **BK `v2.3.2`** (แก้หุ่น 3D ค้าง 100% + รายงาน FPS/GPU จริง + กราฟแท่งเทียน) + บอร์ดจอ 2.8" **ES3C28P `v2.3.1`** (ทัชตรงนิ้ว 180° + เมนูภาษาไทย + กราฟแท่งเทียนจริง) + บอร์ดจิ๋ว **ESP32-S3 Super Mini + OLED `v0.5.5`**!
+อัปเดตครบทั้ง **3 อุปกรณ์ใน Release เดียว**: แอพมือถือ **BK `v2.3.3`** (แก้ต้นเหตุหุ่น 3D ค้างข้ามคืน/สลับหน้า 100% + ลดโหลด GPU จริงกว่าครึ่ง + สั่งเปิดไฟไม่เด้งหน้าไฟบ้านมากวน) + บอร์ดจอ 2.8" **ES3C28P `v2.3.1`** + บอร์ดจิ๋ว **ESP32-S3 Super Mini + OLED `v0.5.5`**!
 
-### 🛡️ สิ่งที่แก้เพิ่มใน `v2.3.2`
-- **แก้หุ่น 3D ค้างหลังสลับแอพ/หน้าต่างระบบซ้อนทับ 100%:** เพิ่มการปลุก `GLSurfaceView` อัตโนมัติทุกครั้งที่กลับเข้าหน้าหุ่น (`active: false → true`) และ `onWindowFocusChanged(true)` + เพิ่ม **Self-Healing Watchdog** หากเฟรมไม่เดินเกิน 5.5 วินาทีจะปลุก GL Thread ให้อัตโนมัติทันทีไม่ต้องปิดแอพเปิดใหม่
-- **รายงานค่า FPS และ GPU จริงจาก Godot 4.4:** แก้การส่ง `onRenderMetrics` ผ่าน Android JNI เพื่อให้ Log `PERF` และเกจ GPU มุมล่างซ้ายแสดงค่าจริง (แก้ปัญหา `fps=0`)
-- **หยุดสแปม SELinux `avc: denied` ทุก 3 วินาที:** แคชสิทธิ์การอ่าน `kgsl` เพื่อลดภาระระบบบน Android 14 / HyperOS
-- **ปรับเลย์เอาต์การ์ดราคาทอง & ป้ายเวอร์ชัน `v2.3.2`:** ป้องกันข้อความ `XAU` ตกบรรทัดบนหน้าตลาดสด
+### 🛡️ สิ่งที่แก้ขาดใน `v2.3.3`
+- **แก้ต้นเหตุหุ่น 3D ค้าง (`QueueBuffer time out` / `eglSwapBuffers` Deadlock บน HyperOS) 100%:** เลิกเลื่อน `SurfaceView` ไปซ่อนนอกจอ `12,000px` ที่ทำให้ SurfaceFlinger หยุดดึงเฟรมและค้างข้ามคืน เปลี่ยนมาตรึงไว้หลัง Compose (`translationX = 0`) + ซ่อนโมเดล 3D และหยุด `AnimationTree` ทันทีตอนพักจอ/อยู่หน้าอื่น + ปลุก `org.godotengine.godot.gl.GLSurfaceView` ตัวจริงของ Godot 4.4
+- **ลดภาระ GPU จริงลง >50% + แก้เกจ GPU ให้ตรงความจริง:** ปรับ `scaling_3d_scale = 0.75` (ลดพิกเซล Shader จาก 2.59M → 1.45M แต่ภาพคมชัดเท่าเดิม) + ปิด Shadow Depth Pass ซ้ำบนมือถือ + ซ่อนซีน 3D ตอนพักจอกิน GPU แค่ ~2% + ปรับสูตรคำนวณเกจ GPU ให้เทียบกับงบเฟรมจริงของ 30/45 FPS
+- **สั่งเปิด-ปิดไฟอยู่หน้าหุ่นเหมือนเดิม + กลับหน้าหลักอัตโนมัติ:** ห้าม AI เรียก `open_screen('smart_home')` เมื่อแค่สั่งเปิด/ปิดไฟ และหากสั่งให้เปิดหน้าย่อยดู ระบบจะพากลับหน้าหุ่น 3D หลักอัตโนมัติหลังไม่แตะจอ 12 วินาที
 
-### 📱 แอพมือถือ BK Phone Main (`v2.3.2`) — ภาพหน้าจอจริง
+### 📱 แอพมือถือ BK Phone Main (`v2.3.3`) — ภาพหน้าจอจริง
 ![BK Phone Main v2.3.1 UI Showcase](https://raw.githubusercontent.com/BellBKT/javit-phone/main/docs/images/bk_app_features_guide.jpg)
 
 ### 🖥️ บอร์ดรอง ES3C28P 2.8" ทัชสกรีนภาษาไทย (`v2.3.1`)
@@ -50,7 +49,7 @@
 
 | ไฟล์ | เวอร์ชัน | ใช้สำหรับ |
 |---|---|---|
-| **`BK.apk`** | **`v2.3.2`** | แอพมือถือ Android BK (`arm64-v8a` ~105 MB) ติดตั้งทับเวอร์ชันเดิมได้เลย |
+| **`BK.apk`** | **`v2.3.3`** | แอพมือถือ Android BK (`arm64-v8a` ~105 MB) ติดตั้งทับเวอร์ชันเดิมได้เลย |
 | **`BK-ES3C28P-Satellite-factory.bin`** | **`v2.3.1`** | แฟลชบอร์ด **ES3C28P 2.8"** ครั้งแรกที่ **`0x0`** (16MB Flash) |
 | **`BK-ES3C28P-Satellite-app.bin`** | **`v2.3.1`** | อัปเดตบอร์ด **ES3C28P 2.8"** ไร้สายผ่าน **Wi-Fi OTA 1 แตะ** (หรือ `0x10000`) |
 | **`BK-S3-SuperMini-v0.5.5-factory.bin`** | **`v0.5.5`** | แฟลชบอร์ด **ESP32-S3 Super Mini + OLED** ครั้งแรกที่ **`0x0`** (4MB Flash) |

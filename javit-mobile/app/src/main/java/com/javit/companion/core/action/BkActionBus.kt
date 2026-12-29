@@ -19,19 +19,25 @@ class BkActionBus {
     private val _screen = MutableStateFlow<BkScreen>(BkScreen.Home)
     val screen: StateFlow<BkScreen> = _screen.asStateFlow()
 
-    fun openScreen(target: BkScreen) {
+    /** True only when the current non-Home screen was opened automatically by an AI tool call (enables gentle auto-return to Home). */
+    private val _openedByAi = MutableStateFlow(false)
+    val openedByAi: StateFlow<Boolean> = _openedByAi.asStateFlow()
+
+    fun openScreen(target: BkScreen, byAi: Boolean = false) {
+        _openedByAi.value = byAi && target != BkScreen.Home && target != BkScreen.NightStand
         _screen.value = target
     }
 
     fun goHome() {
+        _openedByAi.value = false
         _screen.value = BkScreen.Home
     }
 
     fun openScreenTool(): Tool = Tool(
         name = "open_screen",
-        description = "Open one of BK's built-in portrait screens on the phone. " +
-            "Use this whenever the user asks to open or view a screen such as Tuya light switches ('smart_home'), " +
-            "memory ('memory'), tasks/reminders ('tasks'), all apps ('apps'), chat ('chat'), settings ('system'), or home ('home').",
+        description = "Open one of BK's built-in portrait screens on the phone ONLY when the user explicitly asks to open or view that screen " +
+            "(e.g. 'เปิดหน้าไฟบ้าน', 'ขอดูหน้าความจำ', 'เปิดหน้าตั้งค่า'). " +
+            "IMPORTANT: Do NOT call open_screen('smart_home') when the user only asks to turn lights/AC on or off — use smart_home tool alone and stay on the 3D robot home screen!",
         parameters = JSONObject(
             """{
               "type":"object",
@@ -51,7 +57,7 @@ class BkActionBus {
                 .put("error", "unknown screen: $rawScreen")
                 .put("available", JSONArray(BkScreenParser.supportedNames))
         } else {
-            openScreen(target)
+            openScreen(target, byAi = true)
             JSONObject().apply {
                 put("opened", target.id())
                 if (filter != null) put("filter", filter)

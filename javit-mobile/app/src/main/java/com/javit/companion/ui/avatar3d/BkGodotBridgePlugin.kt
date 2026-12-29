@@ -245,6 +245,9 @@ object BkGodotBridge {
         synchronized(lock) {
             val changed = current.active != active
             current = current.copy(active = active)
+            if (active && changed) {
+                lastMetricsAtMs = System.currentTimeMillis()
+            }
             emitNow = changed && godotReady.get()
             p = plugin
         }

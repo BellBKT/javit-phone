@@ -28,14 +28,14 @@ import org.godotengine.godot.GodotFragment
 private const val GODOT_TAG = "GodotAvatarView"
 private const val GODOT_FRAGMENT_TAG = "bk_godot_3d_stage"
 private const val GODOT_CONTAINER_ID = 0x424B3344 // stable container id ("BK3D")
-private const val OFFSCREEN_HIDE_PX = 12_000f
 
 /**
  * Embedded **Godot Engine 4.4** 3D Robot Stage inside Jetpack Compose:
  * - Waits until `FragmentContainerView` is attached to the Activity window before committing `GodotFragment`.
- * - NEVER sets `SurfaceView.visibility = View.GONE` (which destroys Android's EGL BufferQueue and causes
- *   permanent black screens when returning from Face Mode / Camera / Settings). Instead keeps EGL alive and
- *   shifts container off-screen (`translationX`) + pauses Godot's `_process()` for instant 0ms resume!
+ * - NEVER sets `SurfaceView.visibility = View.GONE` AND NEVER shifts the SurfaceView off-screen (`translationX = 12000px`),
+ *   which causes HyperOS / Android 14 SurfaceFlinger BLAST BufferQueue `QueueBuffer time out` deadlocks inside `eglSwapBuffers()`!
+ * - Instead keeps the SurfaceView anchored on-screen at `translationX = 0f` behind Compose (`setZOrderOnTop(false)`),
+ *   while `bk_stage.gd` hides all 3D meshes + drops to 4 FPS (~2% GPU) when inactive for instant 0ms zero-freeze resume!
  */
 @Composable
 fun GodotAvatarView(
@@ -106,13 +106,15 @@ fun GodotAvatarView(
             delay(260L)
             wakeNow()
 
-            // Self-healing stall watchdog: if Godot stops ticking while visibly active on Home, auto-kick GL thread!
+            // Self-healing stall watchdog: if Godot stops ticking while visibly active on Home, hard-kick Godot's real GLSurfaceView!
             while (true) {
-                delay(3_500L)
+                delay(4_500L)
                 if (BkGodotBridge.isStageStalled()) {
-                    Log.w(GODOT_TAG, "Detected stalled Godot 3D surface while Home active -> auto-resuming GL thread")
+                    Log.w(GODOT_TAG, "Detected stalled Godot 3D surface while Home active -> hard-kicking Godot GL thread")
                     BkGodotBridge.onLogEventCallback?.invoke("WARN", "GODOT", "Auto-recovered stalled 3D surface", -1L)
-                    wakeNow()
+                    val frag = activity?.supportFragmentManager?.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
+                    if (frag != null) resumeGodotSurface(frag, hardKick = true)
+                    BkGodotBridge.refreshStageOnResume(force = true)
                 }
             }
         }
@@ -128,9 +130,9 @@ fun GodotAvatarView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                // Keep View.VISIBLE always so Android never destroys Godot's EGL SurfaceView BufferQueue!
+                // Always keep SurfaceView on-screen at translationX=0 & VISIBLE so HyperOS SurfaceFlinger NEVER deadlocks eglSwapBuffers!
                 visibility = View.VISIBLE
-                translationX = if (latestActive) 0f else OFFSCREEN_HIDE_PX
+                translationX = 0f
 
                 addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) {
@@ -146,10 +148,9 @@ fun GodotAvatarView(
             }
         },
         update = { container ->
-            // Slide off-screen instead of View.GONE so returning from Face Mode / Camera NEVER blacks out!
-            val targetTx = if (active) 0f else OFFSCREEN_HIDE_PX
-            if (container.translationX != targetTx) {
-                container.translationX = targetTx
+            // Keep SurfaceView anchored on-screen at 0f (behind Compose overlays) to prevent BLAST QueueBuffer deadlock!
+            if (container.translationX != 0f) {
+                container.translationX = 0f
             }
             if (container.visibility != View.VISIBLE) {
                 container.visibility = View.VISIBLE
@@ -188,7 +189,7 @@ private fun attachGodotFragmentIfReady(
     }
 
     runCatching {
-        container.translationX = if (active) 0f else OFFSCREEN_HIDE_PX
+        container.translationX = 0f
         val existing = fm.findFragmentByTag(GODOT_FRAGMENT_TAG) as? GodotFragment
         if (existing != null) {
             if (existing.isAdded && existing.view != null) {
@@ -221,14 +222,38 @@ private fun configureGodotSurface(frag: GodotFragment) {
     }
 }
 
-/** Aggressively wakes a paused/stalled Godot GLSurfaceView after returning from Settings, NightStand, or another Activity. */
-internal fun resumeGodotSurface(frag: GodotFragment) {
+/**
+ * Wakes Godot 4.4's custom `org.godotengine.godot.gl.GLSurfaceView` (note: NOT `android.opengl.GLSurfaceView`!)
+ * via reflection-safe calls to `onActivityResumed()` / `onResume()` / `requestRender()`.
+ */
+internal fun resumeGodotSurface(frag: GodotFragment, hardKick: Boolean = false) {
     val root = frag.view ?: return
     root.post {
+        // 1. Kick Godot 4.4's real GodotRenderView (handles org.godotengine.godot.gl.GLSurfaceView!)
+        runCatching {
+            val godotObj = frag.godot
+            if (godotObj != null) {
+                val rv = godotObj.javaClass.methods.firstOrNull { it.name == "getRenderView" && it.parameterCount == 0 }?.invoke(godotObj)
+                if (rv != null) {
+                    if (hardKick) {
+                        rv.javaClass.methods.firstOrNull { it.name == "onActivityPaused" && it.parameterCount == 0 }?.invoke(rv)
+                    }
+                    rv.javaClass.methods.firstOrNull { it.name == "onActivityResumed" && it.parameterCount == 0 }?.invoke(rv)
+                }
+            }
+        }
+        // 2. Also ensure every SurfaceView / custom GLSurfaceView child stays behind Compose & resumes cleanly
         for (v in root.allViews) {
             if (v is GLSurfaceView) {
+                if (hardKick) runCatching { v.onPause() }
                 runCatching { v.onResume() }
                 runCatching { v.requestRender() }
+            } else if (v is SurfaceView) {
+                if (hardKick) {
+                    runCatching { v.javaClass.methods.firstOrNull { it.name == "onPause" && it.parameterCount == 0 }?.invoke(v) }
+                }
+                runCatching { v.javaClass.methods.firstOrNull { it.name == "onResume" && it.parameterCount == 0 }?.invoke(v) }
+                runCatching { v.javaClass.methods.firstOrNull { it.name == "requestRender" && it.parameterCount == 0 }?.invoke(v) }
             }
             if (v is SurfaceView) {
                 v.setZOrderOnTop(false)

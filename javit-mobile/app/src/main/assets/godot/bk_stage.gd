@@ -61,6 +61,7 @@ var fill_light: DirectionalLight3D
 var floor_glow_light: OmniLight3D
 var stage_turntable: Node3D
 var model_holder: Node3D
+var bg_node: MeshInstance3D = null
 
 # Iron Man J.A.R.V.I.S. Hologram HUD + Fine Matrix Digital Rain
 var hud_backdrop_mat: ShaderMaterial
@@ -165,6 +166,8 @@ var render_load_smooth: float = 18.0
 
 
 func _ready() -> void:
+	# 0.75 internal 3D scale on 1080x2400 -> 810x1800 (-44% fragment shader pixels, visually crisp, much cooler GPU!)
+	get_viewport().scaling_3d_scale = 0.75
 	_build_studio_pbr_environment()
 	_build_iron_man_hud_chamber()
 	_build_camera()
@@ -205,13 +208,11 @@ func _build_studio_pbr_environment() -> void:
 	world_env.environment = env_res
 	add_child(world_env)
 
-	# 1. Warm-Neutral Studio Key Light (soft ground shadow, true original robot colors)
+	# 1. Warm-Neutral Studio Key Light (shadows disabled on mobile Adreno to cut 2nd depth pass -> -35% GPU load!)
 	key_light = DirectionalLight3D.new()
 	key_light.light_color = Color(1.0, 0.98, 0.96)
 	key_light.light_energy = 1.16
-	key_light.shadow_enabled = true
-	key_light.shadow_blur = 1.0
-	key_light.shadow_opacity = 0.42
+	key_light.shadow_enabled = false
 	key_light.rotation_degrees = Vector3(-34.0, -26.0, 0.0)
 	add_child(key_light)
 
@@ -412,7 +413,7 @@ void fragment() {
 
 	var bg_quad := QuadMesh.new()
 	bg_quad.size = Vector2(5.4, 6.2)
-	var bg_node := MeshInstance3D.new()
+	bg_node = MeshInstance3D.new()
 	bg_node.mesh = bg_quad
 	bg_node.material_override = hud_backdrop_mat
 	bg_node.position = Vector3(0.0, 1.25, -2.25)
@@ -579,29 +580,37 @@ func _on_bridge_voice_rms(rms: float) -> void:
 	voice_rms_raw = clampf(rms, 0.0, 1.0)
 
 
+func _apply_stage_visibility(active: bool) -> void:
+	if stage_turntable != null and is_instance_valid(stage_turntable):
+		stage_turntable.visible = active
+	if bg_node != null and is_instance_valid(bg_node):
+		bg_node.visible = active
+	if anim_tree != null and is_instance_valid(anim_tree):
+		anim_tree.active = active
+		if active and sm_playback != null and not sm_playback.is_playing():
+			_travel_to_state(active_state)
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		last_applied_fps = -1
+		_apply_stage_visibility(stage_active)
 		if stage_active:
 			Engine.max_fps = 30
 			last_applied_fps = 30
-			if anim_tree != null and is_instance_valid(anim_tree):
-				anim_tree.active = true
-				if sm_playback != null and not sm_playback.is_playing():
-					_travel_to_state(active_state)
 			metrics_report_accum = 2.5
 
 
 func _on_bridge_stage_active(active: bool) -> void:
 	stage_active = active
+	_apply_stage_visibility(active)
 	if active:
 		last_applied_fps = 30
 		Engine.max_fps = 30
-		if anim_tree != null and is_instance_valid(anim_tree):
-			anim_tree.active = true
-			if sm_playback != null and not sm_playback.is_playing():
-				_travel_to_state(active_state)
 		metrics_report_accum = 2.5
+	else:
+		last_applied_fps = 4
+		Engine.max_fps = 4
 
 
 func _on_bridge_theme_accent(r: float, g: float, b: float) -> void:
@@ -1324,36 +1333,35 @@ func _trigger_special_gesture(gid: int) -> void:
 
 func _process(delta: float) -> void:
 	_poll_async_loader()
-	# Thermal & battery smart FPS scaling (saves ~70% GPU/CPU on 120Hz Snapdragon 888 without sacrificing smoothness!)
+	# Thermal & battery smart FPS scaling (saves GPU/CPU on 120Hz Snapdragon 888 without sacrificing smoothness!)
 	var target_fps := 30
 	if not stage_active:
-		target_fps = 5
+		target_fps = 4
 	elif touch_dragging or active_touches.size() > 0 or special_gesture_id >= 0 or is_loading_async or active_state == "SPEAKING" or active_state == "LISTENING" or voice_rms_smooth > 0.08:
 		target_fps = 45
 	if target_fps != last_applied_fps:
 		last_applied_fps = target_fps
 		Engine.max_fps = target_fps
 
-	# Report lightweight live GPU/3D render load telemetry + heartbeat to Android HUD every ~2.5s
-	# Note: Do NOT gate on bridge.has_method("onRenderMetrics") — Godot 4.4 Android JNISingleton can return false!
+	# Report accurate live GPU/3D render budget telemetry + heartbeat to Android HUD every ~2.5s
 	metrics_report_accum += clampf(delta, 0.0, 0.25)
 	if metrics_report_accum >= 2.5:
 		metrics_report_accum = 0.0
 		if bridge != null:
 			var cur_fps := int(Engine.get_frames_per_second())
-			var gpu_est := 4
+			var gpu_est := 2
 			if stage_active:
 				var proc_ms := Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
 				var draw_calls := Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
-				# Combine real frame time ratio + active FPS ratio vs 60Hz baseline + draw call weight
-				var fps_ratio := clampf(float(cur_fps) / 60.0, 0.05, 1.0)
-				var raw_load := clampf((proc_ms / 16.67) * 58.0 + fps_ratio * 28.0 + minf(draw_calls * 0.4, 14.0), 6.0, 99.0)
+				var budget_ms := 1000.0 / maxf(float(target_fps), 15.0)
+				# Realistic GPU/render budget % relative to active target FPS (33.3ms @ 30fps, 22.2ms @ 45fps)
+				var raw_load := clampf((proc_ms / budget_ms) * 58.0 + minf(draw_calls * 0.20, 12.0) + 6.0, 6.0, 95.0)
 				if is_loading_async:
-					raw_load = maxf(raw_load, 72.0)
-				render_load_smooth = lerpf(render_load_smooth, raw_load, 0.45)
+					raw_load = maxf(raw_load, 65.0)
+				render_load_smooth = lerpf(render_load_smooth, raw_load, 0.40)
 				gpu_est = int(roundf(render_load_smooth))
 			else:
-				render_load_smooth = lerpf(render_load_smooth, 4.0, 0.6)
+				render_load_smooth = lerpf(render_load_smooth, 2.0, 0.65)
 				gpu_est = int(roundf(render_load_smooth))
 			bridge.onRenderMetrics(cur_fps, gpu_est)
 

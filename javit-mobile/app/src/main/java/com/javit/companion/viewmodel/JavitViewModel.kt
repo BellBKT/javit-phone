@@ -405,7 +405,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.3.2")
+                .put("version", "2.3.3")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -504,9 +504,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         val coreMem = memoryStore.buildCorePromptSummary(700)
         val memBlock = if (coreMem.isNotEmpty()) "\nความจำสำคัญเกี่ยวกับผู้ใช้:\n$coreMem\n" else ""
         val tuyaHint = if (smartHome.configured()) {
-            "คุณควบคุมไฟบ้าน/แอร์ Tuya ได้ด้วย tool smart_home (รองรับชื่อช่องที่ผู้ใช้ตั้งเอง) และเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\")"
+            "คุณควบคุมไฟบ้าน/แอร์ Tuya ได้ด้วย tool smart_home เท่านั้น — ห้ามเรียก open_screen(screen=\"smart_home\") เมื่อผู้ใช้แค่สั่งเปิดหรือปิดไฟ (ให้คงอยู่หน้าหุ่นยนต์หลักไว้ เว้นแต่ผู้ใช้สั่งชัดเจนว่า 'เปิดหน้าไฟบ้าน' หรือ 'ขอดูหน้าควบคุมไฟ')"
         } else {
-            "คุณเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\") ได้"
+            "คุณเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\") ได้เฉพาะเมื่อผู้ใช้ขอดูหน้าไฟบ้าน"
         }
         val voiceRule = if (forLiveVoice) {
             "ภาษาหลักคือภาษาไทย: ฟังและตอบเป็นภาษาไทยที่ชัดเจน เป็นธรรมชาติ น้ำเสียงสม่ำเสมอ ไม่ต้องอ่านเครื่องหมาย markdown หรือชื่อ tool ออกเสียง."
@@ -1531,7 +1531,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.3.2 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.3.3 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
 
         // Periodic Live Market (Gold + Stocks + Crypto) refresh & Price Alert monitor
         viewModelScope.launch(Dispatchers.IO) {

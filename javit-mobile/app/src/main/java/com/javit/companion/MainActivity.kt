@@ -197,6 +197,7 @@ fun JavitCompanionApp(
     vm: JavitViewModel = viewModel()
 ) {
     val activeScreen by vm.actionBus.screen.collectAsState()
+    val openedByAi by vm.actionBus.openedByAi.collectAsState()
     val settings by vm.settings.collectAsState()
     val favoritePkgs by vm.favoritePackages.collectAsState()
     val connStatus by vm.connectionStatus.collectAsState()
@@ -217,6 +218,22 @@ fun JavitCompanionApp(
         ) {
             onMarkInteraction()
             vm.actionBus.goHome()
+        }
+    }
+
+    // Auto-return to 3D Robot Home after 12s of idle when a sub-screen (e.g. SmartHome) was opened by AI voice tool!
+    LaunchedEffect(activeScreen, openedByAi, liveSpeaking) {
+        if (!openedByAi || activeScreen == BkScreen.Home || activeScreen == BkScreen.NightStand) return@LaunchedEffect
+        val openedAt = System.currentTimeMillis()
+        while (true) {
+            delay(1_500L)
+            if (liveSpeaking) continue
+            val now = System.currentTimeMillis()
+            val lastActivity = maxOf(openedAt, latestTouchMs)
+            if (now - lastActivity >= 12_000L) {
+                vm.actionBus.goHome()
+                break
+            }
         }
     }
 
@@ -331,7 +348,7 @@ fun JavitCompanionApp(
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v2.3.2", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v2.3.3", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )
