@@ -190,7 +190,7 @@ class AvatarAnimationController(private val animator: Animator) {
         // Smooth speed tuning: calm down Mixamo LISTENING ("Listening To Music") so it sways gently instead of twitching!
         val speed = if (!hasMultiClips) {
             when (currentState) {
-                AvatarAnimState.SPEAKING, AvatarAnimState.HAPPY, AvatarAnimState.WAVING -> 1.25f
+                AvatarAnimState.SPEAKING, AvatarAnimState.HAPPY, AvatarAnimState.WAVING, AvatarAnimState.DANCING -> 1.25f
                 AvatarAnimState.LISTENING, AvatarAnimState.CURIOUS -> 0.95f
                 AvatarAnimState.ALERT, AvatarAnimState.SURPRISED -> 1.40f
                 AvatarAnimState.THINKING -> 0.70f

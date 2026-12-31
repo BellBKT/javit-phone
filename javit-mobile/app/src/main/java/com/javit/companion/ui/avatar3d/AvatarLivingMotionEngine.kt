@@ -181,6 +181,13 @@ class AvatarLivingMotionEngine {
                     targetSpinePitch += 1.5f
                     targetSpineYaw = sin(t * 1.8f) * 4.0f
                 }
+                AvatarAnimState.DANCING -> {
+                    targetHeadYaw = sin(t * 3.1f) * 9.5f
+                    targetHeadPitch = sin(t * 6.2f) * 6.5f + 1.5f
+                    targetHeadRoll = sin(t * 3.1f) * 7.2f
+                    targetSpinePitch += abs(sin(t * 6.2f)) * 3.2f
+                    targetSpineYaw = sin(t * 3.1f) * 7.0f
+                }
                 AvatarAnimState.CURIOUS -> {
                     targetHeadYaw = 9.0f + sin(t * 0.9f) * 4.0f
                     targetHeadPitch = 2.5f
@@ -230,7 +237,7 @@ class AvatarLivingMotionEngine {
                 AvatarAnimState.LISTENING -> Triple(0.26f, -0.05f, 0f)
                 AvatarAnimState.SPEAKING -> Triple(0.20f + smoothRms * 0.05f, -0.04f, 0f)
                 AvatarAnimState.THINKING -> Triple(-0.08f, 0.01f, 4.5f)
-                AvatarAnimState.HAPPY, AvatarAnimState.WAVING -> Triple(0.16f, 0.02f, 0f)
+                AvatarAnimState.HAPPY, AvatarAnimState.WAVING, AvatarAnimState.DANCING -> Triple(0.16f, 0.02f, 0f)
                 AvatarAnimState.CURIOUS -> Triple(0.18f, -0.03f, 3.5f)
                 AvatarAnimState.ALERT, AvatarAnimState.SURPRISED -> Triple(0.12f, 0f, 0f)
             }
@@ -246,6 +253,7 @@ class AvatarLivingMotionEngine {
             AvatarAnimState.THINKING -> LightingTarget(0.55f, 0.42f, 1.00f, 165_000f + sin(t * 3.4f) * 28_000f, 62_000f, 162_000f)
             AvatarAnimState.SPEAKING -> LightingTarget(0.30f, 0.95f, 1.00f, 155_000f + smoothRms * 95_000f, 55_000f + smoothRms * 40_000f, 175_000f + smoothRms * 25_000f)
             AvatarAnimState.HAPPY, AvatarAnimState.WAVING -> LightingTarget(1.00f, 0.80f, 0.24f, 175_000f, 64_000f, 185_000f)
+            AvatarAnimState.DANCING -> LightingTarget(0.96f, 0.30f, 0.88f, 185_000f + abs(sin(t * 6.2f)) * 35_000f, 68_000f, 182_000f)
             AvatarAnimState.CURIOUS -> LightingTarget(0.20f, 0.85f, 1.00f, 150_000f, 52_000f, 174_000f)
             AvatarAnimState.ALERT, AvatarAnimState.SURPRISED -> LightingTarget(1.00f, 0.22f, 0.18f, 190_000f + abs(sin(t * 8.0f)) * 45_000f, 72_000f, 168_000f)
         }

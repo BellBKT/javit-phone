@@ -127,7 +127,7 @@ object AvatarAutoFit {
                     scalePulse = 1f + 0.028f * rms
                 )
             }
-            AvatarAnimState.HAPPY, AvatarAnimState.WAVING -> ProceduralPose(
+            AvatarAnimState.HAPPY, AvatarAnimState.WAVING, AvatarAnimState.DANCING -> ProceduralPose(
                 dy = kotlin.math.abs(sin(timeSec * 6.5f)) * 0.13f,
                 pitchDeg = sin(timeSec * 6.5f) * 5.0f,
                 yawDeg = sin(timeSec * 3.6f) * 24.0f,
