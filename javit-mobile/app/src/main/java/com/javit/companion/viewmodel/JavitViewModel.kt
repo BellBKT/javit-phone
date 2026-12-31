@@ -26,6 +26,7 @@ import com.javit.companion.core.ai.GeminiException
 import com.javit.companion.core.ai.GeminiLiveClient
 import com.javit.companion.core.ai.LiveConnectionState
 import com.javit.companion.core.ai.LiveToolCall
+import com.javit.companion.core.audio.CapyNanoTtsEngine
 import com.javit.companion.core.backup.BkBackupManager
 import com.javit.companion.core.camera.BkCameraEngine
 import com.javit.companion.core.flasher.BkEspFlasher
@@ -230,7 +231,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 autoDismissMs = 15_000L
             )
             if (_settings.value.autoSpeak) {
-                audio.voice.speak("ตรวจพบความเคลื่อนไหวหน้ากล้อง บันทึกภาพลงแกลเลอรีแล้วครับ")
+                audio.speakNow("ตรวจพบความเคลื่อนไหวหน้ากล้อง บันทึกภาพลงแกลเลอรีแล้วครับ")
             }
         },
         onFaceDetected = { nx, ny ->
@@ -356,12 +357,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         },
         onSpeechOnset = {
             if (satelliteHub.isSatelliteBusy()) return@LiveAudioPipeline
+            lastLiveActivityMs = System.currentTimeMillis()
             val pm = application.getSystemService(PowerManager::class.java)
             if (pm != null && !pm.isInteractive) {
                 JavitBackgroundService.wakeScreenAndOpenApp(application)
             }
         },
         onSpeechEnded = {
+            lastLiveActivityMs = System.currentTimeMillis()
             if (liveClient.isReady() && satelliteHub.activePeerIp() == null) liveClient.markSpeechEnded()
         },
         onStandbyVoiceTrigger = {
@@ -385,11 +388,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         onProximityHandWave()
     }
 
-    // ---- Live Market (Gold + Stocks + Crypto) & Satellite TTS Broadcaster ----
+    // ---- Live Market (Gold + Stocks + Crypto), Offline Capy Nano TTS v0.3 & Satellite Broadcaster ----
     val marketClient = BkMarketClient()
     val marketSnapshot = marketClient.snapshot
     val marketLoading = marketClient.loading
-    private val ttsBroadcaster = SatelliteTtsBroadcaster(application)
+    val capyTts = CapyNanoTtsEngine(application, eventLog)
+    private val ttsBroadcaster = SatelliteTtsBroadcaster(application, capyTts)
+    @Volatile
+    private var lastLiveActivityMs: Long = 0L
 
     // ---- D6: BK Web Studio Local HTTP Server (:8080) ----
     val webStudio = BkWebStudioServer(
@@ -405,20 +411,26 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.3.3")
+                .put("version", "2.4.0")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
                 .put("vision", cameraVisionActive.value)
                 .put("sentry", cameraSentryActive.value)
                 .put("standbyGate", liveAudio.standbyArmed.value)
+                .put("offlineTts", _settings.value.offlineTtsEngine)
+                .put("liveIdleSleepSec", _settings.value.liveIdleSleepSec)
         }
     )
     val webStudioRunning = webStudio.running
     val webStudioUrl = webStudio.url
 
-    // ---- Fallback Phone Voice (Tap STT / TTS for text chat & alerts) ----
-    val audio = BkAudioCoordinator(PhoneVoice(application)) { }
+    // ---- Fallback Phone Voice (Tap STT / Capy Nano Offline TTS + Android TTS fallback) ----
+    val audio = BkAudioCoordinator(
+        voice = PhoneVoice(application),
+        pauseWake = { },
+        onCustomSpeak = { text -> speakWithOfflineCapy(text) }
+    )
     val voice: PhoneVoice get() = audio.voice
 
     private val restAgent = Agent(
@@ -567,6 +579,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             systemPrompt = { buildSystemPrompt(forLiveVoice = true) },
             listener = object : GeminiLiveClient.Listener {
                 override fun onReady(modelId: String) {
+                    lastLiveActivityMs = System.currentTimeMillis()
                     _wakeStatusText.value = "เชื่อมต่อ $modelId พร้อมคุยสด"
                     _notice.value = ""
                     if (!flushPreRoll) sfx.play(BkSfxKind.WAKE)
@@ -577,6 +590,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onAudio24k(pcm: ShortArray) {
+                    lastLiveActivityMs = System.currentTimeMillis()
                     if (satelliteHub.activePeerIp() != null) {
                         satelliteHub.sendSpeaker24kToActive(pcm)
                     }
@@ -586,16 +600,19 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onInputTranscript(text: String) {
+                    lastLiveActivityMs = System.currentTimeMillis()
                     inTranscriptBuf.append(text)
                     _liveTranscriptIn.value = inTranscriptBuf.toString().trim()
                 }
 
                 override fun onOutputTranscript(text: String) {
+                    lastLiveActivityMs = System.currentTimeMillis()
                     outTranscriptBuf.append(text)
                     _liveTranscriptOut.value = outTranscriptBuf.toString().trim()
                 }
 
                 override fun onInterrupted() {
+                    lastLiveActivityMs = System.currentTimeMillis()
                     liveAudio.flushSpeaker()
                     satelliteHub.sendCtrlToActive(SatelliteProtocol.CTRL_SPEAK_END)
                     outTranscriptBuf.clear()
@@ -603,6 +620,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onTurnComplete() {
+                    lastLiveActivityMs = System.currentTimeMillis()
                     satelliteHub.sendCtrlToActive(SatelliteProtocol.CTRL_SPEAK_END)
                     val uText = inTranscriptBuf.toString().trim()
                     val aText = outTranscriptBuf.toString().trim()
@@ -613,6 +631,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onToolCalls(calls: List<LiveToolCall>) {
+                    lastLiveActivityMs = System.currentTimeMillis()
                     viewModelScope.launch(Dispatchers.IO) {
                         _busy.value = true
                         val replies = calls.map { call ->
@@ -655,7 +674,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     _notice.value = message
                     _wakeStatusText.value = "หยุดทำงาน (ตรวจ Log)"
                     updateSettings { it.copy(wakeEnabled = false) }
-                    JavitBackgroundService.stop(app)
+                    if (!_settings.value.satelliteHubEnabled) JavitBackgroundService.stop(app)
+                    val low = message.lowercase()
+                    if (_settings.value.autoSpeak && (low.contains("429") || low.contains("quota") || low.contains("โควตา"))) {
+                        audio.speakNow("โควตาเจมิไนเต็มชั่วคราวครับ แต่ยังสั่งเปิดปิดไฟและใช้งานออฟไลน์ได้ปกติครับ")
+                    }
                 }
 
                 override fun onDisconnected(reason: String) {
@@ -1206,6 +1229,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleSatelliteCtrl(ip: String, code: Byte) {
+        lastLiveActivityMs = System.currentTimeMillis()
         when (code) {
             SatelliteProtocol.CTRL_START -> {
                 val room = satelliteRoomFor(ip)
@@ -1531,7 +1555,34 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.3.3 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size}")
+        eventLog.info("SYSTEM", "BK v2.4.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+
+        // Warm up Capy Nano TTS v0.3 silently in background if selected so first offline reply is instant (~30ms)
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(4_000L)
+            if (CapyNanoTtsEngine.capyVoiceForMode(_settings.value.offlineTtsEngine) != null) {
+                capyTts.warmUpAsync()
+            }
+        }
+
+        // Auto-sleep Gemini Live back to zero-quota Standby Gate after configured silence (default 30s)
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(3_000L)
+                val sleepSec = _settings.value.liveIdleSleepSec
+                if (sleepSec <= 0) continue
+                if (!liveClient.isReady()) continue
+                if (liveAudio.speaking.value || _busy.value || satelliteHub.isSatelliteBusy()) {
+                    lastLiveActivityMs = System.currentTimeMillis()
+                    continue
+                }
+                val last = lastLiveActivityMs
+                if (last > 0L && (System.currentTimeMillis() - last) >= sleepSec * 1000L) {
+                    eventLog.info("LIVE", "Auto-slept Gemini Live after ${sleepSec}s silence (quota saved)")
+                    stopLiveSession()
+                }
+            }
+        }
 
         // Periodic Live Market (Gold + Stocks + Crypto) refresh & Price Alert monitor
         viewModelScope.launch(Dispatchers.IO) {
@@ -2033,11 +2084,41 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = if (cleanRoom.isEmpty()) "ล้างชื่อห้องของ $cleanIp แล้ว" else "ผูกบอร์ด $cleanIp กับห้อง \"$cleanRoom\" แล้ว"
     }
 
+    private fun speakWithOfflineCapy(text: String): Boolean {
+        val voiceMode = CapyNanoTtsEngine.capyVoiceForMode(_settings.value.offlineTtsEngine) ?: return false
+        val speed = _settings.value.ttsSpeed
+        viewModelScope.launch(Dispatchers.IO) {
+            val pcm = capyTts.synthesize24kPcmBlocking(text, voice = voiceMode, speed = speed)
+            if (pcm != null && pcm.isNotEmpty()) {
+                capyTts.playPcm24kOnPhoneBlocking(pcm)
+            } else {
+                // Safe fallback to Android TextToSpeech if Capy WebView isn't ready
+                audio.voice.speak(text)
+            }
+        }
+        return true
+    }
+
+    fun testOfflineTtsNow(alsoBroadcast: Boolean = false) {
+        val cfg = _settings.value
+        val sample = if (cfg.offlineTtsEngine == CapyNanoTtsEngine.ENGINE_CAPY_FEMALE) {
+            "เปิดไฟหน้าบ้านให้แล้วค่ะ ระบบเสียงสำรองออฟไลน์พร้อมใช้งานค่ะ"
+        } else {
+            "เปิดไฟหน้าบ้านให้แล้วครับ ระบบเสียงสำรองออฟไลน์พร้อมใช้งานครับ"
+        }
+        _notice.value = "กำลังทดสอบเสียงสำรอง (${cfg.offlineTtsEngine})..."
+        audio.speakNow(sample)
+        if (alsoBroadcast) {
+            broadcastAnnouncementToSatellites(sample)
+        }
+    }
+
     fun broadcastAnnouncementToSatellites(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val pcm = ttsBroadcaster.synthesizeTo24kPcm(clean, _settings.value.ttsSpeed)
+            val cfg = _settings.value
+            val pcm = ttsBroadcaster.synthesizeTo24kPcm(clean, cfg.ttsSpeed, cfg.offlineTtsEngine)
             if (pcm != null && pcm.isNotEmpty()) {
                 satelliteHub.broadcastSpeaker24k(pcm)
             } else {
@@ -2104,6 +2185,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         proximitySensor.setEnabled(false)
         webStudio.stop()
         audio.release()
+        capyTts.release()
         JavitBackgroundService.stop(getApplication())
         audioEngine.stop()
         client.disconnect()

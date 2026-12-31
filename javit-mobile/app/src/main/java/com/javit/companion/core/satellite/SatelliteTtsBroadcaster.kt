@@ -3,6 +3,7 @@ package com.javit.companion.core.satellite
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.javit.companion.core.audio.CapyNanoTtsEngine
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -12,15 +13,29 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
- * Synthesizes Thai/English speech offline via Android TextToSpeech into a 24kHz mono PCM16 buffer
- * so announcements, routines, reminders, and gold/stock price alerts can be broadcast simultaneously
- * to ALL online ESP32 satellite boards with zero Gemini API quota cost!
+ * Synthesizes Thai/English speech offline into a 24kHz mono PCM16 buffer so announcements,
+ * routines, reminders, local commands, and gold/stock price alerts can be played or broadcast
+ * simultaneously to ALL online ESP32 satellite boards with zero Gemini API quota cost!
+ *
+ * Uses **Capy Nano TTS v0.3** (24kHz native) first when enabled, seamlessly falling back to Android TTS.
  */
-class SatelliteTtsBroadcaster(private val context: Context) {
+class SatelliteTtsBroadcaster(
+    private val context: Context,
+    private val capyEngine: CapyNanoTtsEngine? = null
+) {
 
-    fun synthesizeTo24kPcm(text: String, speed: Float = 1.05f): ShortArray? {
+    fun synthesizeTo24kPcm(
+        text: String,
+        speed: Float = 1.05f,
+        engineMode: String = CapyNanoTtsEngine.ENGINE_CAPY_MALE
+    ): ShortArray? {
         val clean = text.trim()
         if (clean.isEmpty()) return null
+        val capyVoice = CapyNanoTtsEngine.capyVoiceForMode(engineMode)
+        if (capyVoice != null && capyEngine != null) {
+            val pcm = capyEngine.synthesize24kPcmBlocking(clean, voice = capyVoice, speed = speed)
+            if (pcm != null && pcm.isNotEmpty()) return pcm
+        }
         val outFile = File(context.cacheDir, "bk_bcast_${System.currentTimeMillis()}.wav")
         var tts: TextToSpeech? = null
         return try {

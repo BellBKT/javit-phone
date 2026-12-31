@@ -17,6 +17,7 @@
 
 ## 📱 Android App, AI & Cloud Services
 - **Google Gemini Live API** — Real-time 24kHz multimodal audio + live portrait camera vision + tool calling.
+- **[Capy Nano TTS v0.3](https://github.com/redeian/capy-nano-tts)** (`redeian/capy-nano-tts`, Apache-2.0 License) by **Asst. Prof. Chatchai Wangwiwattana, Ph.D. (ผศ. ดร.ชัชชัย หวังวิวัฒนา)** — University of the Thai Chamber of Commerce & Mark Digital Academy. Offline 24kHz Thai + English neural TTS engine (~1.99 MB, male & female voices) powering BK's offline fallback speech, smart-home/quota notices, and multi-room satellite voice broadcasts.
 - **[Godot Engine 4.4](https://godotengine.org/)** (`org.godotengine:godot:4.4.1.stable`, MIT License) — Primary embedded 3D engine powering BK's AAA holographic robot stage (`AnimationTree`, `LookAtModifier3D`, ACES + HDR Glow/Bloom, `GPUParticles3D`, soft shadows, and seamless loop welding).
 - **[Google Filament](https://github.com/google/filament)** — Lightweight fallback 3D glTF/GLB renderer for Android (`filament-android`, `gltfio-android`).
 - **Android Jetpack Compose, Material 3, OkHttp, AndroidX DataStore & Android Keystore**.

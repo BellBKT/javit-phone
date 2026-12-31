@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.javit.companion.core.audio.CapyNanoTtsEngine
 import com.javit.companion.core.flasher.BkEspFlasher
 import com.javit.companion.core.hardware.BkIrBlaster
 import com.javit.companion.core.hardware.BkIrStore
@@ -311,7 +312,7 @@ fun SystemControlCenter(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ศูนย์ควบคุม BK v2.3.3", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("ศูนย์ควบคุม BK v2.4.0", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text("แตะไอคอนเพื่อตั้งค่า", color = BkColors.TextSecondary, fontSize = 11.sp)
                 }
 
@@ -745,6 +746,32 @@ private fun VoiceWakeSettingsPage(
                 )
             }
 
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "ปิดไมค์ Live อัตโนมัติเมื่อเงียบ (ประหยัดโควตา & เข้าพักจอไวขึ้น):",
+                    fontSize = 12.sp,
+                    color = BkColors.TextSecondary
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "ปิด", 20 to "20 วิ", 30 to "30 วิ", 60 to "60 วิ").forEach { (sec, label) ->
+                        FilterChip(
+                            selected = settings.liveIdleSleepSec == sec,
+                            onClick = { vm.updateSettings { it.copy(liveIdleSleepSec = sec) } },
+                            label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Text(
+                    if (settings.liveIdleSleepSec > 0)
+                        "เมื่อคุยจบและเงียบครบ ${settings.liveIdleSleepSec} วินาที จะพักสาย Gemini Live ลงสู่โหมด Standby ทันที"
+                    else
+                        "เปิดสาย Gemini Live ค้างไว้จนกว่าจะกดหยุดหรือเซิร์ฟเวอร์ตัดเอง",
+                    fontSize = 10.sp,
+                    color = BkColors.TextSecondary
+                )
+            }
+
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -841,7 +868,33 @@ private fun VoiceWakeSettingsPage(
 
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(Icons.AutoMirrored.Filled.VolumeUp, "เสียงอ่าน (TTS) & สิทธิ์ปลุกจอดับ HyperOS", BkColors.Cyan)
+            SectionHeader(Icons.AutoMirrored.Filled.VolumeUp, "เสียงพูดออฟไลน์ (Capy Nano TTS) & สิทธิ์ปลุกจอดับ", BkColors.Cyan)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "เครื่องยนต์เสียงสำรอง / ประกาศออกบอร์ดรอง (ออฟไลน์ 100%, 24kHz):",
+                    fontSize = 12.sp,
+                    color = BkColors.TextSecondary
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        CapyNanoTtsEngine.ENGINE_CAPY_MALE to "Capy ชาย",
+                        CapyNanoTtsEngine.ENGINE_CAPY_FEMALE to "Capy หญิง",
+                        CapyNanoTtsEngine.ENGINE_ANDROID to "Android เดิม"
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.offlineTtsEngine == mode,
+                            onClick = { vm.updateSettings { it.copy(offlineTtsEngine = mode) } },
+                            label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Text(
+                    "ใช้ Capy Nano TTS v0.3 ออฟไลน์สำหรับตอบกลับตอนโควตาเต็ม / ประกาศแจ้งเตือนราคาทอง / กระจายเสียงออกบอร์ดรองทุกห้อง (หากไม่พร้อมจะสลับกลับ Android TTS อัตโนมัติ)",
+                    fontSize = 10.sp,
+                    color = BkColors.TextSecondary
+                )
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -868,16 +921,27 @@ private fun VoiceWakeSettingsPage(
                 valueRange = 0.7f..1.3f
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { vm.testTts() }, modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = { vm.testOfflineTtsNow(alsoBroadcast = false) },
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("ทดสอบเสียงพูด", fontSize = 12.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("ทดสอบเสียงมือถือ", fontSize = 11.sp, maxLines = 1)
                 }
-                Button(onClick = { openLockScreenWakePermissions(context) }, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("สิทธิ์ปลุกจอดับ", fontSize = 12.sp)
+                OutlinedButton(
+                    onClick = { vm.testOfflineTtsNow(alsoBroadcast = true) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("ออกบอร์ดรอง", fontSize = 11.sp, maxLines = 1)
                 }
+            }
+            Button(onClick = { openLockScreenWakePermissions(context) }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("ตั้งค่าสิทธิ์ปลุกจอดับ HyperOS", fontSize = 12.sp)
             }
             Text(
                 "เคล็ดลับ HyperOS: แตะ \"สิทธิ์ปลุกจอดับ\" แล้วเปิด \"แสดงบนหน้าจอล็อก\" + \"เปิดหน้าต่างใหม่ขณะทำงานเบื้องหลัง\"",

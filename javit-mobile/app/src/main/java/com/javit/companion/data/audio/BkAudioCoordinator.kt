@@ -8,7 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
  */
 class BkAudioCoordinator(
     val voice: PhoneVoice,
-    private val pauseWake: (Boolean) -> Unit
+    private val pauseWake: (Boolean) -> Unit,
+    private val onCustomSpeak: ((String) -> Boolean)? = null
 ) {
     val listening: StateFlow<Boolean> = voice.listening
     val speaking: StateFlow<Boolean> = voice.speaking
@@ -46,7 +47,15 @@ class BkAudioCoordinator(
         val shouldSpeak = speakNextReply
         speakNextReply = false
         if (shouldSpeak && text.isNotBlank()) {
-            voice.speak(text)
+            speakNow(text)
+        }
+    }
+
+    fun speakNow(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        if (onCustomSpeak?.invoke(clean) != true) {
+            voice.speak(clean)
         }
     }
 

@@ -61,7 +61,9 @@ data class BkSettings(
     val marketRefreshMin: Int = 5,              // 1..60 min auto-refresh interval
     val marketAlertsJson: String = "[]",        // Persisted JSON list of MarketPriceAlert
     val satelliteRoomsJson: String = "{}",      // IP -> Room name map for Room-Aware AI & Smart Home
-    val satelliteBroadcastAlerts: Boolean = true // Broadcast routines, reminders & price alerts to all satellites
+    val satelliteBroadcastAlerts: Boolean = true, // Broadcast routines, reminders & price alerts to all satellites
+    val offlineTtsEngine: String = "capy_male", // capy_male | capy_female | android (offline/fallback & broadcast TTS)
+    val liveIdleSleepSec: Int = 30              // Auto-sleep Gemini Live back to Standby after silence (0=off, 20/30/60s)
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -99,7 +101,10 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         phoneNightBrightnessPct = raw.phoneNightBrightnessPct.coerceIn(5, 60),
         homeGlassAlphaPct = raw.homeGlassAlphaPct.coerceIn(0, 85),
         marketSymbols = raw.marketSymbols.trim().take(120).ifBlank { "GC=F,BTC-USD,NVDA,TSLA,PTT.BK,^SET.BK" },
-        marketRefreshMin = raw.marketRefreshMin.coerceIn(1, 60)
+        marketRefreshMin = raw.marketRefreshMin.coerceIn(1, 60),
+        offlineTtsEngine = raw.offlineTtsEngine.trim().lowercase()
+            .takeIf { it in setOf("capy_male", "capy_female", "android") } ?: "capy_male",
+        liveIdleSleepSec = raw.liveIdleSleepSec.coerceIn(0, 180)
     )
 
     private fun loadUnlocked(): BkSettings {
@@ -162,7 +167,9 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     marketRefreshMin = o.optInt("marketRefreshMin", 5),
                     marketAlertsJson = o.optString("marketAlertsJson", "[]"),
                     satelliteRoomsJson = o.optString("satelliteRoomsJson", "{}"),
-                    satelliteBroadcastAlerts = o.optBoolean("satelliteBroadcastAlerts", true)
+                    satelliteBroadcastAlerts = o.optBoolean("satelliteBroadcastAlerts", true),
+                    offlineTtsEngine = o.optString("offlineTtsEngine", "capy_male"),
+                    liveIdleSleepSec = o.optInt("liveIdleSleepSec", 30)
                 )
             )
         } catch (_: Exception) {
@@ -220,6 +227,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("marketAlertsJson", s.marketAlertsJson)
             .put("satelliteRoomsJson", s.satelliteRoomsJson)
             .put("satelliteBroadcastAlerts", s.satelliteBroadcastAlerts)
+            .put("offlineTtsEngine", s.offlineTtsEngine)
+            .put("liveIdleSleepSec", s.liveIdleSleepSec)
         return store.writeText(o.toString())
     }
 

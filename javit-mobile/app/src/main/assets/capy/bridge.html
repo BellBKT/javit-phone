@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="th">
+<head><meta charset="utf-8"><title>Capy Nano TTS v0.3 Bridge</title></head>
+<body>
+<script type="module">
+import { CapyTTS } from "./index.js";
+
+let ttsPromise = null;
+async function ensureTts() {
+  if (!ttsPromise) {
+    ttsPromise = CapyTTS.load(new URL("./", import.meta.url));
+  }
+  return await ttsPromise;
+}
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+  }
+  return btoa(bin);
+}
+
+ensureTts()
+  .then(() => {
+    if (window.CapyAndroid) window.CapyAndroid.onReady(true, "");
+  })
+  .catch((e) => {
+    if (window.CapyAndroid) window.CapyAndroid.onReady(false, String(e));
+  });
+
+window.capySynthesize = async function(reqId, text, voice, speed) {
+  try {
+    const tts = await ensureTts();
+    const t0 = performance.now();
+    const v = voice === "female" ? "female" : "male";
+    const spd = Number.isFinite(speed) ? Math.max(0.7, Math.min(1.5, speed)) : 1.0;
+    const f32 = tts.speak(String(text || ""), { voice: v, speed: spd });
+    const n = f32 ? f32.length : 0;
+    const bytes = new Uint8Array(n * 2);
+    const view = new DataView(bytes.buffer);
+    for (let i = 0; i < n; i++) {
+      const s = Math.max(-1, Math.min(1, f32[i]));
+      view.setInt16(i * 2, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+    }
+    const ms = Math.round(performance.now() - t0);
+    if (window.CapyAndroid) {
+      window.CapyAndroid.onResult(reqId, bytesToBase64(bytes), ms, "");
+    }
+  } catch (e) {
+    if (window.CapyAndroid) {
+      window.CapyAndroid.onResult(reqId, "", 0, String(e));
+    }
+  }
+};
+</script>
+</body>
+</html>
