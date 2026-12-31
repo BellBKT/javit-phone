@@ -87,7 +87,17 @@ class CapyNanoTtsEngine(
                     val rel = uri.path?.trimStart('/')?.ifBlank { "bridge.html" } ?: "bridge.html"
                     if (rel.contains("..")) return null
                     return try {
-                        val stream = context.assets.open("capy/$rel")
+                        // Android AAPT2 automatically unpacks `.gz` assets (e.g. text.bin.gz -> text.bin);
+                        // Capy's index.js checks gzip magic bytes and seamlessly accepts uncompressed buffers.
+                        val stream = try {
+                            context.assets.open("capy/$rel")
+                        } catch (_: Throwable) {
+                            if (rel.endsWith(".gz")) {
+                                context.assets.open("capy/${rel.removeSuffix(".gz")}")
+                            } else {
+                                throw java.io.FileNotFoundException(rel)
+                            }
+                        }
                         val isText = rel.endsWith(".html") || rel.endsWith(".js")
                         val mime = when {
                             rel.endsWith(".html") -> "text/html"
