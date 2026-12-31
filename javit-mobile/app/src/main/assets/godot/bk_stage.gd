@@ -1086,7 +1086,7 @@ func _build_animation_tree(root: Node3D, ap: AnimationPlayer) -> void:
 	for n in clip_names:
 		upper_map[String(n).strip_edges().to_upper()] = String(n)
 
-	var all_states := ["IDLE", "LISTENING", "THINKING", "SPEAKING", "HAPPY", "CURIOUS", "ALERT", "SURPRISED", "WAVING"]
+	var all_states := ["IDLE", "LISTENING", "THINKING", "SPEAKING", "HAPPY", "CURIOUS", "ALERT", "SURPRISED", "WAVING", "DANCING"]
 	for st in all_states:
 		state_to_clip[st] = _resolve_clip_name(st, upper_map, String(clip_names[0]))
 
@@ -1169,6 +1169,7 @@ func _resolve_clip_name(state: String, upper_map: Dictionary, default_clip: Stri
 			return upper_map[k]
 	var fallbacks := {
 		"WAVING": ["HAPPY", "AGREE", "SPEAKING", "IDLE"],
+		"DANCING": ["MUSIC", "HAPPY", "LISTENING", "IDLE"],
 		"SURPRISED": ["ALERT", "POINT", "HAPPY", "IDLE"],
 		"CURIOUS": ["THINKING", "STANDING", "LISTENING", "IDLE"],
 		"SPEAKING": ["TALK", "HAPPY", "AGREE", "IDLE"],
@@ -1573,6 +1574,16 @@ func _update_expressive_rig(dt: float) -> void:
 					tgt_hr = sin(elapsed_sec * 2.1) * 3.0 * e
 					tgt_sp += 1.6 + voice_rms_smooth * 2.6
 					tgt_sy = sin(elapsed_sec * 1.1) * 3.8 * e
+				"DANCING":
+					# Rhythmic ~118 BPM groove (head bob + playful tilt + torso sway + shoulder bounce)
+					var beat := sin(elapsed_sec * 6.2)
+					var half_beat := sin(elapsed_sec * 3.1)
+					tgt_hp = beat * 6.5 + 1.5
+					tgt_hy = half_beat * 9.5
+					tgt_hr = half_beat * 7.2
+					tgt_sp += absf(beat) * 3.4 - 1.2
+					tgt_sy = half_beat * 7.0
+					tgt_sh = 2.8 + absf(beat) * 4.8
 
 		if touch_look_weight > 0.005 and special_gesture_id < 0:
 			tgt_hy = lerpf(tgt_hy, touch_look_norm.x * 16.0, touch_look_weight * 0.85)
@@ -1726,10 +1737,15 @@ func _update_iron_man_hud_and_lights(dt: float) -> void:
 			"ALERT", "SURPRISED":
 				target_hud = Color(1.0, 0.24, 0.20)
 				ring_spin = 1.7
+			"DANCING":
+				target_hud = Color(0.96, 0.30, 0.88).lerp(theme_accent, 0.5 + 0.5 * sin(elapsed_sec * 3.1))
+				ring_spin = 1.55
 
 	var rain_spd := 1.0
 	if active_state == "THINKING":
 		rain_spd = 2.15
+	elif active_state == "DANCING":
+		rain_spd = 1.65
 	elif active_state == "LISTENING":
 		rain_spd = 1.45
 	elif active_state == "SPEAKING":

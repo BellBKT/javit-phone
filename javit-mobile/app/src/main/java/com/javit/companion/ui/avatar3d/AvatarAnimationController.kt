@@ -12,7 +12,8 @@ enum class AvatarAnimState(val clipName: String, val labelTh: String) {
     CURIOUS("CURIOUS", "สงสัย / สนใจ"),
     ALERT("ALERT", "แจ้งเตือน"),
     SURPRISED("SURPRISED", "ตกใจ / ว้าว"),
-    WAVING("WAVING", "โบกมือทักทาย");
+    WAVING("WAVING", "โบกมือทักทาย"),
+    DANCING("DANCING", "กำลังเต้นตามเพลง");
 
     companion object {
         fun from(
@@ -97,6 +98,7 @@ class AvatarAnimationController(private val animator: Animator) {
         // Semantic fallbacks for 6- or 7-clip Mixamo merged models
         val fallbacks = when (state) {
             AvatarAnimState.WAVING -> listOf("HAPPY", "AGREE", "SPEAKING", "IDLE")
+            AvatarAnimState.DANCING -> listOf("MUSIC", "HAPPY", "LISTENING", "IDLE")
             AvatarAnimState.SURPRISED -> listOf("ALERT", "POINT", "HAPPY", "IDLE")
             AvatarAnimState.CURIOUS -> listOf("THINKING", "STANDING", "LISTENING", "IDLE")
             AvatarAnimState.SPEAKING -> listOf("TALK", "HAPPY", "AGREE", "IDLE")

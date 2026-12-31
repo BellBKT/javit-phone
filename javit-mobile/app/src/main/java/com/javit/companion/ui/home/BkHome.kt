@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.javit.companion.core.ai.LiveConnectionState
+import com.javit.companion.core.scheduler.BkTimerAlarmHelper
 import com.javit.companion.core.web.LiveHudCard
 import com.javit.companion.launcher.AppEntry
 import com.javit.companion.launcher.installedApps
@@ -116,6 +117,18 @@ fun BkHome(
     val homeWeather by vm.homeWeatherBadge.collectAsState()
     val satPeers by vm.satellitePeers.collectAsState()
     val smartState by vm.smartHome.state.collectAsState()
+    val musicState by vm.musicState.collectAsState()
+    val ambientState by vm.ambientState.collectAsState()
+    val activeTimers by vm.activeTimers.collectAsState()
+    val ringingAlert by vm.ringingAlert.collectAsState()
+    var timerTickNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(activeTimers.isNotEmpty(), ambientState.sleepEndMs) {
+        if (activeTimers.isEmpty() && ambientState.sleepEndMs <= 0L) return@LaunchedEffect
+        while (true) {
+            timerTickNowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
     val favoritePkgs by vm.favoritePackages.collectAsState()
     val reloadKey by vm.modelReloadKey.collectAsState()
     val avatars by vm.avatars.collectAsState()
@@ -233,12 +246,14 @@ fun BkHome(
         busy || isLiveConnecting -> AvatarAnimState.THINKING
         stableListening -> AvatarAnimState.LISTENING
         transientPose != null -> transientPose!!
+        musicState.playing || ambientState.active -> AvatarAnimState.DANCING
         else -> AvatarAnimState.from(device, boardTalking, boardSpeaking)
     }
 
     val accent = when {
         liveSpeaking -> pal.secondary
         busy || isLiveConnecting -> BkColors.Amber
+        musicState.playing -> Color(0xFFFF4FD8)
         isLiveReady -> BkColors.Emerald
         standbyArmed -> pal.primary
         else -> pal.primary
@@ -247,6 +262,8 @@ fun BkHome(
         liveSpeaking -> "SPEAKING 24KHZ"
         busy -> "ANALYZING TOOLS"
         isLiveConnecting -> "CONNECTING LIVE"
+        musicState.playing -> "MUSIC // YOUTUBE"
+        ambientState.active -> "AMBIENT // ${ambientState.kind.id.uppercase()}"
         isLiveReady -> "LIVE // ${liveModel.removePrefix("gemini-").uppercase()}"
         standbyArmed -> "STANDBY GATE (ZERO QUOTA)"
         else -> "STANDBY"
@@ -639,6 +656,22 @@ fun BkHome(
                         )
                     }
                 }
+                if (activeTimers.isNotEmpty()) {
+                    val nearest = activeTimers.minByOrNull { it.fireAtMs }
+                    if (nearest != null) {
+                        val remStr = BkTimerAlarmHelper.formatCountdown(nearest.remainingSec(timerTickNowMs))
+                        item {
+                            HudPill(
+                                text = "⏱ $remStr ${nearest.label.take(10)}",
+                                icon = Icons.Default.Timer,
+                                accent = BkColors.Amber,
+                                active = true,
+                                glassAlpha = glassAlpha,
+                                onClick = { vm.cancelTimer(nearest.id) }
+                            )
+                        }
+                    }
+                }
                 if (onlineSats > 0) {
                     item {
                         HudPill(
@@ -688,6 +721,92 @@ fun BkHome(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
+            // Active Alarm / Timer Ringing Banner (1-tap dismiss)
+            if (ringingAlert != null) {
+                Surface(
+                    color = Color(0xF02B0B14),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, BkColors.Crimson),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            ringingAlert ?: "",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = { vm.dismissRingingAlert() },
+                            colors = ButtonDefaults.buttonColors(containerColor = BkColors.Crimson),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("ปิดเสียงเตือน", fontSize = 11.sp, color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            // Lazy YouTube Mini Player + Neon Audio Visualizer (0 MB RAM when closed!)
+            if (musicState.currentTrack != null) {
+                BkYouTubeMiniPlayer(
+                    state = musicState,
+                    accent = accent,
+                    onTogglePlayPause = { vm.toggleYouTubePlayPause() },
+                    onNext = { vm.nextYouTubeTrack() },
+                    onToggleExpand = { vm.toggleYouTubeExpanded() },
+                    onClose = { vm.closeYouTubePlayer() },
+                    onTrackEnded = { vm.nextYouTubeTrack() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Active Offline Ambient Sound Bar (Rain / Ocean / Brown / Lo-Fi)
+            if (ambientState.active) {
+                val sleepRem = if (ambientState.sleepEndMs > 0L) {
+                    val s = ((ambientState.sleepEndMs - timerTickNowMs) / 1000L).toInt().coerceAtLeast(0)
+                    " · ปิดใน ${BkTimerAlarmHelper.formatCountdown(s)}"
+                } else ""
+                Surface(
+                    color = Color(0xE8041226),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, BkColors.Cyan.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BkNeonMusicVisualizer(
+                            active = true,
+                            accent = BkColors.Cyan,
+                            barCount = 6,
+                            modifier = Modifier.width(34.dp).height(20.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${ambientState.kind.labelTh} (${if (ambientState.toSatellites) "บอร์ดรอง" else "มือถือ"})$sleepRem",
+                                color = BkColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text("เสียงธรรมชาติออฟไลน์ 24kHz · ไม่มีโฆษณา", color = BkColors.Cyan, fontSize = 9.sp)
+                        }
+                        IconButton(onClick = { vm.stopAmbientSound() }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "ปิดเสียง", tint = BkColors.Crimson, modifier = Modifier.size(17.dp))
+                        }
+                    }
+                }
+            }
+
             // Floating Holographic Data Card (Weather / Oil / Gold / News / Sentry) — auto-dismisses smoothly!
             androidx.compose.animation.AnimatedVisibility(
                 visible = liveCard != null,

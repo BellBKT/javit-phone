@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.javit.companion.core.ai.LiveConnectionState
+import com.javit.companion.core.scheduler.BkTimerAlarmHelper
 import com.javit.companion.launcher.readPhoneTelemetry
 import com.javit.companion.ui.theme.BkColors
 import com.javit.companion.ui.theme.LocalBkPalette
@@ -197,6 +198,29 @@ fun BkNightStandScreen(
                         Icon(Icons.Default.Sensors, contentDescription = null, tint = dimAccent, modifier = Modifier.size(16.dp))
                         Text("SAT $onlineSats", color = dimAccent, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     }
+                }
+            }
+
+            val activeTimers by vm.activeTimers.collectAsState()
+            val nextAlarm = remember(settings.alarmsJson) {
+                BkTimerAlarmHelper.parseAlarmsJson(settings.alarmsJson).firstOrNull { it.enabled }
+            }
+            if (activeTimers.isNotEmpty() || nextAlarm != null) {
+                val badgeText = when {
+                    activeTimers.isNotEmpty() -> {
+                        val t = activeTimers.minByOrNull { it.fireAtMs }!!
+                        "⏱ ${BkTimerAlarmHelper.formatCountdown(t.remainingSec())} (${t.label})"
+                    }
+                    nextAlarm != null -> "⏰ ปลุก ${nextAlarm.timeText} (${nextAlarm.label})"
+                    else -> ""
+                }
+                if (badgeText.isNotEmpty()) {
+                    Text(
+                        badgeText,
+                        color = BkColors.Amber.copy(alpha = 0.65f),
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
 

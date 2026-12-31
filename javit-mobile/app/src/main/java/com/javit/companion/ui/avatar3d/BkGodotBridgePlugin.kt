@@ -93,6 +93,9 @@ object BkGodotBridge {
         lastMetricsAtMs = System.currentTimeMillis()
     }
 
+    /** True while Godot stage is actively visible on Home (false on Night Stand / sub-screens where 4 FPS is intentional). */
+    fun isStageActive(): Boolean = synchronized(lock) { current.active }
+
     /** True when Godot is initialized and expected to be actively animating on Home, yet hasn't ticked for >5.5s. */
     fun isStageStalled(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!godotReady.get()) return false

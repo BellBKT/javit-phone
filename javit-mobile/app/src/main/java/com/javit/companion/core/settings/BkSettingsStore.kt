@@ -63,7 +63,11 @@ data class BkSettings(
     val satelliteRoomsJson: String = "{}",      // IP -> Room name map for Room-Aware AI & Smart Home
     val satelliteBroadcastAlerts: Boolean = true, // Broadcast routines, reminders & price alerts to all satellites
     val offlineTtsEngine: String = "capy_male", // capy_male | capy_female | android (offline/fallback & broadcast TTS)
-    val liveIdleSleepSec: Int = 30              // Auto-sleep Gemini Live back to Standby after silence (0=off, 20/30/60s)
+    val liveIdleSleepSec: Int = 30,             // Auto-sleep Gemini Live back to Standby after silence (0=off, 20/30/60s)
+    val dndEnabled: Boolean = true,             // Silence non-urgent market/broadcast alerts during sleep hours
+    val dndStartHour: Int = 23,                 // DND start hour (0..23)
+    val dndEndHour: Int = 6,                    // DND end hour (0..23)
+    val alarmsJson: String = "[]"               // Persisted JSON list of BkClockAlarm
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -104,7 +108,9 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         marketRefreshMin = raw.marketRefreshMin.coerceIn(1, 60),
         offlineTtsEngine = raw.offlineTtsEngine.trim().lowercase()
             .takeIf { it in setOf("capy_male", "capy_female", "android") } ?: "capy_male",
-        liveIdleSleepSec = raw.liveIdleSleepSec.coerceIn(0, 180)
+        liveIdleSleepSec = raw.liveIdleSleepSec.coerceIn(0, 180),
+        dndStartHour = raw.dndStartHour.coerceIn(0, 23),
+        dndEndHour = raw.dndEndHour.coerceIn(0, 23)
     )
 
     private fun loadUnlocked(): BkSettings {
@@ -169,7 +175,11 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     satelliteRoomsJson = o.optString("satelliteRoomsJson", "{}"),
                     satelliteBroadcastAlerts = o.optBoolean("satelliteBroadcastAlerts", true),
                     offlineTtsEngine = o.optString("offlineTtsEngine", "capy_male"),
-                    liveIdleSleepSec = o.optInt("liveIdleSleepSec", 30)
+                    liveIdleSleepSec = o.optInt("liveIdleSleepSec", 30),
+                    dndEnabled = o.optBoolean("dndEnabled", true),
+                    dndStartHour = o.optInt("dndStartHour", 23),
+                    dndEndHour = o.optInt("dndEndHour", 6),
+                    alarmsJson = o.optString("alarmsJson", "[]")
                 )
             )
         } catch (_: Exception) {
@@ -229,6 +239,10 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("satelliteBroadcastAlerts", s.satelliteBroadcastAlerts)
             .put("offlineTtsEngine", s.offlineTtsEngine)
             .put("liveIdleSleepSec", s.liveIdleSleepSec)
+            .put("dndEnabled", s.dndEnabled)
+            .put("dndStartHour", s.dndStartHour)
+            .put("dndEndHour", s.dndEndHour)
+            .put("alarmsJson", s.alarmsJson)
         return store.writeText(o.toString())
     }
 

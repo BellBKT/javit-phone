@@ -237,6 +237,7 @@ fun JavitCompanionApp(
         }
     }
 
+    val musicState by vm.musicState.collectAsState()
     // Auto-Idle AMOLED Clock Screensaver & Auto-Night Stand Schedule on Phone Home!
     LaunchedEffect(
         activeScreen,
@@ -246,14 +247,15 @@ fun JavitCompanionApp(
         settings.phoneNightEndHour,
         visionActive,
         liveState,
-        liveSpeaking
+        liveSpeaking,
+        musicState.playing
     ) {
         if (activeScreen != BkScreen.Home) return@LaunchedEffect
         val autoEnabled = settings.phoneIdleClockSec > 0 || settings.phoneNightAuto
         if (!autoEnabled) return@LaunchedEffect
         while (true) {
             delay(2_000L)
-            if (visionActive || liveSpeaking || liveState == LiveConnectionState.READY || liveState == LiveConnectionState.CONNECTING) {
+            if (visionActive || liveSpeaking || musicState.playing || liveState == LiveConnectionState.READY || liveState == LiveConnectionState.CONNECTING) {
                 continue
             }
             val now = System.currentTimeMillis()
@@ -348,7 +350,7 @@ fun JavitCompanionApp(
                         },
                         actions = {
                             if (activeScreen == BkScreen.System) {
-                                Text("v2.4.0", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
+                                Text("v2.5.0", fontSize = 11.sp, color = BkColors.Cyan, modifier = Modifier.padding(end = 14.dp))
                             }
                         }
                     )

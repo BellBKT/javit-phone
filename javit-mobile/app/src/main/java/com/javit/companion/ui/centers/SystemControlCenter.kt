@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.javit.companion.core.audio.CapyNanoTtsEngine
 import com.javit.companion.core.flasher.BkEspFlasher
+import com.javit.companion.core.media.AmbientSoundKind
+import com.javit.companion.core.scheduler.BkTimerAlarmHelper
 import com.javit.companion.core.hardware.BkIrBlaster
 import com.javit.companion.core.hardware.BkIrStore
 import com.javit.companion.core.hardware.CustomIrButton
@@ -312,7 +314,7 @@ fun SystemControlCenter(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ศูนย์ควบคุม BK v2.4.0", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("ศูนย์ควบคุม BK v2.5.0", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text("แตะไอคอนเพื่อตั้งค่า", color = BkColors.TextSecondary, fontSize = 11.sp)
                 }
 
@@ -950,6 +952,121 @@ private fun VoiceWakeSettingsPage(
             )
         }
     }
+
+    // v2.5.0: Quick Media (YouTube + Offline Ambient + Alarms + Morning Briefing) Card
+    val musicState by vm.musicState.collectAsState()
+    val ambientState by vm.ambientState.collectAsState()
+    val savedAlarms = remember(settings.alarmsJson) { BkTimerAlarmHelper.parseAlarmsJson(settings.alarmsJson) }
+    var ytQuery by remember { mutableStateOf("") }
+    var ambientToSat by remember { mutableStateOf(false) }
+
+    BkHudCard(active = musicState.playing || ambientState.active, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeader(Icons.Default.MusicNote, "เพลง YouTube · เสียงกล่อมนอน · นาฬิกาปลุก · สรุปเช้า", Color(0xFFFF4FD8))
+
+            // Quick YouTube search & play
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = ytQuery,
+                    onValueChange = { ytQuery = it },
+                    label = { Text("ค้นหาเพลง YouTube", fontSize = 11.sp) },
+                    placeholder = { Text("เช่น ก้อนหินละเมอ หรือ Lofi", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val q = ytQuery.trim().ifBlank { "เพลงไทยฟังสบายๆ" }
+                        vm.playYouTubeByQuery(q)
+                        vm.actionBus.goHome()
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            // Offline 24kHz Ambient sounds (Phone or Satellites!)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("เสียงธรรมชาติกล่อมนอน (ออฟไลน์ 30 วิ/30 นาที):", fontSize = 11.sp, color = BkColors.TextSecondary)
+                FilterChip(
+                    selected = ambientToSat,
+                    onClick = { ambientToSat = !ambientToSat },
+                    label = { Text(if (ambientToSat) "ออกบอร์ดรอง" else "ออกมือถือ", fontSize = 10.sp) }
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    AmbientSoundKind.RAIN to "🌧️ ฝนตก",
+                    AmbientSoundKind.OCEAN to "🌊 ทะเล",
+                    AmbientSoundKind.LOFI_PAD to "🎧 Lo-Fi"
+                ).forEach { (kind, label) ->
+                    val on = ambientState.active && ambientState.kind == kind
+                    FilterChip(
+                        selected = on,
+                        onClick = {
+                            if (on) vm.stopAmbientSound()
+                            else vm.startAmbientSound(kind, sleepMinutes = 30, toSatellites = ambientToSat)
+                        },
+                        label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = BkColors.Border)
+
+            // Alarms & Morning Briefing quick actions
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { vm.triggerMorningBriefingNow(alsoBroadcast = false) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp), tint = BkColors.Amber)
+                    Spacer(Modifier.width(4.dp))
+                    Text("สรุปตอนเช้า", fontSize = 11.sp, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { vm.setCountdownTimer(60, "ทดสอบจับเวลา") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp), tint = BkColors.Cyan)
+                    Spacer(Modifier.width(4.dp))
+                    Text("จับเวลา 1 นาที", fontSize = 11.sp, maxLines = 1)
+                }
+            }
+
+            if (savedAlarms.isNotEmpty()) {
+                Text("นาฬิกาปลุกที่ตั้งไว้ (${savedAlarms.size}):", fontSize = 11.sp, color = BkColors.TextSecondary)
+                savedAlarms.forEach { al ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "⏰ ${al.timeText} น. · ${al.label}${if (al.daily) " (ทุกวัน)" else ""}",
+                                fontSize = 12.sp,
+                                color = BkColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Switch(checked = al.enabled, onCheckedChange = { vm.toggleClockAlarm(al.id, it) })
+                        IconButton(onClick = { vm.deleteClockAlarm(al.id) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "ลบ", tint = BkColors.Crimson, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    "สั่งด้วยเสียงได้เลย เช่น \"ปลุก 6 โมงครึ่ง\", \"อีก 10 นาทีเตือนปิดแก๊ส\", \"เปิดเพลง...\" หรือ \"สวัสดีตอนเช้า\"",
+                    fontSize = 10.sp,
+                    color = BkColors.TextSecondary
+                )
+            }
+        }
+    }
 }
 
 // =========================================================================
@@ -1332,6 +1449,71 @@ private fun HudCameraSettingsPage(
                     onValueChange = { v -> vm.updateSettings { it.copy(phoneNightBrightnessPct = v.roundToInt()) } },
                     valueRange = 5f..60f
                 )
+            }
+
+            HorizontalDivider(color = BkColors.Border)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("โหมดห้ามรบกวนตอนนอน (Do Not Disturb)", color = BkColors.Cyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (settings.dndEnabled) "ปิดเสียงเตือนราคาทอง/ประกาศช่วง ${"%02d".format(settings.dndStartHour)}:00 – ${"%02d".format(settings.dndEndHour)}:00 น. (นาฬิกาปลุกยังดังปกติ)"
+                        else "ปิดอยู่ (แจ้งเตือนออกเสียงได้ตลอด 24 ชม.)",
+                        fontSize = 10.sp,
+                        color = BkColors.TextSecondary
+                    )
+                }
+                Switch(
+                    checked = settings.dndEnabled,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(dndEnabled = on) } }
+                )
+            }
+            if (settings.dndEnabled) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(color = Color(0xFF071A34), shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(dndStartHour = (it.dndStartHour + 23) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Remove, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("เริ่มเงียบ", fontSize = 9.sp, color = BkColors.TextSecondary)
+                                Text("${"%02d".format(settings.dndStartHour)}:00", fontSize = 12.sp, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(dndStartHour = (it.dndStartHour + 1) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Add, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                        }
+                    }
+                    Surface(color = Color(0xFF071A34), shape = RoundedCornerShape(8.dp), modifier = Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(dndEndHour = (it.dndEndHour + 23) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Remove, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("สิ้นสุดเงียบ", fontSize = 9.sp, color = BkColors.TextSecondary)
+                                Text("${"%02d".format(settings.dndEndHour)}:00", fontSize = 12.sp, color = BkColors.TextPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                            IconButton(
+                                onClick = { vm.updateSettings { it.copy(dndEndHour = (it.dndEndHour + 1) % 24) } },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Default.Add, contentDescription = null, tint = BkColors.Cyan, modifier = Modifier.size(16.dp)) }
+                        }
+                    }
+                }
             }
         }
     }

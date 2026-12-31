@@ -43,9 +43,16 @@ import com.javit.companion.core.log.BkEventLog
 import com.javit.companion.core.log.BkTelemetryLogPolicy
 import com.javit.companion.core.market.BkMarketClient
 import com.javit.companion.core.market.MarketPriceAlert
+import com.javit.companion.core.media.AmbientSoundKind
+import com.javit.companion.core.media.BkAmbientAudioEngine
+import com.javit.companion.core.media.BkYouTubeSearch
+import com.javit.companion.core.media.YouTubeTrack
 import com.javit.companion.core.memory.BkMemoryStore
 import com.javit.companion.core.routines.BkRoutine
 import com.javit.companion.core.routines.BkRoutineStore
+import com.javit.companion.core.scheduler.BkClockAlarm
+import com.javit.companion.core.scheduler.BkCountdownTimer
+import com.javit.companion.core.scheduler.BkTimerAlarmHelper
 import com.javit.companion.core.satellite.RemoteReleaseInfo
 import com.javit.companion.core.satellite.SatelliteBoardConfig
 import com.javit.companion.core.satellite.SatelliteHub
@@ -89,6 +96,7 @@ import com.javit.companion.ui.avatar3d.AvatarTuning
 import com.javit.companion.ui.avatar3d.BkAvatarCatalog
 import com.javit.companion.ui.avatar3d.BkAvatarEntry
 import com.javit.companion.ui.avatar3d.BkGodotBridge
+import com.javit.companion.ui.home.BkMusicPlayerState
 import com.javit.companion.ui.nav.BkScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -336,7 +344,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             cameraVisionTool(),
             avatarControlTool(),
             priceAlertTool(),
-            broadcastSatellitesTool()
+            broadcastSatellitesTool(),
+            youtubeMusicTool(),
+            ambientSoundTool(),
+            timerAlarmTool(),
+            morningBriefingTool()
         ) + webTools.allTools() + memoryStore.tools() + tasksStore.tools() + routineStore.tools()
     }
     private val toolsByName: Map<String, Tool> by lazy { allTools.associateBy { it.name } }
@@ -388,12 +400,20 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         onProximityHandWave()
     }
 
-    // ---- Live Market (Gold + Stocks + Crypto), Offline Capy Nano TTS v0.3 & Satellite Broadcaster ----
+    // ---- Live Market (Gold + Stocks + Crypto), Offline Capy Nano TTS v0.3, Media & Timers ----
     val marketClient = BkMarketClient()
     val marketSnapshot = marketClient.snapshot
     val marketLoading = marketClient.loading
     val capyTts = CapyNanoTtsEngine(application, eventLog)
     private val ttsBroadcaster = SatelliteTtsBroadcaster(application, capyTts)
+    val ambientAudio = BkAmbientAudioEngine { pcm -> satelliteHub.broadcastSpeaker24k(pcm) }
+    val ambientState = ambientAudio.state
+    private val _musicState = MutableStateFlow(BkMusicPlayerState())
+    val musicState = _musicState.asStateFlow()
+    private val _activeTimers = MutableStateFlow<List<BkCountdownTimer>>(emptyList())
+    val activeTimers = _activeTimers.asStateFlow()
+    private val _ringingAlert = MutableStateFlow<String?>(null)
+    val ringingAlert = _ringingAlert.asStateFlow()
     @Volatile
     private var lastLiveActivityMs: Long = 0L
 
@@ -411,7 +431,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.4.0")
+                .put("version", "2.5.0")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -420,6 +440,9 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 .put("standbyGate", liveAudio.standbyArmed.value)
                 .put("offlineTts", _settings.value.offlineTtsEngine)
                 .put("liveIdleSleepSec", _settings.value.liveIdleSleepSec)
+                .put("dndEnabled", _settings.value.dndEnabled)
+                .put("musicPlaying", _musicState.value.playing || ambientState.value.active)
+                .put("activeTimers", _activeTimers.value.size)
         }
     )
     val webStudioRunning = webStudio.running
@@ -540,6 +563,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             "- camera_vision: เปิด/ปิดกล้องสดให้คุณมองเห็นภาพ (vision_on/vision_off/flip) หรือเปิดโหมดเฝ้าบ้าน (sentry_on/sentry_off)\n" +
             "- control_avatar: เปลี่ยนหุ่น 3D บนหน้าจอ (switch: 'bk','gundam','arcee','next') หรือสั่งหุ่นทำท่าพิเศษ (gesture: 'wave','powerup','nod','curious','spin','scan')\n" +
             "- run_routine / manage_routine: สั่งรันหรือสร้าง Routine บ้านอัจฉริยะ (เช่น 'เข้านอน', 'กลับบ้าน', 'ออกจากบ้าน') และตั้งเวลาประจำวัน\n" +
+            "- play_youtube_music: เปิดเพลง/คลิปจาก YouTube ในตัวแอป BK (action: 'play'/'pause'/'resume'/'next'/'stop', query: ชื่อเพลงหรือนักร้อง)\n" +
+            "- ambient_sound: เปิดเสียงธรรมชาติกล่อมนอนออฟไลน์ 24kHz (sound: 'rain'/'ocean'/'brown'/'lofi', sleep_minutes, to_satellites: true ถ้าสั่งให้ออกบอร์ดรอง)\n" +
+            "- timer_alarm: ตั้งเวลานับถอยหลัง (set_timer) หรือตั้งนาฬิกาปลุก (set_alarm) พร้อมแจ้งเตือนออกเสียงทุกห้อง (เช่น 'อีก 10 นาทีเตือนปิดแก๊ส' หรือ 'ปลุก 6 โมงครึ่ง')\n" +
+            "- morning_briefing: รายงานสรุปตอนเช้าแบบ J.A.R.V.I.S. (อากาศสด + ทอง 96.5% + หุ้น + น้ำมัน + ข่าวเด่น 3 เรื่อง) เมื่อผู้ใช้ทักตอนเช้าหรือขอสรุปข่าวประจำวัน\n" +
             "- save_memory / recall_memory / add_task / set_reminder / list_tasks\n" +
             "- open_app / open_screen ('smart_home','memory','tasks','apps','chat','system','night_stand','home') / go_home\n" +
             "- $tuyaHint$memBlock"
@@ -555,6 +582,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
         val s = _settings.value
         _notice.value = ""
+        pauseMediaForVoiceTurn()
         _wakeEnabled.value = withPhoneMic
         _wakeStatusText.value = "กำลังเชื่อม Gemini 4 Live..."
 
@@ -1238,6 +1266,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 if (actionBus.screen.value == BkScreen.NightStand) {
                     actionBus.goHome()
                 }
+                pauseMediaForVoiceTurn()
                 // ALWAYS mute phone mic & disarm phone Standby VAD when a satellite takes the turn!
                 // Otherwise an already-open phone mic hears the satellite speaker -> infinite echo loop!
                 liveAudio.setStandbyGate(false)
@@ -1555,7 +1584,15 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.4.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.5.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+
+        // 1-second lightweight Timer & Clock Alarm watcher (0% overhead when empty)
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(1_000L)
+                checkTimersAndAlarmsTick()
+            }
+        }
 
         // Warm up Capy Nano TTS v0.3 silently in background if selected so first offline reply is instant (~30ms)
         viewModelScope.launch(Dispatchers.IO) {
@@ -1615,7 +1652,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                         freeRamGb = tel.freeRamGb,
                         batteryPct = tel.batteryPct,
                         wifiConnected = tel.wifiConnected,
-                        godotActive = godotOn
+                        godotActive = godotOn && BkGodotBridge.isStageActive()
                     )
                     for (ev in events) {
                         eventLog.append(ev.level, ev.tag, ev.message)
@@ -2022,9 +2059,20 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 val msg = "แจ้งเตือนราคา $symName ตอนนี้$dirTh $priceStr แล้วครับ"
                 eventLog.info("MARKET", "Alert triggered: ${alert.symbol} ${alert.operator} ${alert.target} (cur=$curPrice)")
                 _notice.value = msg
-                if (_settings.value.autoSpeak) audio.voice.speak(msg)
-                if (_settings.value.satelliteBroadcastAlerts) {
-                    broadcastAnnouncementToSatellites(msg)
+                val curHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                val inDnd = BkTimerAlarmHelper.isInDndWindow(
+                    curHour,
+                    cfg.dndEnabled,
+                    cfg.dndStartHour,
+                    cfg.dndEndHour
+                )
+                if (inDnd) {
+                    eventLog.info("DND", "Suppressed market alert speech during sleep window ($curHour:00)")
+                } else {
+                    if (_settings.value.autoSpeak) audio.speakNow(msg)
+                    if (_settings.value.satelliteBroadcastAlerts) {
+                        broadcastAnnouncementToSatellites(msg)
+                    }
                 }
             }
         }
@@ -2152,6 +2200,526 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---- v2.5.0: YouTube Mini Player, Offline Ambient Audio, Timers/Alarms & Morning Briefing ----
+    private fun pauseMediaForVoiceTurn() {
+        val m = _musicState.value
+        if (m.currentTrack != null && m.playing) {
+            _musicState.value = m.copy(
+                playing = false,
+                pausedForVoice = true,
+                commandSeq = m.commandSeq + 1L,
+                commandType = "pause"
+            )
+        }
+        if (ambientState.value.active) {
+            ambientAudio.stop()
+        }
+    }
+
+    fun playYouTubeByQuery(query: String, onDone: ((YouTubeTrack?) -> Unit)? = null) {
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            onDone?.invoke(null)
+            return
+        }
+        _notice.value = "กำลังค้นหาเพลง \"$clean\" บน YouTube..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val tracks = BkYouTubeSearch.search(clean, limit = 6)
+            if (tracks.isEmpty()) {
+                _notice.value = "ไม่พบเพลง \"$clean\" บน YouTube"
+                eventLog.warn("MUSIC", "YouTube search empty: $clean")
+                onDone?.invoke(null)
+                return@launch
+            }
+            val first = tracks.first()
+            ambientAudio.stop()
+            val cur = _musicState.value
+            _musicState.value = BkMusicPlayerState(
+                currentTrack = first,
+                queue = tracks,
+                queueIndex = 0,
+                playing = true,
+                expanded = cur.expanded,
+                pausedForVoice = false,
+                statusText = first.title,
+                commandSeq = cur.commandSeq + 1L,
+                commandType = "play"
+            )
+            if (actionBus.screen.value == BkScreen.NightStand) {
+                actionBus.goHome()
+            }
+            _notice.value = "🎵 กำลังเล่น: ${first.title}"
+            eventLog.info("MUSIC", "YouTube play id=${first.videoId} title=${first.title.take(48)}")
+            onDone?.invoke(first)
+        }
+    }
+
+    fun toggleYouTubePlayPause() {
+        val cur = _musicState.value
+        if (cur.currentTrack == null) return
+        val nextPlay = !cur.playing
+        _musicState.value = cur.copy(
+            playing = nextPlay,
+            pausedForVoice = false,
+            commandSeq = cur.commandSeq + 1L,
+            commandType = if (nextPlay) "play" else "pause"
+        )
+    }
+
+    fun setYouTubePlaying(play: Boolean) {
+        val cur = _musicState.value
+        if (cur.currentTrack == null) return
+        _musicState.value = cur.copy(
+            playing = play,
+            pausedForVoice = false,
+            commandSeq = cur.commandSeq + 1L,
+            commandType = if (play) "play" else "pause"
+        )
+    }
+
+    fun nextYouTubeTrack() {
+        val cur = _musicState.value
+        if (cur.queue.size <= 1) return
+        val nextIdx = (cur.queueIndex + 1) % cur.queue.size
+        val nextTrack = cur.queue[nextIdx]
+        _musicState.value = cur.copy(
+            currentTrack = nextTrack,
+            queueIndex = nextIdx,
+            playing = true,
+            pausedForVoice = false,
+            statusText = nextTrack.title,
+            commandSeq = cur.commandSeq + 1L,
+            commandType = "play"
+        )
+        eventLog.info("MUSIC", "YouTube next id=${nextTrack.videoId} title=${nextTrack.title.take(48)}")
+    }
+
+    fun toggleYouTubeExpanded() {
+        val cur = _musicState.value
+        if (cur.currentTrack == null) return
+        _musicState.value = cur.copy(expanded = !cur.expanded)
+    }
+
+    fun closeYouTubePlayer() {
+        val cur = _musicState.value
+        if (cur.currentTrack != null) {
+            eventLog.info("MUSIC", "YouTube player closed")
+        }
+        _musicState.value = BkMusicPlayerState()
+    }
+
+    fun startAmbientSound(kind: AmbientSoundKind, sleepMinutes: Int = 30, toSatellites: Boolean = false) {
+        closeYouTubePlayer()
+        ambientAudio.start(kind = kind, sleepMinutes = sleepMinutes, toSatellites = toSatellites)
+        val dst = if (toSatellites) "บอร์ดรอง" else "มือถือ"
+        val sleepStr = if (sleepMinutes > 0) " (ปิดเองใน $sleepMinutes นาที)" else ""
+        _notice.value = "🌧️ เปิด${kind.labelTh} ออก$dst$sleepStr"
+        eventLog.info("AMBIENT", "Started ${kind.id} sleepMin=$sleepMinutes sat=$toSatellites")
+    }
+
+    fun stopAmbientSound() {
+        ambientAudio.stop()
+        _notice.value = "ปิดเสียงบรรยากาศแล้ว"
+    }
+
+    fun setCountdownTimer(totalSeconds: Int, label: String = "จับเวลา"): BkCountdownTimer {
+        val sec = totalSeconds.coerceIn(5, 86_400)
+        val cleanLabel = label.trim().ifBlank { "จับเวลา" }
+        val timer = BkCountdownTimer(
+            id = "tm_${System.currentTimeMillis()}",
+            label = cleanLabel,
+            durationSec = sec,
+            fireAtMs = System.currentTimeMillis() + sec * 1000L
+        )
+        _activeTimers.value = _activeTimers.value + timer
+        _notice.value = "⏰ ตั้งเวลา \"$cleanLabel\" อีก ${BkTimerAlarmHelper.formatDurationThai(sec)}"
+        eventLog.info("TIMER", "Set timer '$cleanLabel' ${sec}s")
+        return timer
+    }
+
+    fun cancelTimer(id: String) {
+        _activeTimers.value = _activeTimers.value.filterNot { it.id == id }
+    }
+
+    fun cancelAllTimers() {
+        _activeTimers.value = emptyList()
+        _notice.value = "ยกเลิกตัวจับเวลาทั้งหมดแล้ว"
+    }
+
+    fun addClockAlarm(hour: Int, minute: Int, label: String = "นาฬิกาปลุก", daily: Boolean = false): BkClockAlarm {
+        val alarm = BkClockAlarm(
+            id = "al_${System.currentTimeMillis()}",
+            hour = hour.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            label = label.trim().ifBlank { "นาฬิกาปลุก" },
+            enabled = true,
+            daily = daily
+        )
+        val list = BkTimerAlarmHelper.parseAlarmsJson(_settings.value.alarmsJson) + alarm
+        updateSettings { it.copy(alarmsJson = BkTimerAlarmHelper.encodeAlarmsJson(list)) }
+        _notice.value = "⏰ ตั้งปลุก ${alarm.timeText} น. (${alarm.label})"
+        eventLog.info("ALARM", "Added alarm ${alarm.timeText} daily=$daily label=${alarm.label}")
+        return alarm
+    }
+
+    fun toggleClockAlarm(id: String, enabled: Boolean) {
+        val list = BkTimerAlarmHelper.parseAlarmsJson(_settings.value.alarmsJson)
+            .map { if (it.id == id) it.copy(enabled = enabled) else it }
+        updateSettings { it.copy(alarmsJson = BkTimerAlarmHelper.encodeAlarmsJson(list)) }
+    }
+
+    fun deleteClockAlarm(id: String) {
+        val list = BkTimerAlarmHelper.parseAlarmsJson(_settings.value.alarmsJson).filterNot { it.id == id }
+        updateSettings { it.copy(alarmsJson = BkTimerAlarmHelper.encodeAlarmsJson(list)) }
+    }
+
+    fun dismissRingingAlert() {
+        _ringingAlert.value = null
+        capyTts.stopPlayback()
+    }
+
+    private fun checkTimersAndAlarmsTick() {
+        val nowMs = System.currentTimeMillis()
+        // 1. Check Countdown Timers
+        val curTimers = _activeTimers.value
+        if (curTimers.isNotEmpty()) {
+            val expired = curTimers.filter { it.fireAtMs <= nowMs }
+            if (expired.isNotEmpty()) {
+                _activeTimers.value = curTimers.filter { it.fireAtMs > nowMs }
+                for (t in expired) {
+                    val durText = BkTimerAlarmHelper.formatDurationThai(t.durationSec)
+                    val msg = "ครบเวลา $durText แล้วครับ ${t.label}ครับ"
+                    fireTimerOrAlarmAnnouncement("⏰ ครบเวลา: ${t.label}", msg)
+                }
+            }
+        }
+        // 2. Check Persisted Clock Alarms
+        val alarms = BkTimerAlarmHelper.parseAlarmsJson(_settings.value.alarmsJson)
+        if (alarms.isNotEmpty()) {
+            val cal = java.util.Calendar.getInstance()
+            val curH = cal.get(java.util.Calendar.HOUR_OF_DAY)
+            val curM = cal.get(java.util.Calendar.MINUTE)
+            val today = BkTimerAlarmHelper.todayKey(cal)
+            var changed = false
+            val updated = alarms.map { a ->
+                if (a.enabled && a.hour == curH && a.minute == curM && a.lastFiredDayKey != today) {
+                    changed = true
+                    val spokenTime = if (a.minute == 0) "${a.hour} นาฬิกาตรง" else "${a.hour} นาฬิกา ${a.minute} นาที"
+                    val msg = "ได้เวลา $spokenTime แล้วครับ ${a.label}ครับ"
+                    fireTimerOrAlarmAnnouncement("⏰ นาฬิกาปลุก ${a.timeText} (${a.label})", msg)
+                    a.copy(
+                        enabled = a.daily,
+                        lastFiredDayKey = today
+                    )
+                } else {
+                    a
+                }
+            }
+            if (changed) {
+                updateSettings { it.copy(alarmsJson = BkTimerAlarmHelper.encodeAlarmsJson(updated)) }
+            }
+        }
+    }
+
+    private fun fireTimerOrAlarmAnnouncement(banner: String, spokenMsg: String) {
+        eventLog.info("ALARM", "Fired: $spokenMsg")
+        pauseMediaForVoiceTurn()
+        _ringingAlert.value = banner
+        _notice.value = banner
+        if (actionBus.screen.value == BkScreen.NightStand) {
+            actionBus.goHome()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val chime = BkTimerAlarmHelper.synthesizeBellChime24k()
+            runCatching { capyTts.playPcm24kOnPhoneBlocking(chime) }
+            if (_settings.value.satelliteBroadcastAlerts) {
+                runCatching { satelliteHub.broadcastSpeaker24k(chime) }
+            }
+            audio.speakNow(spokenMsg)
+            if (_settings.value.satelliteBroadcastAlerts) {
+                broadcastAnnouncementToSatellites(spokenMsg)
+            }
+        }
+    }
+
+    fun triggerMorningBriefingNow(alsoBroadcast: Boolean = false) {
+        _notice.value = "☀️ กำลังจัดทำรายงานสรุปตอนเช้า..."
+        viewModelScope.launch(Dispatchers.IO) {
+            val (summary, rows) = buildMorningBriefingSummary()
+            _liveCard.value = LiveHudCard(
+                kind = "NEWS",
+                tag = "MORNING BRIEFING",
+                title = "☀️ รายงานสรุปประจำวัน",
+                subtitle = _homeWeatherBadge.value.ifBlank { "J.A.R.V.I.S. Morning Briefing" },
+                rows = rows
+            )
+            appendMessage(ChatMessage(role = 'a', text = summary))
+            audio.speakNow(summary)
+            if (alsoBroadcast) {
+                broadcastAnnouncementToSatellites(summary)
+            }
+        }
+    }
+
+    private fun buildMorningBriefingSummary(): Pair<String, List<Pair<String, String>>> {
+        val parts = mutableListOf<String>()
+        val rows = mutableListOf<Pair<String, String>>()
+        val name = _settings.value.userName.ifBlank { "ครับ" }
+        parts += "สวัสดีตอนเช้า$name สรุปข้อมูลวันนี้"
+
+        // 1. Live GPS Weather
+        val wObj = runCatching { webTools.runWeather("") }.getOrNull()
+        val wNow = wObj?.optJSONObject("now")
+        val wTemp = wNow?.optDouble("temp_c", Double.NaN) ?: Double.NaN
+        val wLoc = wObj?.optString("location", "").orEmpty()
+        val wCond = wNow?.optString("condition", "").orEmpty()
+        if (!wTemp.isNaN()) {
+            val tStr = "${String.format(Locale.US, "%.0f", wTemp)}°C $wCond".trim()
+            parts += "อากาศที่ $wLoc ตอนนี้ ${String.format(Locale.US, "%.0f", wTemp)} องศา $wCond"
+            rows += "อากาศ ($wLoc)" to tStr
+        } else if (_homeWeatherBadge.value.isNotBlank()) {
+            parts += "สภาพอากาศ ${_homeWeatherBadge.value}"
+            rows += "อากาศ" to _homeWeatherBadge.value
+        }
+
+        // 2. Thai 96.5% Gold & Top Market Quotes
+        val snap = marketClient.snapshot.value ?: runCatching {
+            marketClient.refresh(_settings.value.marketSymbols).getOrNull()
+        }.getOrNull()
+        val gold = snap?.goldThaiBar965
+        if (gold != null && gold > 1000.0) {
+            val gStr = String.format(Locale.US, "%,.0f", gold)
+            parts += "ทองคำแท่งไทย 96.5 เปอร์เซ็นต์ ประมาณ $gStr บาท"
+            rows += "ทองคำไทย 96.5%" to "฿$gStr"
+        }
+        val btc = snap?.quotes?.firstOrNull { it.symbol.startsWith("BTC") }
+        if (btc != null) {
+            val dir = if (btc.changePct >= 0) "บวก" else "ลบ"
+            val pStr = String.format(Locale.US, "%,.0f", btc.price)
+            val cStr = String.format(Locale.US, "%+.1f%%", btc.changePct)
+            parts += "บิตคอยน์ $pStr ดอลลาร์ $dir ${String.format(Locale.US, "%.1f", kotlin.math.abs(btc.changePct))} เปอร์เซ็นต์"
+            rows += "Bitcoin (BTC)" to "$$pStr ($cStr)"
+        }
+
+        // 3. Oil Price (Bangchak prices array)
+        val oil = runCatching { webTools.runOilPrice() }.getOrNull()
+        val oilPrices = oil?.optJSONArray("prices")
+        var g95 = ""
+        var diesel = ""
+        if (oilPrices != null) {
+            for (i in 0 until oilPrices.length()) {
+                val item = oilPrices.optJSONObject(i) ?: continue
+                val n = item.optString("name", "").lowercase()
+                val p = item.optDouble("price_now", 0.0)
+                if (p <= 0.0) continue
+                if (g95.isEmpty() && n.contains("95") && n.contains("gasohol")) {
+                    g95 = String.format(Locale.US, "%.2f", p)
+                } else if (diesel.isEmpty() && n.contains("diesel") && !n.contains("premium")) {
+                    diesel = String.format(Locale.US, "%.2f", p)
+                }
+            }
+        }
+        if (g95.isNotBlank()) {
+            parts += "ราคาน้ำมัน แก๊สโซฮอล์ 95 อยู่ที่ $g95 บาท${if (diesel.isNotBlank()) " ดีเซล $diesel บาท" else ""}"
+            rows += "น้ำมัน (G95 / ดีเซล)" to "$g95 / ${diesel.ifBlank { "-" }} บ."
+        }
+
+        // 4. Top 3 Thai News Headlines
+        val news = runCatching { webTools.runNews("") }.getOrNull()
+        val arr = news?.optJSONArray("headlines")
+        if (arr != null && arr.length() > 0) {
+            val titles = (0 until minOf(3, arr.length())).mapNotNull { i ->
+                arr.optJSONObject(i)?.optString("title", "")?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            if (titles.isNotEmpty()) {
+                parts += "ข่าวเด่นวันนี้: ${titles.joinToString(" · ")}"
+                rows += "ข่าวเด่น" to titles.first().take(46)
+            }
+        }
+        return parts.joinToString(" ") to rows
+    }
+
+    private fun youtubeMusicTool(): Tool = Tool(
+        name = "play_youtube_music",
+        description = "ค้นหาและเปิดเพลงหรือคลิปจาก YouTube ในแอป BK พร้อมควบคุมการเล่น (play/pause/resume/next/stop)",
+        parameters = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put(
+                        "action",
+                        JSONObject()
+                            .put("type", "string")
+                            .put("enum", org.json.JSONArray(listOf("play", "pause", "resume", "next", "stop")))
+                            .put("description", "คำสั่งควบคุมเพลง YouTube")
+                    )
+                    .put("query", JSONObject().put("type", "string").put("description", "ชื่อเพลงหรือศิลปินสำหรับ action=play"))
+            )
+            .put("required", org.json.JSONArray(listOf("action")))
+    ) { args ->
+        val action = args.optString("action", "play").trim().lowercase()
+        val query = args.optString("query", "").trim()
+        when (action) {
+            "play" -> {
+                if (query.isEmpty()) {
+                    JSONObject().put("error", "กรุณาระบุชื่อเพลง")
+                } else {
+                    val tracks = BkYouTubeSearch.search(query, limit = 6)
+                    if (tracks.isEmpty()) {
+                        JSONObject().put("ok", false).put("error", "ไม่พบเพลง $query บน YouTube")
+                    } else {
+                        val first = tracks.first()
+                        ambientAudio.stop()
+                        val cur = _musicState.value
+                        _musicState.value = BkMusicPlayerState(
+                            currentTrack = first,
+                            queue = tracks,
+                            queueIndex = 0,
+                            playing = true,
+                            expanded = cur.expanded,
+                            pausedForVoice = false,
+                            statusText = first.title,
+                            commandSeq = cur.commandSeq + 1L,
+                            commandType = "play"
+                        )
+                        if (actionBus.screen.value == BkScreen.NightStand) {
+                            actionBus.goHome()
+                        }
+                        eventLog.info("MUSIC", "AI YouTube play id=${first.videoId} title=${first.title.take(48)}")
+                        JSONObject()
+                            .put("ok", true)
+                            .put("videoId", first.videoId)
+                            .put("title", first.title)
+                            .put("channel", first.channel)
+                            .put("queueSize", tracks.size)
+                    }
+                }
+            }
+            "pause" -> {
+                setYouTubePlaying(false)
+                JSONObject().put("ok", true).put("state", "paused")
+            }
+            "resume" -> {
+                setYouTubePlaying(true)
+                JSONObject().put("ok", true).put("state", "playing")
+            }
+            "next" -> {
+                nextYouTubeTrack()
+                JSONObject().put("ok", true).put("title", _musicState.value.currentTrack?.title.orEmpty())
+            }
+            "stop" -> {
+                closeYouTubePlayer()
+                JSONObject().put("ok", true).put("state", "stopped")
+            }
+            else -> JSONObject().put("error", "unknown action $action")
+        }
+    }
+
+    private fun ambientSoundTool(): Tool = Tool(
+        name = "ambient_sound",
+        description = "เปิดหรือปิดเสียงธรรมชาติกล่อมนอนออฟไลน์ 24kHz (rain=ฝนตก, ocean=คลื่นทะเล, brown=กล่อมนอน, lofi=ผ่อนคลาย) พร้อมตั้งเวลาปิด และเลือกออกลำโพงบอร์ดรองได้",
+        parameters = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put("action", JSONObject().put("type", "string").put("enum", org.json.JSONArray(listOf("play", "stop"))))
+                    .put("sound", JSONObject().put("type", "string").put("enum", org.json.JSONArray(listOf("rain", "ocean", "brown", "lofi"))))
+                    .put("sleep_minutes", JSONObject().put("type", "integer").put("description", "จำนวนนาทีก่อนปิดอัตโนมัติ (0=ไม่จำกัด, เช่น 30)"))
+                    .put("to_satellites", JSONObject().put("type", "boolean").put("description", "true ถ้าต้องการส่งเสียงออกลำโพงบอร์ดรอง ESP32"))
+            )
+            .put("required", org.json.JSONArray(listOf("action")))
+    ) { args ->
+        val action = args.optString("action", "play").trim().lowercase()
+        if (action == "stop") {
+            stopAmbientSound()
+            JSONObject().put("ok", true).put("state", "stopped")
+        } else {
+            val kind = AmbientSoundKind.fromQuery(args.optString("sound", "rain"))
+            val sleepMin = args.optInt("sleep_minutes", 30).coerceIn(0, 480)
+            val toSat = args.optBoolean("to_satellites", false)
+            startAmbientSound(kind, sleepMin, toSat)
+            JSONObject().put("ok", true).put("sound", kind.labelTh).put("sleep_minutes", sleepMin).put("to_satellites", toSat)
+        }
+    }
+
+    private fun timerAlarmTool(): Tool = Tool(
+        name = "timer_alarm",
+        description = "ตั้งเวลานับถอยหลัง (set_timer) หรือนาฬิกาปลุก (set_alarm) พร้อมเสียงกระดิ่งและประกาศเตือนทุกห้อง",
+        parameters = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put("action", JSONObject().put("type", "string").put("enum", org.json.JSONArray(listOf("set_timer", "set_alarm", "cancel_timers", "list"))))
+                    .put("minutes", JSONObject().put("type", "integer").put("description", "จำนวนนาทีสำหรับ set_timer"))
+                    .put("seconds", JSONObject().put("type", "integer").put("description", "จำนวนวินาทีเพิ่มเติมสำหรับ set_timer"))
+                    .put("hour", JSONObject().put("type", "integer").put("description", "ชั่วโมง (0-23) สำหรับ set_alarm"))
+                    .put("minute", JSONObject().put("type", "integer").put("description", "นาที (0-59) สำหรับ set_alarm"))
+                    .put("label", JSONObject().put("type", "string").put("description", "ข้อความเตือน เช่น ปิดแก๊ส, ตื่นทำงาน"))
+                    .put("daily", JSONObject().put("type", "boolean").put("description", "true ถ้าปลุกทุกวัน"))
+            )
+            .put("required", org.json.JSONArray(listOf("action")))
+    ) { args ->
+        when (args.optString("action", "list").trim().lowercase()) {
+            "set_timer" -> {
+                val totalSec = args.optInt("minutes", 0) * 60 + args.optInt("seconds", 0)
+                if (totalSec <= 0) {
+                    JSONObject().put("error", "กรุณาระบุจำนวนเวลา")
+                } else {
+                    val t = setCountdownTimer(totalSec, args.optString("label", "จับเวลา"))
+                    JSONObject().put("ok", true).put("label", t.label).put("duration", BkTimerAlarmHelper.formatDurationThai(t.durationSec))
+                }
+            }
+            "set_alarm" -> {
+                val h = args.optInt("hour", 7)
+                val m = args.optInt("minute", 0)
+                val a = addClockAlarm(h, m, args.optString("label", "นาฬิกาปลุก"), args.optBoolean("daily", false))
+                JSONObject().put("ok", true).put("time", a.timeText).put("label", a.label).put("daily", a.daily)
+            }
+            "cancel_timers" -> {
+                cancelAllTimers()
+                JSONObject().put("ok", true)
+            }
+            else -> {
+                val timersArr = org.json.JSONArray()
+                _activeTimers.value.forEach {
+                    timersArr.put(JSONObject().put("label", it.label).put("remaining", BkTimerAlarmHelper.formatCountdown(it.remainingSec())))
+                }
+                val alarmsArr = org.json.JSONArray()
+                BkTimerAlarmHelper.parseAlarmsJson(_settings.value.alarmsJson).forEach {
+                    alarmsArr.put(JSONObject().put("time", it.timeText).put("label", it.label).put("enabled", it.enabled))
+                }
+                JSONObject().put("ok", true).put("timers", timersArr).put("alarms", alarmsArr)
+            }
+        }
+    }
+
+    private fun morningBriefingTool(): Tool = Tool(
+        name = "morning_briefing",
+        description = "สรุปรายงานประจำวันตอนเช้าแบบ J.A.R.V.I.S. (อากาศ GPS สด + ราคาทองคำไทย 96.5% + หุ้น/บิตคอยน์ + ราคาน้ำมัน + ข่าวเด่น 3 เรื่อง)",
+        parameters = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject().put("speak_to_satellites", JSONObject().put("type", "boolean").put("description", "true ถ้าต้องการประกาศออกบอร์ดรองทุกห้องด้วย"))
+            )
+    ) { args ->
+        val (summary, rows) = buildMorningBriefingSummary()
+        _liveCard.value = LiveHudCard(
+            kind = "NEWS",
+            tag = "MORNING BRIEFING",
+            title = "☀️ รายงานสรุปประจำวัน",
+            subtitle = _homeWeatherBadge.value.ifBlank { "J.A.R.V.I.S. Morning Briefing" },
+            rows = rows
+        )
+        if (args.optBoolean("speak_to_satellites", false)) {
+            broadcastAnnouncementToSatellites(summary)
+        }
+        JSONObject().put("ok", true).put("briefing", summary)
+    }
+
     private fun broadcastSatellitesTool(): Tool = Tool(
         name = "broadcast_satellites",
         description = "ประกาศข้อความเสียงออกลำโพงบอร์ดรอง ESP32 ทุกตัวในบ้านพร้อมกัน (อินเตอร์คอม / แจ้งเตือน)",
@@ -2185,6 +2753,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         proximitySensor.setEnabled(false)
         webStudio.stop()
         audio.release()
+        ambientAudio.stop()
         capyTts.release()
         JavitBackgroundService.stop(getApplication())
         audioEngine.stop()

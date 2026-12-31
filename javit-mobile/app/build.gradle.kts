@@ -12,8 +12,8 @@ android {
         applicationId = "com.javit.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 57
-        versionName = "2.4.0"
+        versionCode = 58
+        versionName = "2.5.0"
 
         ndk {
             // 64-bit arm64-v8a only -> trims ~70MB of unused 32-bit binaries with 100% feature parity on modern phones
