@@ -100,7 +100,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
         agentName = raw.agentName.trim().take(32).ifBlank { "BK" },
         agentGender = raw.agentGender.trim().lowercase().takeIf { it in setOf("male", "female", "neutral") } ?: "male",
         userName = raw.userName.trim().take(48),
-        personaStyle = raw.personaStyle.trim().lowercase().takeIf { it in setOf("jarvis", "friendly", "concise") } ?: "jarvis",
+        personaStyle = raw.personaStyle.trim().lowercase().takeIf { it in setOf("jarvis", "friendly", "concise", "sichon_south") } ?: "jarvis",
         phoneIdleClockSec = raw.phoneIdleClockSec.coerceIn(0, 3600),
         phoneNightStartHour = raw.phoneNightStartHour.coerceIn(0, 23),
         phoneNightEndHour = raw.phoneNightEndHour.coerceIn(0, 23),

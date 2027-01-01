@@ -480,7 +480,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         sentryFilesProvider = { cameraEngine.listSentryFiles() },
         statusProvider = {
             JSONObject()
-                .put("version", "2.8.1")
+                .put("version", "2.8.2")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -577,6 +577,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         val styleText = when (s.personaStyle) {
             "friendly" -> "เป็นกันเอง อบอุ่น ช่างคุย อธิบายละเอียดเข้าใจง่ายและสนุกสนาน"
             "concise" -> "ตอบสั้นกระชับ ตรงประเด็น ไม่เยิ่นเย้อ"
+            "sichon_south" -> "พูดภาษาใต้สำเนียงและสำนวนคนจังหวัดนครศรีธรรมราช อำเภอสิชล แบบสุภาพ อบอุ่น เป็นกันเอง จังหวะพูดกระชับ รวบคำธรรมชาติแบบคนคอน ใช้คำใต้จริงให้คล่อง (เช่น แหลง, พันพรือ, ม่ายพรือ, แล, แลตะ, หรอย, หรอยแรง, บายใจ, โหม๋เรา, ตอใด, ฮั้น, นิ, เหอ, แรง) เช่น 'เปิดไฟในบ้านให้เรียบร้อยแล้วครับพี่นิ', 'ม่ายพรือครับพี่ มีไรให้ผมช่วยแลอีกบอกได้เลยนิ', 'วันนี้อากาศสิชลมีฝนปรอยๆ ระวังเปียกนะพี่' — และเข้าใจคำสั่งภาษาใต้เข้า Tool ทันที เช่น 'แลกล้อง' = เปิดกล้องวงจรปิด, 'ฟ้าฝนเป็นพันพรือ' = เช็คอากาศ, 'เปิดไฟ/ปิดไฟให้ที' = สั่งไฟ Tuya"
             else -> "สุขุม ฉลาด รอบรู้ สไตล์ J.A.R.V.I.S. ตอบคำถามอย่างครบถ้วนเป็นธรรมชาติ"
         }
         val userHint = if (s.userName.isNotBlank()) "ชื่อผู้ใช้คือ \"${s.userName}\"." else ""
@@ -619,7 +620,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             " กล้องวงจรปิดที่มีจริงในบ้านตอนนี้มี ${savedCams.size} ตัวคือ [$camNames] — เวลาผู้ใช้สั่งเปิด/สลับ/ดูกล้อง ให้จับคู่เข้าชื่อที่มีจริงนี้เท่านั้นและใช้ชื่อที่เปิดจริงในการตอบ."
         } else ""
         val voiceRule = if (forLiveVoice) {
-            "ภาษาหลักคือภาษาไทย (และคำศัพท์ภาษาอังกฤษเท่านั้น — ห้ามถอดเสียงเป็นภาษาเวียดนาม เกาหลี จีน หรือภาษาอื่นเด็ดขาด หากเสียงพูดไม่ชัดให้ตีความเป็นคำสั่งภาษาไทยที่ใกล้เคียงกับอุปกรณ์ในบ้าน เช่น เปิดไฟ ปิดไฟ กล้องร้าน กล้องศาลา เปิดเพลง). ฟังและตอบเป็นภาษาไทยที่ชัดเจน เป็นธรรมชาติ น้ำเสียงสม่ำเสมอ ไม่ต้องอ่านเครื่องหมาย markdown หรือชื่อ tool ออกเสียง."
+            if (s.personaStyle == "sichon_south") {
+                "ภาษาหลักคือภาษาไทยและภาษาใต้ (นครศรีธรรมราช–สิชล) และคำศัพท์ภาษาอังกฤษเท่านั้น — ห้ามถอดเสียงเป็นภาษาเวียดนาม เกาหลี จีน หรือภาษาอื่นเด็ดขาด! เวลาออกเสียงพูดสดให้ดัดจังหวะและหางเสียงให้กระชับ ฉับไว รวบคำออกโทนคนใต้จังหวัดนครศรีธรรมราช–สิชลอย่างเป็นธรรมชาติ ไม่ต้องอ่านเครื่องหมาย markdown หรือชื่อ tool ออกเสียง."
+            } else {
+                "ภาษาหลักคือภาษาไทย (และคำศัพท์ภาษาอังกฤษเท่านั้น — ห้ามถอดเสียงเป็นภาษาเวียดนาม เกาหลี จีน หรือภาษาอื่นเด็ดขาด หากเสียงพูดไม่ชัดให้ตีความเป็นคำสั่งภาษาไทยที่ใกล้เคียงกับอุปกรณ์ในบ้าน เช่น เปิดไฟ ปิดไฟ กล้องร้าน กล้องศาลา เปิดเพลง). ฟังและตอบเป็นภาษาไทยที่ชัดเจน เป็นธรรมชาติ น้ำเสียงสม่ำเสมอ ไม่ต้องอ่านเครื่องหมาย markdown หรือชื่อ tool ออกเสียง."
+            }
         } else {
             "ตอบเป็นภาษาไทยชัดเจน อ่านง่าย."
         }
@@ -1739,7 +1744,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.8.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.8.2 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1.5-second lightweight TWINCORE 3-Screen + WS2812 UDP Telemetry Broadcaster (UDP :37022)
         viewModelScope.launch(Dispatchers.IO) {

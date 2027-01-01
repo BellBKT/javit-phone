@@ -3,13 +3,30 @@ package com.javit.companion
 import com.javit.companion.core.market.BkMarketClient
 import com.javit.companion.core.market.MarketCandle
 import com.javit.companion.core.market.MarketQuote
+import com.javit.companion.core.settings.BkSettingsStore
 import com.javit.companion.core.web.BkWebTools
+import com.javit.companion.storage.AtomicFileStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class BkV28FeaturesTest {
+
+    @Test
+    fun settingsStorePersistsSichonSouthernThaiPersona() {
+        val dir = Files.createTempDirectory("bk-sichon").toFile()
+        try {
+            val store = BkSettingsStore(AtomicFileStore(File(dir, "settings.json")))
+            val updated = store.update { it.copy(personaStyle = "sichon_south") }
+            assertEquals("sichon_south", updated.personaStyle)
+            assertEquals("sichon_south", store.load().personaStyle)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun holidayGoldFallbackTrimsRecentCandlesAndKeepsLiveMeta() {

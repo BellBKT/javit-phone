@@ -387,7 +387,7 @@ fun SystemControlCenter(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ศูนย์ควบคุม BK v2.8.0", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("ศูนย์ควบคุม BK v2.8.2", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text("18 เมนูย่อย · แตะเลือก", color = BkColors.TextSecondary, fontSize = 11.sp)
                 }
 
@@ -812,16 +812,32 @@ private fun AiBrainSettingsPage(
                 }
             }
 
-            Text("บุคลิกการตอบ:", fontSize = 12.sp, color = BkColors.TextSecondary)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("jarvis" to "J.A.R.V.I.S.", "friendly" to "เป็นกันเอง", "concise" to "กระชับสั้น").forEach { (id, lbl) ->
-                    FilterChip(
-                        selected = settings.personaStyle == id,
-                        onClick = { vm.updateSettings { it.copy(personaStyle = id) } },
-                        label = { Text(lbl, fontSize = 11.sp) },
-                        modifier = Modifier.weight(1f)
-                    )
+            Text("บุคลิก & ภาษาการตอบ:", fontSize = 12.sp, color = BkColors.TextSecondary)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "jarvis" to "J.A.R.V.I.S.",
+                    "friendly" to "เป็นกันเอง",
+                    "concise" to "กระชับสั้น",
+                    "sichon_south" to "🌴 แหลงใต้ (สิชล)"
+                ).chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        pair.forEach { (id, lbl) ->
+                            FilterChip(
+                                selected = settings.personaStyle == id,
+                                onClick = { vm.updateSettings { it.copy(personaStyle = id) } },
+                                label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
+            }
+            if (settings.personaStyle == "sichon_south") {
+                Text(
+                    "🌴 โหมดแหลงใต้ (นครศรีธรรมราช–สิชล): ใช้คำใต้และจังหวะพูดแบบคนคอนในเสียงคุยสด Gemini Live (เข้าใจคำสั่งเช่น \"แลกล้องร้านที\", \"ฟ้าฝนเป็นพันพรือ\", \"ปิดไฟให้ทีนิ\")",
+                    fontSize = 10.sp,
+                    color = BkColors.Amber
+                )
             }
 
             Row(
