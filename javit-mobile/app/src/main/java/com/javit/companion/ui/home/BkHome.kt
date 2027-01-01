@@ -752,8 +752,8 @@ fun BkHome(
                 }
             }
 
-            // Full-Width Glowing Neon Equalizer Strip on Home whenever Music or Ambient Audio is actively playing!
-            if (musicState.playing || ambientState.active) {
+            // Full-Width Glowing Neon Equalizer Strip for Ambient Audio (YouTube already includes it inside its unified slim HUD card!)
+            if (ambientState.active && musicState.currentTrack == null) {
                 Surface(
                     color = Color(0xCC060C1E),
                     shape = RoundedCornerShape(14.dp),
@@ -770,14 +770,14 @@ fun BkHome(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "♫ MUSIC MODE · DANCING",
+                                "♫ AMBIENT MODE · DANCING",
                                 color = Color(0xFFFF7CE5),
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.0.sp
                             )
                             Text(
-                                if (musicState.playing) "YOUTUBE AUDIO" else ambientState.kind.labelTh,
+                                ambientState.kind.labelTh,
                                 color = BkColors.Cyan,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -789,7 +789,7 @@ fun BkHome(
                             active = true,
                             accent = BkColors.Cyan,
                             barCount = 28,
-                            modifier = Modifier.fillMaxWidth().height(30.dp)
+                            modifier = Modifier.fillMaxWidth().height(26.dp)
                         )
                     }
                 }

@@ -314,7 +314,7 @@ fun SystemControlCenter(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ศูนย์ควบคุม BK v2.5.1", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("ศูนย์ควบคุม BK v2.5.2", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text("แตะไอคอนเพื่อตั้งค่า", color = BkColors.TextSecondary, fontSize = 11.sp)
                 }
 

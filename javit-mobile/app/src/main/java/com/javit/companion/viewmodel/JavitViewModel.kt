@@ -433,7 +433,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.5.1")
+                .put("version", "2.5.2")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -1587,7 +1587,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.5.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.5.2 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1-second lightweight Timer & Clock Alarm watcher (0% overhead when empty)
         viewModelScope.launch(Dispatchers.IO) {
@@ -2258,7 +2258,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 queue = tracks,
                 queueIndex = 0,
                 playing = true,
-                expanded = true,
+                expanded = false,
                 pausedForVoice = false,
                 statusText = first.title,
                 commandSeq = cur.commandSeq + 1L,
@@ -2599,7 +2599,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                             queue = tracks,
                             queueIndex = 0,
                             playing = true,
-                            expanded = true,
+                            expanded = false,
                             pausedForVoice = false,
                             statusText = first.title,
                             commandSeq = cur.commandSeq + 1L,

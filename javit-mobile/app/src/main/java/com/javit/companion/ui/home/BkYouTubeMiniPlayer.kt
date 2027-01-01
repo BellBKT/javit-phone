@@ -133,189 +133,200 @@ fun BkYouTubeMiniPlayer(
     }
 
     Surface(
-        color = Color(0xEC041022),
+        color = Color(0xFA041022),
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+        border = BorderStroke(1.dp, if (state.playing) Color(0xFFFF4FD8).copy(alpha = 0.78f) else accent.copy(alpha = 0.65f)),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Keep WebView visibly rendered (>=54dp collapsed strip or 178dp expanded) so Chromium NEVER blocks HTML5 autoplay!
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (state.expanded) 178.dp else 54.dp)
-                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                mediaPlaybackRequiresUserGesture = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 14; Xiaomi 11T Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                            }
-                            addJavascriptInterface(
-                                object {
-                                    @JavascriptInterface
-                                    fun onEnded() {
-                                        post { latestOnEnded() }
-                                    }
-                                },
-                                "BkYtBridge"
-                            )
-                            webChromeClient = WebChromeClient()
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    val shouldPlay = latestPlaying
-                                    // Live-tracked autoplay + unmute + auto-skip ads + end detection
-                                    val hookJs = """
-                                        (function(){
-                                          window.__bkShouldPlay = ${if (shouldPlay) "true" else "false"};
-                                          if (window.__bkYtHooked) return;
-                                          window.__bkYtHooked = true;
-                                          var firedEnd = false;
-                                          function tick(){
-                                            try {
-                                              var skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
-                                              if (skip) skip.click();
-                                              var unmute = document.querySelector('.ytp-unmute');
-                                              if (unmute) unmute.click();
-                                              var v = document.querySelector('video');
-                                              if (v) {
-                                                if (!v.__bkEndBound) {
-                                                  v.__bkEndBound = true;
-                                                  v.addEventListener('ended', function(){
-                                                    if (!firedEnd && window.BkYtBridge) { firedEnd = true; window.BkYtBridge.onEnded(); }
-                                                  });
-                                                }
-                                                if (window.__bkShouldPlay && v.paused && !v.ended) {
-                                                  v.muted = false;
-                                                  v.volume = 1.0;
-                                                  v.play().catch(function(){
-                                                    var bp = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="เล่น"]');
-                                                    if (bp) bp.click();
-                                                  });
-                                                }
-                                              }
-                                            } catch(e){}
-                                          }
-                                          setTimeout(tick, 350);
-                                          setTimeout(tick, 1000);
-                                          setTimeout(tick, 2200);
-                                          setInterval(tick, 2000);
-                                        })();
-                                    """.trimIndent()
-                                    runCatching { view?.evaluateJavascript(hookJs, null) }
-                                }
-                            }
-                            webViewRef = this
-                            lastLoadedVideoId = track.videoId
-                            loadUrl(track.watchUrl)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // Keep the exact same AndroidView slot always mounted!
+            // - Collapsed (default): sits behind the opaque ~88dp music HUD (real full-width x 88dp size -> Chromium NEVER blocks autoplay!)
+            // - Expanded (optional tap): reveals 178dp MV preview above the controls without reloading the song!
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            userAgentString =
+                                "Mozilla/5.0 (Linux; Android 14; Xiaomi 11T Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                         }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun onEnded() {
+                                    post { latestOnEnded() }
+                                }
+                            },
+                            "BkYtBridge"
+                        )
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                val shouldPlay = latestPlaying
+                                // Live-tracked autoplay + unmute + auto-skip ads + end detection
+                                val hookJs = """
+                                    (function(){
+                                      window.__bkShouldPlay = ${if (shouldPlay) "true" else "false"};
+                                      if (window.__bkYtHooked) return;
+                                      window.__bkYtHooked = true;
+                                      var firedEnd = false;
+                                      function tick(){
+                                        try {
+                                          var skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+                                          if (skip) skip.click();
+                                          var unmute = document.querySelector('.ytp-unmute');
+                                          if (unmute) unmute.click();
+                                          var v = document.querySelector('video');
+                                          if (v) {
+                                            if (!v.__bkEndBound) {
+                                              v.__bkEndBound = true;
+                                              v.addEventListener('ended', function(){
+                                                if (!firedEnd && window.BkYtBridge) { firedEnd = true; window.BkYtBridge.onEnded(); }
+                                              });
+                                            }
+                                            if (window.__bkShouldPlay && v.paused && !v.ended) {
+                                              v.muted = false;
+                                              v.volume = 1.0;
+                                              v.play().catch(function(){
+                                                var bp = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="เล่น"]');
+                                                if (bp) bp.click();
+                                              });
+                                            }
+                                          }
+                                        } catch(e){}
+                                      }
+                                      setTimeout(tick, 350);
+                                      setTimeout(tick, 1000);
+                                      setTimeout(tick, 2200);
+                                      setInterval(tick, 2000);
+                                    })();
+                                """.trimIndent()
+                                runCatching { view?.evaluateJavascript(hookJs, null) }
+                            }
+                        }
+                        webViewRef = this
+                        lastLoadedVideoId = track.videoId
+                        loadUrl(track.watchUrl)
+                    }
+                },
+                modifier = if (state.expanded) {
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(178.dp)
+                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                } else {
+                    Modifier.matchParentSize()
+                }
+            )
 
-            // Sleek Compact Iron-Man HUD Music Control Bar
-            Row(
+            // Front Opaque Ultra-Slim HUD Card: 28-Bar Full-Width Neon Equalizer + Single-Row Controls (~88dp total!)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(top = if (state.expanded) 178.dp else 0.dp)
+                    .background(Color(0xFA041022))
                     .padding(horizontal = 10.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // Live animated neon equalizer bars
+                // Full-width 28-bar Neon Equalizer Strip
                 BkNeonMusicVisualizer(
                     active = state.playing,
-                    accent = accent,
-                    barCount = 6,
-                    modifier = Modifier.width(34.dp).height(22.dp)
+                    accent = BkColors.Cyan,
+                    barCount = 28,
+                    modifier = Modifier.fillMaxWidth().height(26.dp)
                 )
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onToggleExpand() },
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                // Compact Single-Row Music Control Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = track.title,
-                        color = BkColors.TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val sub = buildString {
-                        append(if (state.playing) "YOUTUBE กำลังเล่น" else if (state.pausedForVoice) "พักชั่วคราวตอนคุย" else "หยุดชั่วคราว")
-                        if (track.channel.isNotBlank()) append(" · ${track.channel}")
-                        if (track.duration.isNotBlank()) append(" (${track.duration})")
-                    }
-                    Text(
-                        text = sub,
-                        color = accent,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "เล่น/หยุด",
-                        tint = Color.White,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                if (state.queue.size > 1) {
-                    IconButton(onClick = onNext, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = "เพลงถัดไป",
-                            tint = accent,
-                            modifier = Modifier.size(19.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onTogglePlayPause() },
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = track.title,
+                            color = BkColors.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val sub = buildString {
+                            append(if (state.playing) "♫ MUSIC · DANCING" else if (state.pausedForVoice) "พักชั่วคราวตอนคุย" else "หยุดชั่วคราว")
+                            if (track.channel.isNotBlank()) append(" · ${track.channel}")
+                            if (track.duration.isNotBlank()) append(" (${track.duration})")
+                        }
+                        Text(
+                            text = sub,
+                            color = if (state.playing) Color(0xFFFF7CE5) else accent,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-                IconButton(onClick = onToggleExpand, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = if (state.expanded) Icons.Default.KeyboardArrowDown else Icons.Default.OndemandVideo,
-                        contentDescription = "ย่อ/ขยายวิดีโอ",
-                        tint = BkColors.TextSecondary,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(track.watchUrl))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            imageVector = if (state.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "เล่น/หยุด",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (state.queue.size > 1) {
+                        IconButton(onClick = onNext, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.SkipNext,
+                                contentDescription = "เพลงถัดไป",
+                                tint = BkColors.Cyan,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-                    },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.OpenInNew,
-                        contentDescription = "เปิดในแอป YouTube",
-                        tint = BkColors.Amber,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "ปิดเพลง",
-                        tint = BkColors.Crimson,
-                        modifier = Modifier.size(17.dp)
-                    )
+                    }
+                    IconButton(onClick = onToggleExpand, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            imageVector = if (state.expanded) Icons.Default.KeyboardArrowDown else Icons.Default.OndemandVideo,
+                            contentDescription = "ย่อ/ขยายวิดีโอ",
+                            tint = BkColors.TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(track.watchUrl))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInNew,
+                            contentDescription = "เปิดในแอป YouTube",
+                            tint = BkColors.Amber,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "ปิดเพลง",
+                            tint = BkColors.Crimson,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
             }
         }
