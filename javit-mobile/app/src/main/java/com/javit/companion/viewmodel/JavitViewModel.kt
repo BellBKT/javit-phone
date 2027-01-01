@@ -416,6 +416,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val ringingAlert = _ringingAlert.asStateFlow()
     @Volatile
     private var lastLiveActivityMs: Long = 0L
+    @Volatile
+    private var musicStartedAtMs: Long = 0L
 
     // ---- D6: BK Web Studio Local HTTP Server (:8080) ----
     val webStudio = BkWebStudioServer(
@@ -431,7 +433,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.5.0")
+                .put("version", "2.5.1")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -738,6 +740,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         sfx.play(BkSfxKind.SLEEP)
         _liveTranscriptIn.value = ""
         _liveTranscriptOut.value = ""
+        resumeMusicIfPausedForVoice()
     }
 
     fun toggleLiveVoice() {
@@ -1584,7 +1587,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.5.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.5.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1-second lightweight Timer & Clock Alarm watcher (0% overhead when empty)
         viewModelScope.launch(Dispatchers.IO) {
@@ -2200,10 +2203,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- v2.5.0: YouTube Mini Player, Offline Ambient Audio, Timers/Alarms & Morning Briefing ----
+    // ---- v2.5.0 / v2.5.1: YouTube Mini Player, Offline Ambient Audio, Timers/Alarms & Morning Briefing ----
     private fun pauseMediaForVoiceTurn() {
         val m = _musicState.value
-        if (m.currentTrack != null && m.playing) {
+        val sinceStartMs = System.currentTimeMillis() - musicStartedAtMs
+        // 12-second grace window protects newly-requested YouTube tracks from Satellite Follow-Up START talking!
+        if (m.currentTrack != null && m.playing && sinceStartMs >= 12_000L) {
             _musicState.value = m.copy(
                 playing = false,
                 pausedForVoice = true,
@@ -2211,8 +2216,21 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 commandType = "pause"
             )
         }
-        if (ambientState.value.active) {
+        if (ambientState.value.active && sinceStartMs >= 12_000L) {
             ambientAudio.stop()
+        }
+    }
+
+    private fun resumeMusicIfPausedForVoice() {
+        val m = _musicState.value
+        if (m.currentTrack != null && !m.playing && m.pausedForVoice) {
+            _musicState.value = m.copy(
+                playing = true,
+                pausedForVoice = false,
+                commandSeq = m.commandSeq + 1L,
+                commandType = "play"
+            )
+            eventLog.info("MUSIC", "Auto-resumed YouTube after voice turn: ${m.currentTrack.title.take(40)}")
         }
     }
 
@@ -2233,13 +2251,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             }
             val first = tracks.first()
             ambientAudio.stop()
+            musicStartedAtMs = System.currentTimeMillis()
             val cur = _musicState.value
             _musicState.value = BkMusicPlayerState(
                 currentTrack = first,
                 queue = tracks,
                 queueIndex = 0,
                 playing = true,
-                expanded = cur.expanded,
+                expanded = true,
                 pausedForVoice = false,
                 statusText = first.title,
                 commandSeq = cur.commandSeq + 1L,
@@ -2310,6 +2329,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startAmbientSound(kind: AmbientSoundKind, sleepMinutes: Int = 30, toSatellites: Boolean = false) {
         closeYouTubePlayer()
+        musicStartedAtMs = System.currentTimeMillis()
         ambientAudio.start(kind = kind, sleepMinutes = sleepMinutes, toSatellites = toSatellites)
         val dst = if (toSatellites) "บอร์ดรอง" else "มือถือ"
         val sleepStr = if (sleepMinutes > 0) " (ปิดเองใน $sleepMinutes นาที)" else ""
@@ -2572,13 +2592,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         val first = tracks.first()
                         ambientAudio.stop()
+                        musicStartedAtMs = System.currentTimeMillis()
                         val cur = _musicState.value
                         _musicState.value = BkMusicPlayerState(
                             currentTrack = first,
                             queue = tracks,
                             queueIndex = 0,
                             playing = true,
-                            expanded = cur.expanded,
+                            expanded = true,
                             pausedForVoice = false,
                             statusText = first.title,
                             commandSeq = cur.commandSeq + 1L,

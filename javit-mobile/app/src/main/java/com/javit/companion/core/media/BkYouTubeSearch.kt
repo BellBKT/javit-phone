@@ -27,7 +27,7 @@ object BkYouTubeSearch {
         .followRedirects(true)
         .build()
 
-    private val initialDataRegex = Regex("""var\s+ytInitialData\s*=\s*(\{.+?\})\s*;\s*</script>""", RegexOption.DOT_MATCHES_ALL)
+    private val initialDataRegex = Regex("""(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*(\{.+?\})\s*;\s*(?:</script>|var\s|window\[)""", RegexOption.DOT_MATCHES_ALL)
     private val videoIdFallbackRegex = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
 
     fun search(query: String, limit: Int = 6): List<YouTubeTrack> {
@@ -43,14 +43,36 @@ object BkYouTubeSearch {
             )
             .header("Accept-Language", "th-TH,th;q=0.9,en;q=0.8")
             .build()
-        return runCatching {
+        val list = runCatching {
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 val html = resp.body?.string().orEmpty()
                 parseSearchHtml(html, limit)
             }
         }.getOrDefault(emptyList())
+        if (list.isEmpty()) return emptyList()
+        // If first track fell back to raw videoId title, resolve real title & channel via free YouTube oEmbed
+        val first = list.first()
+        if (first.title.startsWith("YouTube (")) {
+            val resolved = fetchOEmbedMeta(first.videoId)
+            if (resolved != null) {
+                return listOf(first.copy(title = resolved.first, channel = resolved.second)) + list.drop(1)
+            }
+        }
+        return list
     }
+
+    private fun fetchOEmbedMeta(videoId: String): Pair<String, String>? = runCatching {
+        val u = "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json"
+        val req = Request.Builder().url(u).build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val o = JSONObject(resp.body?.string().orEmpty())
+            val title = o.optString("title", "").trim()
+            val author = o.optString("author_name", "").trim()
+            if (title.isNotEmpty()) title to author else null
+        }
+    }.getOrNull()
 
     /** Pure unit-testable parser for YouTube search HTML (`ytInitialData` JSON + regex fallback). */
     fun parseSearchHtml(html: String, limit: Int = 6): List<YouTubeTrack> {

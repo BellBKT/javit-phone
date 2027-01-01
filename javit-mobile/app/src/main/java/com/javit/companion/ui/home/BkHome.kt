@@ -752,6 +752,49 @@ fun BkHome(
                 }
             }
 
+            // Full-Width Glowing Neon Equalizer Strip on Home whenever Music or Ambient Audio is actively playing!
+            if (musicState.playing || ambientState.active) {
+                Surface(
+                    color = Color(0xCC060C1E),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, Color(0xFFFF4FD8).copy(alpha = 0.72f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "♫ MUSIC MODE · DANCING",
+                                color = Color(0xFFFF7CE5),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.0.sp
+                            )
+                            Text(
+                                if (musicState.playing) "YOUTUBE AUDIO" else ambientState.kind.labelTh,
+                                color = BkColors.Cyan,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BkNeonMusicVisualizer(
+                            active = true,
+                            accent = BkColors.Cyan,
+                            barCount = 28,
+                            modifier = Modifier.fillMaxWidth().height(30.dp)
+                        )
+                    }
+                }
+            }
+
             // Lazy YouTube Mini Player + Neon Audio Visualizer (0 MB RAM when closed!)
             if (musicState.currentTrack != null) {
                 BkYouTubeMiniPlayer(

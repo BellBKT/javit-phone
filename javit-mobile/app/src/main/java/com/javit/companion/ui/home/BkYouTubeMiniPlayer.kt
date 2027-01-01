@@ -106,9 +106,28 @@ fun BkYouTubeMiniPlayer(
         if (state.commandSeq == lastCmdSeq) return@LaunchedEffect
         lastCmdSeq = state.commandSeq
         val js = if (state.playing) {
-            "(function(){var v=document.querySelector('video');if(v){v.muted=false;v.volume=1.0;v.play().catch(function(){});}})();"
+            """
+            (function(){
+              window.__bkShouldPlay = true;
+              var skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+              if (skip) skip.click();
+              var unmute = document.querySelector('.ytp-unmute');
+              if (unmute) unmute.click();
+              var bigPlay = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="เล่น"]');
+              var v = document.querySelector('video');
+              if (v) {
+                v.muted = false;
+                v.volume = 1.0;
+                if (v.paused) {
+                  v.play().catch(function(){ if (bigPlay) bigPlay.click(); });
+                }
+              } else if (bigPlay) {
+                bigPlay.click();
+              }
+            })();
+            """.trimIndent()
         } else {
-            "(function(){var v=document.querySelector('video');if(v){v.pause();}})();"
+            "(function(){window.__bkShouldPlay=false;var v=document.querySelector('video');if(v){v.pause();}})();"
         }
         runCatching { wv.evaluateJavascript(js, null) }
     }
@@ -120,13 +139,12 @@ fun BkYouTubeMiniPlayer(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Keep WebView alive inside a 1dp-clipped or 175dp-expanded box so Chromium never throttles HTML5 video!
+            // Keep WebView visibly rendered (>=54dp collapsed strip or 178dp expanded) so Chromium NEVER blocks HTML5 autoplay!
             Box(
-                modifier = if (state.expanded) {
-                    Modifier.fillMaxWidth().height(178.dp).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                } else {
-                    Modifier.fillMaxWidth().height(2.dp).alpha(0.01f)
-                }
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (state.expanded) 178.dp else 54.dp)
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             ) {
                 AndroidView(
                     factory = { ctx ->
@@ -153,9 +171,10 @@ fun BkYouTubeMiniPlayer(
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     val shouldPlay = latestPlaying
-                                    // Auto-play + unmute + auto-skip ads + end detection
+                                    // Live-tracked autoplay + unmute + auto-skip ads + end detection
                                     val hookJs = """
                                         (function(){
+                                          window.__bkShouldPlay = ${if (shouldPlay) "true" else "false"};
                                           if (window.__bkYtHooked) return;
                                           window.__bkYtHooked = true;
                                           var firedEnd = false;
@@ -173,16 +192,21 @@ fun BkYouTubeMiniPlayer(
                                                     if (!firedEnd && window.BkYtBridge) { firedEnd = true; window.BkYtBridge.onEnded(); }
                                                   });
                                                 }
-                                                if (${if (shouldPlay) "true" else "false"} && v.paused && !v.ended && v.currentTime < 1.5) {
+                                                if (window.__bkShouldPlay && v.paused && !v.ended) {
                                                   v.muted = false;
-                                                  v.play().catch(function(){});
+                                                  v.volume = 1.0;
+                                                  v.play().catch(function(){
+                                                    var bp = document.querySelector('.ytp-large-play-button, button[aria-label*="Play"], button[aria-label*="เล่น"]');
+                                                    if (bp) bp.click();
+                                                  });
                                                 }
                                               }
                                             } catch(e){}
                                           }
-                                          setTimeout(tick, 400);
-                                          setTimeout(tick, 1200);
-                                          setInterval(tick, 2200);
+                                          setTimeout(tick, 350);
+                                          setTimeout(tick, 1000);
+                                          setTimeout(tick, 2200);
+                                          setInterval(tick, 2000);
                                         })();
                                     """.trimIndent()
                                     runCatching { view?.evaluateJavascript(hookJs, null) }

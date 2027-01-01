@@ -110,6 +110,8 @@ var idle_mood_idx: int = 0
 var micro_idle_remaining: float = 0.0
 var speak_variety_timer: float = 0.0
 var speak_variety_idx: int = 0
+var dance_cycle_timer: float = 0.0
+var dance_cycle_idx: int = 0
 var voice_rms_raw: float = 0.0
 var voice_rms_smooth: float = 0.0
 var theme_accent: Color = Color(0.0, 0.88, 1.0)
@@ -1169,7 +1171,7 @@ func _resolve_clip_name(state: String, upper_map: Dictionary, default_clip: Stri
 			return upper_map[k]
 	var fallbacks := {
 		"WAVING": ["HAPPY", "AGREE", "SPEAKING", "IDLE"],
-		"DANCING": ["MUSIC", "HAPPY", "LISTENING", "IDLE"],
+		"DANCING": ["LISTENING", "MUSIC", "IDLE", "HAPPY"],
 		"SURPRISED": ["ALERT", "POINT", "HAPPY", "IDLE"],
 		"CURIOUS": ["THINKING", "STANDING", "LISTENING", "IDLE"],
 		"SPEAKING": ["TALK", "HAPPY", "AGREE", "IDLE"],
@@ -1575,15 +1577,15 @@ func _update_expressive_rig(dt: float) -> void:
 					tgt_sp += 1.6 + voice_rms_smooth * 2.6
 					tgt_sy = sin(elapsed_sec * 1.1) * 3.8 * e
 				"DANCING":
-					# Rhythmic ~118 BPM groove (head bob + playful tilt + torso sway + shoulder bounce)
-					var beat := sin(elapsed_sec * 6.2)
-					var half_beat := sin(elapsed_sec * 3.1)
-					tgt_hp = beat * 6.5 + 1.5
-					tgt_hy = half_beat * 9.5
-					tgt_hr = half_beat * 7.2
-					tgt_sp += absf(beat) * 3.4 - 1.2
-					tgt_sy = half_beat * 7.0
-					tgt_sh = 2.8 + absf(beat) * 4.8
+					# Energetic ~122 BPM groove (crisp head bob + playful tilt + wide torso sway + shoulder bounce)
+					var beat := sin(elapsed_sec * 6.4)
+					var half_beat := sin(elapsed_sec * 3.2)
+					tgt_hp = beat * 14.5 + 2.0
+					tgt_hy = half_beat * 15.5
+					tgt_hr = half_beat * 12.5
+					tgt_sp += absf(beat) * 7.5 - 2.5
+					tgt_sy = half_beat * 11.5
+					tgt_sh = 4.0 + absf(beat) * 9.5
 
 		if touch_look_weight > 0.005 and special_gesture_id < 0:
 			tgt_hy = lerpf(tgt_hy, touch_look_norm.x * 16.0, touch_look_weight * 0.85)
@@ -1594,12 +1596,20 @@ func _update_expressive_rig(dt: float) -> void:
 			tgt_hp = lerpf(tgt_hp, face_look_norm.y * 8.5, face_look_weight * 0.72)
 			tgt_sy = lerpf(tgt_sy, face_look_norm.x * 4.5, face_look_weight * 0.50)
 
-	head_yaw_cur = _damp(head_yaw_cur, clampf(tgt_hy, -16.0, 16.0), 5.5, dt)
-	head_pitch_cur = _damp(head_pitch_cur, clampf(tgt_hp, -11.0, 11.0), 6.5, dt)
-	head_roll_cur = _damp(head_roll_cur, clampf(tgt_hr, -11.0, 11.0), 4.8, dt)
-	spine_pitch_cur = _damp(spine_pitch_cur, clampf(tgt_sp, -6.5, 6.5), 4.0, dt)
-	spine_yaw_cur = _damp(spine_yaw_cur, clampf(tgt_sy, -6.5, 6.5), 4.0, dt)
-	shoulder_lift_cur = _damp(shoulder_lift_cur, clampf(tgt_sh, -6.0, 8.0), 5.0, dt)
+	var is_dancing := active_state == "DANCING"
+	var hy_lim := 20.0 if is_dancing else 16.0
+	var hp_lim := 17.0 if is_dancing else 11.0
+	var hr_lim := 15.0 if is_dancing else 11.0
+	var sp_lim := 11.0 if is_dancing else 6.5
+	var sy_lim := 13.0 if is_dancing else 6.5
+	var sh_lim := 15.0 if is_dancing else 8.0
+
+	head_yaw_cur = _damp(head_yaw_cur, clampf(tgt_hy, -hy_lim, hy_lim), 7.5 if is_dancing else 5.5, dt)
+	head_pitch_cur = _damp(head_pitch_cur, clampf(tgt_hp, -hp_lim, hp_lim), 9.0 if is_dancing else 6.5, dt)
+	head_roll_cur = _damp(head_roll_cur, clampf(tgt_hr, -hr_lim, hr_lim), 7.0 if is_dancing else 4.8, dt)
+	spine_pitch_cur = _damp(spine_pitch_cur, clampf(tgt_sp, -sp_lim, sp_lim), 6.5 if is_dancing else 4.0, dt)
+	spine_yaw_cur = _damp(spine_yaw_cur, clampf(tgt_sy, -sy_lim, sy_lim), 6.5 if is_dancing else 4.0, dt)
+	shoulder_lift_cur = _damp(shoulder_lift_cur, clampf(tgt_sh, -6.0, sh_lim), 8.0 if is_dancing else 5.0, dt)
 
 	if rig_mod != null and is_instance_valid(rig_mod):
 		rig_mod.head_yaw = deg_to_rad(head_yaw_cur)
@@ -1611,7 +1621,30 @@ func _update_expressive_rig(dt: float) -> void:
 
 
 func _update_static_hover_fallback(dt: float) -> void:
-	if has_any_clips or not procedural_enabled or current_model_root == null:
+	if current_model_root == null or not procedural_enabled:
+		model_holder.position = model_holder.position.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * dt))
+		model_holder.rotation = model_holder.rotation.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * dt))
+		model_holder.scale = model_holder.scale.lerp(Vector3.ONE, 1.0 - exp(-6.0 * dt))
+		return
+
+	# Full-body rhythmic dance bounce & sway on ALL rigged/non-rigged 3D robots (BK, Gundam, Arcee!)
+	if active_state == "DANCING":
+		var beat := absf(sin(elapsed_sec * 6.4))
+		var half_beat := sin(elapsed_sec * 3.2)
+		var dance_pos := Vector3(half_beat * 0.045, beat * 0.060, 0.0)
+		var dance_rot := Vector3(
+			deg_to_rad(sin(elapsed_sec * 6.4) * 3.0),
+			deg_to_rad(half_beat * 14.0),
+			deg_to_rad(half_beat * 4.8)
+		)
+		var dance_s := 1.0 + beat * 0.020
+		var k := 1.0 - exp(-8.5 * dt)
+		model_holder.position = model_holder.position.lerp(dance_pos, k)
+		model_holder.rotation = model_holder.rotation.lerp(dance_rot, k)
+		model_holder.scale = model_holder.scale.lerp(Vector3.ONE * dance_s, k)
+		return
+
+	if has_any_clips:
 		model_holder.position = model_holder.position.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * dt))
 		model_holder.rotation = model_holder.rotation.lerp(Vector3.ZERO, 1.0 - exp(-6.0 * dt))
 		model_holder.scale = model_holder.scale.lerp(Vector3.ONE, 1.0 - exp(-6.0 * dt))
@@ -1700,6 +1733,15 @@ func _tick_rich_variety(dt: float) -> void:
 			var speak_cycle := ["SPEAKING", "HAPPY", "SPEAKING", "CURIOUS"]
 			_travel_to_state(speak_cycle[speak_variety_idx % speak_cycle.size()])
 
+	# 3. Music Dance Variety: cycle natural clips so robot never freezes in one arms-spread pose!
+	elif active_state == "DANCING":
+		dance_cycle_timer += dt
+		if dance_cycle_timer >= 4.2:
+			dance_cycle_timer = 0.0
+			dance_cycle_idx += 1
+			var dance_cycle := ["LISTENING", "SPEAKING", "WAVING", "IDLE"]
+			_travel_to_state(dance_cycle[dance_cycle_idx % dance_cycle.size()])
+
 
 func _travel_to_state(state_name: String) -> void:
 	if sm_playback == null:
@@ -1779,8 +1821,10 @@ func _update_iron_man_hud_and_lights(dt: float) -> void:
 	ring_outer.rotation.y += dt * ring_spin
 	ring_mid.rotation.y -= dt * ring_spin * 1.4
 	ring_inner.rotation.y += dt * ring_spin * 1.9
-	var pulse := 1.0 + voice_rms_smooth * 0.055 + sin(elapsed_sec * 2.0) * 0.01
+	var dance_beat := absf(sin(elapsed_sec * 6.4)) if active_state == "DANCING" else 0.0
+	var pulse := 1.0 + voice_rms_smooth * 0.055 + dance_beat * 0.095 + sin(elapsed_sec * 2.0) * 0.01
 	ring_inner.scale = Vector3(pulse, 0.22, pulse)
+	ring_mid.scale = Vector3(1.0 + dance_beat * 0.055, 0.22, 1.0 + dance_beat * 0.055)
 
 	for rm in ring_mats:
 		rm.albedo_color = Color(current_hud_color.r, current_hud_color.g, current_hud_color.b, 0.88)
