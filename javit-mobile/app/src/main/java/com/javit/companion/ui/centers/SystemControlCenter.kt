@@ -87,17 +87,23 @@ private enum class SettingsPage(
     val icon: ImageVector
 ) {
     HUB("ตั้งค่าระบบ BK", Icons.Default.Settings),
-    AI_BRAIN("สมอง AI · ชื่อ · เสียงพูด", Icons.Default.Psychology),
-    VOICE_WAKE("ไมค์ระยะไกล · ปลุกด้วยเสียง", Icons.Default.GraphicEq),
-    AVATAR_3D("ตัวละคร 3D · แชท · Launcher", Icons.Default.SmartToy),
-    HUD_CAMERA("ธีม HUD · นาฬิกา · กล้อง AI", Icons.Default.Palette),
-    MARKET("ตลาดสด · ทองคำ · หุ้น", Icons.Default.ShowChart),
+    AI_API("API Key · โมเดล AI · ชื่อระบบ", Icons.Default.Key),
+    AI_VOICE("เสียงพูด AI · บุคลิก · Capy TTS", Icons.Default.RecordVoiceOver),
+    VOICE_MIC("ไมค์ระยะไกล · ปลุกเสียง · DND", Icons.Default.GraphicEq),
+    MEDIA_ALARM("เพลง YouTube · ปลุก · สรุปเช้า", Icons.Default.MusicNote),
+    AVATAR_3D("คลังตัวละคร 3D · Godot", Icons.Default.SmartToy),
+    HUD_THEME("ธีม HUD · นาฬิกากลางคืน · SFX", Icons.Default.Palette),
+    IP_CAMERA("กล้องวงจรปิด IP / RTSP", Icons.Default.VideoCameraFront),
+    AI_CAMERA("กล้อง AI สด & เฝ้าบ้าน Sentry", Icons.Default.Videocam),
+    MARKET("กราฟทองโลก · หุ้น · แจ้งเตือน", Icons.Default.ShowChart),
     TUYA("Tuya Smart Home (ไฟบ้าน)", Icons.Default.Lightbulb),
     ROUTINES("Routines · ตั้งเวลาอัตโนมัติ", Icons.Default.AutoAwesome),
     IR_BLASTER("รีโมตอินฟราเรด · สร้างรีโมตเอง", Icons.Default.SettingsRemote),
-    SATELLITE("บอร์ดรอง ESP32 · บอร์ดเดิม", Icons.Default.Sensors),
-    ESP_FLASHER("แฟลชเฟิร์มแวร์ ESP32 (USB / Wi-Fi)", Icons.Default.SystemUpdate),
-    WEB_BACKUP("Web Studio · สำรองข้อมูล ZIP", Icons.Default.Computer),
+    SATELLITE("บอร์ดรองเสียง (ES3C28P / S3)", Icons.Default.Sensors),
+    TWINCORE("จอโต๊ะคอม TWINCORE (3 จอ)", Icons.Default.Tv),
+    ESP_FLASHER("แฟลชเฟิร์มแวร์ ESP32 (OTA / USB)", Icons.Default.SystemUpdate),
+    WEB_STUDIO("BK Web Studio (คุมจากคอม)", Icons.Default.Computer),
+    BACKUP_LAUNCHER("สำรอง ZIP · หน้าโฮม · แชท", Icons.Default.Backup),
     DATA_LOG("Data Log ระบบ (bk_log.jsonl)", Icons.Default.Terminal)
 }
 
@@ -200,109 +206,172 @@ fun SystemControlCenter(
             val onlineSats = satPeers.count { it.isOnline() }
             val pal = bkThemePalette(settings.hudTheme)
             val errCount = logs.count { it.level == "ERR" }
-            val goldBadge = if (marketSnap.goldThbBaht > 0.0) {
-                "฿${String.format(Locale.US, "%,.0f", marketSnap.goldThbBaht)}"
-            } else if (settings.marketEnabled) "ทอง/หุ้น" else "ปิดอยู่"
+            val twincoreState by vm.twincoreLinkState.collectAsState()
+            val savedIpCams = remember(settings.ezvizCamerasJson) {
+                BkEzvizCameraHelper.parseCamerasJson(settings.ezvizCamerasJson).size
+            }
+            val goldBadge = when {
+                marketSnap.goldUsd > 0.0 -> "\$${String.format(Locale.US, "%,.0f", marketSnap.goldUsd)}"
+                marketSnap.goldThbBaht > 0.0 -> "฿${String.format(Locale.US, "%,.0f", marketSnap.goldThbBaht)}"
+                settings.marketEnabled -> "ทอง/หุ้น"
+                else -> "ปิดอยู่"
+            }
 
-            val tiles = listOf(
-                HubTileSpec(
-                    icon = SettingsPage.AI_BRAIN.icon,
-                    tint = BkColors.Cyan,
-                    label = "สมอง AI",
-                    badge = if (hasApiKey) settings.agentName else "ใส่คีย์",
-                    active = hasApiKey,
-                    onClick = { activePage = SettingsPage.AI_BRAIN }
+            val sections: List<Pair<String, List<HubTileSpec>>> = listOf(
+                "สมอง AI & เสียงพูด" to listOf(
+                    HubTileSpec(
+                        icon = SettingsPage.AI_API.icon,
+                        tint = BkColors.Cyan,
+                        label = "API & โมเดล",
+                        badge = if (hasApiKey) settings.agentName else "ใส่คีย์",
+                        active = hasApiKey,
+                        onClick = { activePage = SettingsPage.AI_API }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.AI_VOICE.icon,
+                        tint = BkColors.Cyan,
+                        label = "เสียง & บุคลิก",
+                        badge = settings.liveVoiceName,
+                        active = true,
+                        onClick = { activePage = SettingsPage.AI_VOICE }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.VOICE_MIC.icon,
+                        tint = BkColors.Emerald,
+                        label = "ไมค์ & ปลุก",
+                        badge = if (wakeOn || settings.standbyWakeEnabled) "เปิดอยู่" else "ปิดอยู่",
+                        active = wakeOn || settings.standbyWakeEnabled,
+                        onClick = { activePage = SettingsPage.VOICE_MIC }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.MEDIA_ALARM.icon,
+                        tint = Color(0xFFFF4FD8),
+                        label = "เพลง & ปลุกเช้า",
+                        badge = if (settings.dndEnabled) "DND เปิด" else "พร้อมใช้",
+                        active = false,
+                        onClick = { activePage = SettingsPage.MEDIA_ALARM }
+                    )
                 ),
-                HubTileSpec(
-                    icon = SettingsPage.VOICE_WAKE.icon,
-                    tint = BkColors.Emerald,
-                    label = "เสียง & ปลุก",
-                    badge = if (wakeOn || settings.standbyWakeEnabled) "เปิดอยู่" else "ปิดอยู่",
-                    active = wakeOn || settings.standbyWakeEnabled,
-                    onClick = { activePage = SettingsPage.VOICE_WAKE }
+                "หุ่นยนต์ · หน้าจอ · ตลาดสด" to listOf(
+                    HubTileSpec(
+                        icon = SettingsPage.AVATAR_3D.icon,
+                        tint = BkColors.Sky,
+                        label = "หุ่น 3D",
+                        badge = curAv?.displayName?.take(9) ?: "${allAvatars.size} ตัว",
+                        active = true,
+                        onClick = { activePage = SettingsPage.AVATAR_3D }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.HUD_THEME.icon,
+                        tint = BkColors.Amber,
+                        label = "ธีม & นาฬิกา",
+                        badge = pal.labelTh.substringBefore(" ").take(9),
+                        active = settings.phoneNightAuto,
+                        onClick = { activePage = SettingsPage.HUD_THEME }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.IP_CAMERA.icon,
+                        tint = BkColors.Cyan,
+                        label = "กล้อง IP/RTSP",
+                        badge = if (savedIpCams > 0) "$savedIpCams ตัว" else "เพิ่มกล้อง",
+                        active = savedIpCams > 0,
+                        onClick = { activePage = SettingsPage.IP_CAMERA }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.AI_CAMERA.icon,
+                        tint = if (sentryOn) BkColors.Crimson else BkColors.Sky,
+                        label = "กล้อง AI/Sentry",
+                        badge = if (sentryOn) "เฝ้าบ้าน" else if (visionOn) "Vision" else "ปิดอยู่",
+                        active = visionOn || sentryOn,
+                        onClick = { activePage = SettingsPage.AI_CAMERA }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.MARKET.icon,
+                        tint = BkColors.Amber,
+                        label = "กราฟทอง/หุ้น",
+                        badge = goldBadge,
+                        active = settings.marketEnabled,
+                        onClick = { activePage = SettingsPage.MARKET }
+                    )
                 ),
-                HubTileSpec(
-                    icon = SettingsPage.AVATAR_3D.icon,
-                    tint = BkColors.Sky,
-                    label = "หุ่น 3D",
-                    badge = curAv?.displayName?.take(10) ?: "${allAvatars.size} ตัว",
-                    active = true,
-                    onClick = { activePage = SettingsPage.AVATAR_3D }
+                "บ้านอัจฉริยะ & รีโมต" to listOf(
+                    HubTileSpec(
+                        icon = SettingsPage.TUYA.icon,
+                        tint = BkColors.Cyan,
+                        label = "ไฟบ้าน Tuya",
+                        badge = if (smartState.configured) "${smartState.devices.size} ตัว" else "ตั้งค่า",
+                        active = smartState.configured,
+                        onClick = { activePage = SettingsPage.TUYA }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.ROUTINES.icon,
+                        tint = BkColors.Emerald,
+                        label = "Routines",
+                        badge = "${routines.size} งาน",
+                        active = routines.any { it.scheduleEnabled },
+                        onClick = { activePage = SettingsPage.ROUTINES }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.IR_BLASTER.icon,
+                        tint = BkColors.Cyan,
+                        label = "รีโมต IR",
+                        badge = if (hasIr) "${customRemotes.size} ชุด" else "ไม่มี IR",
+                        active = hasIr,
+                        onClick = { activePage = SettingsPage.IR_BLASTER }
+                    )
                 ),
-                HubTileSpec(
-                    icon = SettingsPage.HUD_CAMERA.icon,
-                    tint = BkColors.Amber,
-                    label = "ธีม & กล้อง",
-                    badge = pal.labelTh.substringBefore(" ").take(9),
-                    active = visionOn || sentryOn,
-                    onClick = { activePage = SettingsPage.HUD_CAMERA }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.MARKET.icon,
-                    tint = BkColors.Amber,
-                    label = "ตลาด & ทอง",
-                    badge = goldBadge,
-                    active = settings.marketEnabled,
-                    onClick = { activePage = SettingsPage.MARKET }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.TUYA.icon,
-                    tint = BkColors.Cyan,
-                    label = "ไฟบ้าน Tuya",
-                    badge = if (smartState.configured) "${smartState.devices.size} ตัว" else "ตั้งค่า",
-                    active = smartState.configured,
-                    onClick = { activePage = SettingsPage.TUYA }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.ROUTINES.icon,
-                    tint = BkColors.Emerald,
-                    label = "Routines",
-                    badge = "${routines.size} งาน",
-                    active = routines.any { it.scheduleEnabled },
-                    onClick = { activePage = SettingsPage.ROUTINES }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.IR_BLASTER.icon,
-                    tint = BkColors.Cyan,
-                    label = "รีโมต IR",
-                    badge = if (hasIr) "${customRemotes.size} ชุด" else "ไม่มี IR",
-                    active = hasIr,
-                    onClick = { activePage = SettingsPage.IR_BLASTER }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.SATELLITE.icon,
-                    tint = BkColors.Cyan,
-                    label = "บอร์ดรอง ESP",
-                    badge = if (satRunning) "$onlineSats ออนไลน์" else "ปิดอยู่",
-                    active = satRunning && onlineSats > 0,
-                    onClick = { activePage = SettingsPage.SATELLITE }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.ESP_FLASHER.icon,
-                    tint = BkColors.Emerald,
-                    label = "อัปเดต OTA",
-                    badge = if (usbBoards.isNotEmpty()) "USB ${usbBoards.size}" else "Wi-Fi/USB",
-                    active = usbBoards.isNotEmpty(),
-                    onClick = {
-                        vm.refreshUsbBoards()
-                        activePage = SettingsPage.ESP_FLASHER
-                    }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.WEB_BACKUP.icon,
-                    tint = BkColors.Sky,
-                    label = "Web & ZIP",
-                    badge = if (studioRunning) ":8080 เปิด" else "สำรองข้อมูล",
-                    active = studioRunning,
-                    onClick = { activePage = SettingsPage.WEB_BACKUP }
-                ),
-                HubTileSpec(
-                    icon = SettingsPage.DATA_LOG.icon,
-                    tint = if (errCount > 0) BkColors.Amber else BkColors.Sky,
-                    label = "Log ระบบ",
-                    badge = if (errCount > 0) "ERR $errCount" else "${logs.size} แถว",
-                    active = false,
-                    onClick = { activePage = SettingsPage.DATA_LOG }
+                "บอร์ด ESP32 & ระบบ" to listOf(
+                    HubTileSpec(
+                        icon = SettingsPage.SATELLITE.icon,
+                        tint = BkColors.Cyan,
+                        label = "บอร์ดรองเสียง",
+                        badge = if (satRunning) "$onlineSats ออนไลน์" else "ปิดอยู่",
+                        active = satRunning && onlineSats > 0,
+                        onClick = { activePage = SettingsPage.SATELLITE }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.TWINCORE.icon,
+                        tint = if (twincoreState.isLinked()) BkColors.Emerald else BkColors.Sky,
+                        label = "จอ TWINCORE",
+                        badge = if (twincoreState.isLinked()) "เชื่อมต่อแล้ว" else if (settings.twincoreEnabled) "รอเชื่อม" else "ปิดอยู่",
+                        active = twincoreState.isLinked(),
+                        onClick = { activePage = SettingsPage.TWINCORE }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.ESP_FLASHER.icon,
+                        tint = BkColors.Emerald,
+                        label = "อัปเดต OTA",
+                        badge = if (usbBoards.isNotEmpty()) "USB ${usbBoards.size}" else "Wi-Fi/USB",
+                        active = usbBoards.isNotEmpty(),
+                        onClick = {
+                            vm.refreshUsbBoards()
+                            activePage = SettingsPage.ESP_FLASHER
+                        }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.WEB_STUDIO.icon,
+                        tint = BkColors.Sky,
+                        label = "Web Studio",
+                        badge = if (studioRunning) ":8080 เปิด" else "ปิดอยู่",
+                        active = studioRunning,
+                        onClick = { activePage = SettingsPage.WEB_STUDIO }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.BACKUP_LAUNCHER.icon,
+                        tint = BkColors.Emerald,
+                        label = "สำรอง & โฮม",
+                        badge = if (isLauncher) "Launcher" else "ZIP / แชท",
+                        active = isLauncher,
+                        onClick = { activePage = SettingsPage.BACKUP_LAUNCHER }
+                    ),
+                    HubTileSpec(
+                        icon = SettingsPage.DATA_LOG.icon,
+                        tint = if (errCount > 0) BkColors.Amber else BkColors.Sky,
+                        label = "Log ระบบ",
+                        badge = if (errCount > 0) "ERR $errCount" else "${logs.size} แถว",
+                        active = false,
+                        onClick = { activePage = SettingsPage.DATA_LOG }
+                    )
                 )
             )
 
@@ -311,30 +380,41 @@ fun SystemControlCenter(
                     .fillMaxSize()
                     .verticalScroll(hubScrollState)
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("ศูนย์ควบคุม BK v2.6.2", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("แตะไอคอนเพื่อตั้งค่า", color = BkColors.TextSecondary, fontSize = 11.sp)
+                    Text("ศูนย์ควบคุม BK v2.8.0", color = BkColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("18 เมนูย่อย · แตะเลือก", color = BkColors.TextSecondary, fontSize = 11.sp)
                 }
 
-                tiles.chunked(3).forEach { rowTiles ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        rowTiles.forEach { t ->
-                            SettingsHubIconTile(
-                                spec = t,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        repeat(3 - rowTiles.size) {
-                            Spacer(Modifier.weight(1f))
+                sections.forEach { (groupTitle, groupTiles) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            groupTitle,
+                            color = BkColors.Cyan.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 2.dp)
+                        )
+                        groupTiles.chunked(3).forEach { rowTiles ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowTiles.forEach { t ->
+                                    SettingsHubIconTile(
+                                        spec = t,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(3 - rowTiles.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }
@@ -379,19 +459,56 @@ fun SystemControlCenter(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     when (activePage) {
-                        SettingsPage.AI_BRAIN -> AiBrainSettingsPage(
+                        SettingsPage.AI_API -> AiBrainSettingsPage(
                             vm = vm,
                             hasApiKey = hasApiKey,
                             selfTestReport = selfTestReport,
-                            selfTesting = selfTesting
+                            selfTesting = selfTesting,
+                            showApiAndIdentity = true,
+                            showVoicePersona = false
                         )
-                        SettingsPage.VOICE_WAKE -> VoiceWakeSettingsPage(
+                        SettingsPage.AI_VOICE -> {
+                            AiBrainSettingsPage(
+                                vm = vm,
+                                hasApiKey = hasApiKey,
+                                selfTestReport = selfTestReport,
+                                selfTesting = selfTesting,
+                                showApiAndIdentity = false,
+                                showVoicePersona = true
+                            )
+                            VoiceWakeSettingsPage(
+                                vm = vm,
+                                context = context,
+                                wakeOn = wakeOn,
+                                wakeStatus = wakeStatus,
+                                liveRms = liveRms,
+                                requireMic = ::requireMic,
+                                showMicWake = false,
+                                showOfflineTts = true,
+                                showMediaAlarm = false
+                            )
+                        }
+                        SettingsPage.VOICE_MIC -> VoiceWakeSettingsPage(
                             vm = vm,
                             context = context,
                             wakeOn = wakeOn,
                             wakeStatus = wakeStatus,
                             liveRms = liveRms,
-                            requireMic = ::requireMic
+                            requireMic = ::requireMic,
+                            showMicWake = true,
+                            showOfflineTts = false,
+                            showMediaAlarm = false
+                        )
+                        SettingsPage.MEDIA_ALARM -> VoiceWakeSettingsPage(
+                            vm = vm,
+                            context = context,
+                            wakeOn = wakeOn,
+                            wakeStatus = wakeStatus,
+                            liveRms = liveRms,
+                            requireMic = ::requireMic,
+                            showMicWake = false,
+                            showOfflineTts = false,
+                            showMediaAlarm = true
                         )
                         SettingsPage.AVATAR_3D -> AvatarLauncherSettingsPage(
                             vm = vm,
@@ -400,15 +517,42 @@ fun SystemControlCenter(
                             notice = notice,
                             requireCamera = ::requireCamera,
                             onPickGlb = { glbPicker.launch(arrayOf("*/*")) },
-                            onPickHistory = { historyPicker.launch(arrayOf("*/*")) }
+                            onPickHistory = { historyPicker.launch(arrayOf("*/*")) },
+                            showAvatars = true,
+                            showLauncher = false
                         )
-                        SettingsPage.HUD_CAMERA -> HudCameraSettingsPage(
+                        SettingsPage.HUD_THEME -> HudCameraSettingsPage(
                             vm = vm,
                             visionOn = visionOn,
                             sentryOn = sentryOn,
                             sentryCount = sentryCount,
                             requireCamera = ::requireCamera,
-                            requireMic = ::requireMic
+                            requireMic = ::requireMic,
+                            showTheme = true,
+                            showAiCamera = false,
+                            showIpCamera = false
+                        )
+                        SettingsPage.IP_CAMERA -> HudCameraSettingsPage(
+                            vm = vm,
+                            visionOn = visionOn,
+                            sentryOn = sentryOn,
+                            sentryCount = sentryCount,
+                            requireCamera = ::requireCamera,
+                            requireMic = ::requireMic,
+                            showTheme = false,
+                            showAiCamera = false,
+                            showIpCamera = true
+                        )
+                        SettingsPage.AI_CAMERA -> HudCameraSettingsPage(
+                            vm = vm,
+                            visionOn = visionOn,
+                            sentryOn = sentryOn,
+                            sentryCount = sentryCount,
+                            requireCamera = ::requireCamera,
+                            requireMic = ::requireMic,
+                            showTheme = false,
+                            showAiCamera = true,
+                            showIpCamera = false
                         )
                         SettingsPage.MARKET -> MarketSettingsPage(vm = vm)
                         SettingsPage.TUYA -> TuyaSettingsPage(
@@ -428,17 +572,59 @@ fun SystemControlCenter(
                             onOpenOtaFlasher = {
                                 vm.refreshAllSatelliteConfigs()
                                 activePage = SettingsPage.ESP_FLASHER
-                            }
+                            },
+                            showSatellites = true,
+                            showTwincoreLegacy = false
+                        )
+                        SettingsPage.TWINCORE -> SatelliteEsp32SettingsPage(
+                            vm = vm,
+                            status = status,
+                            state = state,
+                            savedHost = savedHost,
+                            savedKey = savedKey,
+                            boards = boards,
+                            scanning = scanning,
+                            onOpenOtaFlasher = {
+                                vm.refreshAllSatelliteConfigs()
+                                activePage = SettingsPage.ESP_FLASHER
+                            },
+                            showSatellites = false,
+                            showTwincoreLegacy = true
                         )
                         SettingsPage.ESP_FLASHER -> EspFlasherSettingsPage(vm = vm)
-                        SettingsPage.WEB_BACKUP -> WebBackupSettingsPage(
+                        SettingsPage.WEB_STUDIO -> WebBackupSettingsPage(
                             vm = vm,
                             context = context,
                             studioRunning = studioRunning,
                             studioUrl = studioUrl,
-                            onExportZip = { backupExportPicker.launch("bk-backup-v1.3.0.zip") },
-                            onRestoreZip = { backupRestorePicker.launch(arrayOf("application/zip", "*/*")) }
+                            onExportZip = { backupExportPicker.launch("bk-backup-v2.8.0.zip") },
+                            onRestoreZip = { backupRestorePicker.launch(arrayOf("application/zip", "*/*")) },
+                            showWebStudio = true,
+                            showBackup = false
                         )
+                        SettingsPage.BACKUP_LAUNCHER -> {
+                            WebBackupSettingsPage(
+                                vm = vm,
+                                context = context,
+                                studioRunning = studioRunning,
+                                studioUrl = studioUrl,
+                                onExportZip = { backupExportPicker.launch("bk-backup-v2.8.0.zip") },
+                                onRestoreZip = { backupRestorePicker.launch(arrayOf("application/zip", "*/*")) },
+                                showWebStudio = false,
+                                showBackup = true
+                            )
+                            AvatarLauncherSettingsPage(
+                                vm = vm,
+                                context = context,
+                                isLauncher = isLauncher,
+                                notice = notice,
+                                requireCamera = ::requireCamera,
+                                onPickGlb = { glbPicker.launch(arrayOf("*/*")) },
+                                onPickHistory = { historyPicker.launch(arrayOf("*/*")) },
+                                showAvatars = false,
+                                showLauncher = true
+                            )
+                        }
                         SettingsPage.DATA_LOG -> DataLogSettingsPage(vm = vm, context = context)
                         SettingsPage.HUB -> Unit
                     }
@@ -521,7 +707,9 @@ private fun AiBrainSettingsPage(
     vm: JavitViewModel,
     hasApiKey: Boolean,
     selfTestReport: String,
-    selfTesting: Boolean
+    selfTesting: Boolean,
+    showApiAndIdentity: Boolean = true,
+    showVoicePersona: Boolean = true
 ) {
     val settings by vm.settings.collectAsState()
     var geminiKeyInput by remember { mutableStateOf("") }
@@ -529,6 +717,7 @@ private fun AiBrainSettingsPage(
     var userNameInput by remember(settings.userName) { mutableStateOf(settings.userName) }
     var weatherCityInput by remember(settings.weatherCity) { mutableStateOf(settings.weatherCity) }
 
+    if (showApiAndIdentity) {
     BkHudCard(active = hasApiKey, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Key, "Gemini API Key & โมเดลเสียงสด", BkColors.Cyan)
@@ -578,7 +767,9 @@ private fun AiBrainSettingsPage(
             }
         }
     }
+    }
 
+    if (showVoicePersona) {
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.RecordVoiceOver, "เปลี่ยนเสียงพูด · เพศ · บุคลิก AI", BkColors.Cyan)
@@ -649,7 +840,9 @@ private fun AiBrainSettingsPage(
             }
         }
     }
+    }
 
+    if (showApiAndIdentity) {
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Badge, "ตั้งชื่อ AI · ชื่อผู้ใช้ · ทดสอบระบบ", BkColors.Emerald)
@@ -718,6 +911,7 @@ private fun AiBrainSettingsPage(
             }
         }
     }
+    }
 }
 
 // =========================================================================
@@ -730,9 +924,13 @@ private fun VoiceWakeSettingsPage(
     wakeOn: Boolean,
     wakeStatus: String,
     liveRms: Float,
-    requireMic: (() -> Unit) -> Unit
+    requireMic: (() -> Unit) -> Unit,
+    showMicWake: Boolean = true,
+    showOfflineTts: Boolean = true,
+    showMediaAlarm: Boolean = true
 ) {
     val settings by vm.settings.collectAsState()
+    if (showMicWake) {
     BkHudCard(active = wakeOn, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.GraphicEq, "ไมโครโฟนระยะไกล & การปลุกด้วยเสียง", BkColors.Emerald)
@@ -871,7 +1069,9 @@ private fun VoiceWakeSettingsPage(
             }
         }
     }
+    }
 
+    if (showOfflineTts) {
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.AutoMirrored.Filled.VolumeUp, "เสียงพูดออฟไลน์ (Capy Nano TTS) & สิทธิ์ปลุกจอดับ", BkColors.Cyan)
@@ -956,8 +1156,10 @@ private fun VoiceWakeSettingsPage(
             )
         }
     }
+    }
 
     // v2.5.0: Quick Media (YouTube + Offline Ambient + Alarms + Morning Briefing) Card
+    if (showMediaAlarm) {
     val musicState by vm.musicState.collectAsState()
     val ambientState by vm.ambientState.collectAsState()
     val savedAlarms = remember(settings.alarmsJson) { BkTimerAlarmHelper.parseAlarmsJson(settings.alarmsJson) }
@@ -1071,6 +1273,7 @@ private fun VoiceWakeSettingsPage(
             }
         }
     }
+    }
 }
 
 // =========================================================================
@@ -1084,7 +1287,9 @@ private fun AvatarLauncherSettingsPage(
     notice: String,
     requireCamera: (() -> Unit) -> Unit,
     onPickGlb: () -> Unit,
-    onPickHistory: () -> Unit
+    onPickHistory: () -> Unit,
+    showAvatars: Boolean = true,
+    showLauncher: Boolean = true
 ) {
     val settings by vm.settings.collectAsState()
     val allAvatars by vm.avatars.collectAsState()
@@ -1092,6 +1297,7 @@ private fun AvatarLauncherSettingsPage(
     val tuning by vm.selectedAvatarTuning.collectAsState()
     val curAv = allAvatars.firstOrNull { it.id == selAvatarId }
 
+    if (showAvatars) {
     BkHudCard(active = true, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.SmartToy, "คลังตัวละคร 3D (${allAvatars.size} ตัว)", BkColors.Cyan)
@@ -1233,7 +1439,9 @@ private fun AvatarLauncherSettingsPage(
             if (notice.isNotEmpty()) Text(notice, fontSize = 12.sp, color = BkColors.Amber)
         }
     }
+    }
 
+    if (showLauncher) {
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Home, "หน้าโฮมหลัก (Launcher), ระบบเครื่อง & แชท", BkColors.Sky)
@@ -1277,6 +1485,7 @@ private fun AvatarLauncherSettingsPage(
             }
         }
     }
+    }
 }
 
 // =========================================================================
@@ -1289,9 +1498,13 @@ private fun HudCameraSettingsPage(
     sentryOn: Boolean,
     sentryCount: Int,
     requireCamera: (() -> Unit) -> Unit,
-    requireMic: (() -> Unit) -> Unit
+    requireMic: (() -> Unit) -> Unit,
+    showTheme: Boolean = true,
+    showAiCamera: Boolean = true,
+    showIpCamera: Boolean = true
 ) {
     val settings by vm.settings.collectAsState()
+    if (showTheme) {
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Palette, "ธีม HUD Iron Man · นาฬิกากลางคืน · เสียง SFX", BkColors.Amber)
@@ -1521,12 +1734,14 @@ private fun HudCameraSettingsPage(
             }
         }
     }
+    }
 
     val context = LocalContext.current
     val sentryPhotos by vm.sentryPhotos.collectAsState()
     val sentryFront by vm.sentryFrontCamera.collectAsState()
     var previewPhoto by remember { mutableStateOf<File?>(null) }
 
+    if (showAiCamera) {
     BkHudCard(active = visionOn || sentryOn, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Videocam, "กล้อง AI สด & กล้องเฝ้าบ้าน (C1, C6)", BkColors.Cyan)
@@ -1665,8 +1880,10 @@ private fun HudCameraSettingsPage(
             }
         }
     }
+    }
 
-    // v2.6.1: User-Configurable EZVIZ / RTSP IP Cameras (Supports legacy C6N v5.3.2 build 230818 + visible password + edit!)
+    // v2.6.1: User-Configurable EZVIZ / RTSP IP Cameras
+    if (showIpCamera) {
     val savedEzvizCams = remember(settings.ezvizCamerasJson) {
         BkEzvizCameraHelper.parseCamerasJson(settings.ezvizCamerasJson)
     }
@@ -1874,6 +2091,7 @@ private fun HudCameraSettingsPage(
                 color = BkColors.Emerald
             )
         }
+    }
     }
 
     previewPhoto?.let { file ->
@@ -2804,7 +3022,9 @@ private fun SatelliteEsp32SettingsPage(
     savedKey: String,
     boards: List<DiscoveredBoard>,
     scanning: Boolean,
-    onOpenOtaFlasher: () -> Unit = {}
+    onOpenOtaFlasher: () -> Unit = {},
+    showSatellites: Boolean = true,
+    showTwincoreLegacy: Boolean = true
 ) {
     val settings by vm.settings.collectAsState()
     val satPeers by vm.satellitePeers.collectAsState()
@@ -2823,6 +3043,7 @@ private fun SatelliteEsp32SettingsPage(
         if (satPeers.isNotEmpty()) vm.refreshAllSatelliteConfigs()
     }
 
+    if (showSatellites) {
     BkHudCard(active = satRunning && satPeers.any { it.isOnline() }, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -2876,38 +3097,6 @@ private fun SatelliteEsp32SettingsPage(
                     checked = settings.satelliteBroadcastAlerts,
                     onCheckedChange = { on -> vm.updateSettings { it.copy(satelliteBroadcastAlerts = on) } }
                 )
-            }
-            val twincoreState by vm.twincoreLinkState.collectAsState()
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    val linked = twincoreState.isLinked()
-                    Text("เชื่อมจอ TWINCORE (3 จอ + ไฟ WS2812 + ปุ่มทัช)", color = BkColors.TextPrimary, fontSize = 12.sp)
-                    Text(
-                        if (linked) "🟢 เชื่อมต่อแล้ว (${twincoreState.peerIp}) · UDP :37022/:37023"
-                        else "ส่งสถานะ AI, เพลง, ทองคำ, Tuya, Timer ไป ESP32 TWINCORE ผ่าน Wi-Fi",
-                        color = if (linked) BkColors.Emerald else BkColors.TextSecondary,
-                        fontSize = 10.sp
-                    )
-                }
-                Switch(
-                    checked = settings.twincoreEnabled,
-                    onCheckedChange = { on -> vm.updateSettings { it.copy(twincoreEnabled = on) } }
-                )
-            }
-            if (settings.twincoreEnabled) {
-                OutlinedButton(
-                    onClick = { vm.sendTwincoreTestPulse() },
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 6.dp)
-                ) {
-                    Icon(Icons.Default.Tv, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("🖥️ ทดสอบส่งข้อมูลไปจอ TWINCORE", fontSize = 11.sp)
-                }
             }
             if (satPeers.any { it.isOnline() }) {
                 OutlinedButton(
@@ -3033,6 +3222,50 @@ private fun SatelliteEsp32SettingsPage(
             }
         }
     }
+    }
+
+    if (showTwincoreLegacy) {
+    val twincoreState by vm.twincoreLinkState.collectAsState()
+    BkHudCard(active = twincoreState.isLinked(), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeader(Icons.Default.Tv, "จอโต๊ะคอม TWINCORE (3 จอ + WS2812 + ปุ่มทัช)", BkColors.Emerald)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    val linked = twincoreState.isLinked()
+                    Text("เปิดการเชื่อมต่อ 2 ทางผ่าน Wi-Fi", color = BkColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (linked) "🟢 เชื่อมต่อแล้ว (${twincoreState.peerIp}) · UDP :37022 / :37023"
+                        else "ส่งสถานะ AI, เพลง, ทองไทย 96.5%, BTC, น้ำมัน G95, Tuya, Timer ไปยังบอร์ด TWINCORE",
+                        color = if (linked) BkColors.Emerald else BkColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = settings.twincoreEnabled,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(twincoreEnabled = on) } }
+                )
+            }
+            if (settings.twincoreEnabled) {
+                Button(
+                    onClick = { vm.sendTwincoreTestPulse() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Tv, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("🖥️ ทดสอบส่งข้อมูล & Pop-up ไปจอ TWINCORE", fontSize = 12.sp)
+                }
+            }
+            Text(
+                "แตะปุ่ม TTP223: 1 ครั้ง = โบกมือ/สลับหน้า · 2 ครั้ง = Play/Pause เพลงหรือปิดเสียงปลุก · ค้าง 1 วิ = ปรับแสงไฟ",
+                fontSize = 10.sp,
+                color = BkColors.TextSecondary
+            )
+        }
+    }
 
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3070,6 +3303,7 @@ private fun SatelliteEsp32SettingsPage(
             LegacyEsp32Controls(status, state, vm)
         }
     }
+    }
 }
 
 // =========================================================================
@@ -3082,11 +3316,14 @@ private fun WebBackupSettingsPage(
     studioRunning: Boolean,
     studioUrl: String,
     onExportZip: () -> Unit,
-    onRestoreZip: () -> Unit
+    onRestoreZip: () -> Unit,
+    showWebStudio: Boolean = true,
+    showBackup: Boolean = true
 ) {
     val settings by vm.settings.collectAsState()
     var copiedMsg by remember { mutableStateOf("") }
 
+    if (showWebStudio) {
     BkHudCard(active = studioRunning, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Computer, "BK Web Studio (คุมจากคอมผ่าน Wi-Fi)", BkColors.Sky)
@@ -3123,7 +3360,9 @@ private fun WebBackupSettingsPage(
             if (copiedMsg.isNotEmpty()) Text(copiedMsg, fontSize = 11.sp, color = BkColors.Emerald)
         }
     }
+    }
 
+    if (showBackup) {
     BkHudCard(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeader(Icons.Default.Backup, "สำรอง / กู้คืนข้อมูลทั้งหมด (.zip)", BkColors.Emerald)
@@ -3137,6 +3376,7 @@ private fun WebBackupSettingsPage(
                 OutlinedButton(onClick = onRestoreZip, modifier = Modifier.weight(1f)) { Text("กู้คืน (.zip)", fontSize = 12.sp) }
             }
         }
+    }
     }
 }
 

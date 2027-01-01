@@ -125,6 +125,9 @@ fun BkHome(
     val ezvizInspecting by vm.ezvizInspecting.collectAsState()
     val ezvizInspectResult by vm.ezvizInspectResult.collectAsState()
     val ezvizCaptureSeq by vm.ezvizCaptureSeq.collectAsState()
+    val activeMarketChartSymbol by vm.activeMarketChartSymbol.collectAsState()
+    val marketSnap by vm.marketSnapshot.collectAsState()
+    val marketLoading by vm.marketLoading.collectAsState()
     var timerTickNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(activeTimers.isNotEmpty(), ambientState.sleepEndMs) {
         if (activeTimers.isEmpty() && ambientState.sleepEndMs <= 0L) return@LaunchedEffect
@@ -606,6 +609,16 @@ fun BkHome(
                 }
                 item {
                     HudPill(
+                        text = if (activeMarketChartSymbol != null) "ปิดกราฟทอง" else "กราฟทอง/หุ้น",
+                        icon = Icons.Default.ShowChart,
+                        accent = BkColors.Amber,
+                        active = activeMarketChartSymbol != null,
+                        glassAlpha = glassAlpha,
+                        onClick = { vm.toggleHomeMarketChart() }
+                    )
+                }
+                item {
+                    HudPill(
                         text = "นาฬิกากลางคืน",
                         icon = Icons.Default.NightlightRound,
                         accent = pal.secondary,
@@ -725,6 +738,20 @@ fun BkHome(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
+            // Lazy-loaded Live Candlestick Market Chart Overlay (XAU/USD international gold + watchlist)
+            val chartSym = activeMarketChartSymbol
+            if (chartSym != null) {
+                BkMarketChartOverlay(
+                    selectedSymbol = chartSym,
+                    snapshot = marketSnap,
+                    loading = marketLoading,
+                    onSelectSymbol = { vm.openMarketChart(it) },
+                    onRefresh = { vm.refreshMarketNow() },
+                    onClose = { vm.closeMarketChart() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             // Lazy-loaded EZVIZ / RTSP Live Camera Overlay (0 MB RAM when closed!)
             val ezCam = activeEzvizCamera
             if (ezCam != null) {

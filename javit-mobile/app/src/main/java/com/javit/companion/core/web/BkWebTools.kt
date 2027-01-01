@@ -243,7 +243,7 @@ class BkWebTools(
         return result
     }
 
-    internal fun runOilPrice(): JSONObject {
+    internal fun fetchOilPriceSilent(): JSONObject {
         val (code, body) = http.get("https://oil-price.bangchak.co.th/ApiOilPrice2/th")
         if (code != 200) return JSONObject().put("error", "ดึงราคาน้ำมันไม่สำเร็จ (HTTP $code)")
         val arr = JSONArray(body)
@@ -266,10 +266,16 @@ class BkWebTools(
             }
             items.put(item)
         }
-        val out = JSONObject()
+        return JSONObject()
             .put("source", "บางจาก (ราคาขายปลีก กทม. บาท/ลิตร)")
             .put("effective", root.optString("OilRemark2", root.optString("OilPriceDate", "")))
             .put("prices", items)
+    }
+
+    internal fun runOilPrice(): JSONObject {
+        val out = fetchOilPriceSilent()
+        if (out.has("error")) return out
+        val items = out.optJSONArray("prices") ?: return out
         val topRows = (0 until minOf(items.length(), 4)).mapNotNull { i ->
             val it = items.optJSONObject(i) ?: return@mapNotNull null
             it.optString("name").replace(" S EVO", "").take(18) to String.format(Locale.US, "%.2f ฿", it.optDouble("price_now", 0.0))
@@ -279,7 +285,7 @@ class BkWebTools(
                 kind = "OIL",
                 tag = "BANGCHAK OIL LIVE",
                 title = "ราคาน้ำมันขายปลีกวันนี้ (บาท/ลิตร)",
-                subtitle = root.optString("OilRemark2", "").take(48),
+                subtitle = out.optString("effective", "").take(48),
                 rows = topRows
             )
         )
@@ -663,5 +669,49 @@ class BkWebTools(
             "nasdaq" to ("NASDAQ:NDX" to "Nasdaq 100"),
             "dow" to ("DJ:DJI" to "Dow Jones")
         )
+
+        /** Extracts Gasohol 95 price from Bangchak API JSON (handles both Thai "แก๊สโซฮอล์ 95" & English "gasohol 95"). */
+        fun extractGasohol95Price(oilJson: JSONObject?): Double {
+            val prices = oilJson?.optJSONArray("prices") ?: return 0.0
+            for (i in 0 until prices.length()) {
+                val item = prices.optJSONObject(i) ?: continue
+                val n = item.optString("name", "").lowercase()
+                val p = item.optDouble("price_now", 0.0)
+                if (p > 0.0 && n.contains("95") && (n.contains("แก๊สโซฮอล์") || n.contains("gasohol"))) {
+                    return p
+                }
+            }
+            return 0.0
+        }
+
+        /** Extracts standard Diesel price from Bangchak API JSON (Thai "ไฮดีเซล" / "ดีเซล" or English "diesel"). */
+        fun extractDieselPrice(oilJson: JSONObject?): Double {
+            val prices = oilJson?.optJSONArray("prices") ?: return 0.0
+            for (i in 0 until prices.length()) {
+                val item = prices.optJSONObject(i) ?: continue
+                val n = item.optString("name", "").lowercase()
+                val p = item.optDouble("price_now", 0.0)
+                val isPremium = n.contains("premium") || n.contains("พรีเมียม") || n.contains("b20")
+                if (p > 0.0 && !isPremium && (n.contains("ดีเซล") || n.contains("diesel"))) {
+                    return p
+                }
+            }
+            return 0.0
+        }
+
+        /** Maps Thai/English voice queries to Yahoo Finance watchlist chart symbols for the Home chart overlay. */
+        fun resolveChartSymbol(rawQuery: String): String {
+            val q = rawQuery.trim().lowercase()
+            return when {
+                q.isEmpty() || q.contains("ทอง") || q.contains("gold") || q.contains("xau") -> "GC=F"
+                q.contains("บิตคอย") || q.contains("บิทคอย") || q.contains("bitcoin") || q.contains("btc") -> "BTC-USD"
+                q.contains("อินวิเดีย") || q.contains("nvidia") || q.contains("nvda") -> "NVDA"
+                q.contains("เทสลา") || q.contains("tesla") || q.contains("tsla") -> "TSLA"
+                q.contains("ปตท") || q.contains("ptt") -> "PTT.BK"
+                q.contains("หุ้นไทย") || q.contains("set") -> "^SET.BK"
+                q.contains("แอปเปิล") || q.contains("apple") || q.contains("aapl") -> "AAPL"
+                else -> rawQuery.trim().uppercase().ifBlank { "GC=F" }
+            }
+        }
     }
 }

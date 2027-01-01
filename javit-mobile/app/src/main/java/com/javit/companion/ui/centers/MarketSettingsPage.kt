@@ -76,17 +76,20 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                 }
             }
 
-            if (snap.goldThbBaht > 0.0) {
+            if (snap.goldUsd > 0.0 || snap.goldThbBaht > 0.0) {
+                var goldInUsd by remember { mutableStateOf(true) }
                 val up = snap.goldChangePct >= 0.0
                 val chgColor = if (up) BkColors.Emerald else BkColors.Crimson
-                val goldQuote = snap.quotes.firstOrNull { it.symbol.equals("GC=F", true) }
+                val goldQuote = snap.quotes.firstOrNull { it.symbol.equals("GC=F", true) || it.symbol.equals("XAUUSD=X", true) }
                 val goldScale = if (snap.goldUsd > 0.0) (snap.goldThbBaht / snap.goldUsd) else 1.0
+                val goldCandlesUsd = goldQuote?.candles.orEmpty()
                 val goldCandlesThb = remember(goldQuote, goldScale) {
-                    goldQuote?.candles.orEmpty().map {
+                    goldCandlesUsd.map {
                         MarketCandle(it.ts, it.open * goldScale, it.high * goldScale, it.low * goldScale, it.close * goldScale)
                     }
                 }
-                val goldPrevThb = (goldQuote?.prevClose ?: 0.0) * goldScale
+                val goldPrevUsd = goldQuote?.prevClose ?: 0.0
+                val goldPrevThb = goldPrevUsd * goldScale
 
                 Surface(
                     color = Color(0xFF141106),
@@ -98,9 +101,16 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("ทองคำแท่งไทย 96.5% (ประมาณการ/บาท)", fontSize = 10.sp, color = BkColors.TextSecondary, maxLines = 1)
                                 Text(
-                                    "฿${String.format(Locale.US, "%,.0f", snap.goldThbBaht)}",
+                                    if (goldInUsd) "ทองคำโลก XAU/USD (ราคาต่างประเทศ / ออนซ์)"
+                                    else "ทองคำแท่งไทย 96.5% (ประมาณการ / บาท)",
+                                    fontSize = 10.sp,
+                                    color = BkColors.TextSecondary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    if (goldInUsd) "\$${String.format(Locale.US, "%,.2f", snap.goldUsd)}"
+                                    else "฿${String.format(Locale.US, "%,.0f", snap.goldThbBaht)}",
                                     fontSize = 24.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
@@ -110,8 +120,9 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    "XAU \$${String.format(Locale.US, "%,.1f", snap.goldUsd)}",
-                                    fontSize = 13.sp,
+                                    if (goldInUsd) "ทองไทย ฿${String.format(Locale.US, "%,.0f", snap.goldThbBaht)}"
+                                    else "XAU \$${String.format(Locale.US, "%,.1f", snap.goldUsd)}",
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
                                     color = BkColors.TextPrimary,
@@ -126,13 +137,26 @@ internal fun MarketSettingsPage(vm: JavitViewModel) {
                                 )
                             }
                         }
-                        if (goldCandlesThb.size >= 2) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FilterChip(
+                                selected = goldInUsd,
+                                onClick = { goldInUsd = true },
+                                label = { Text("ทองโลก (USD/oz)", fontSize = 10.sp) }
+                            )
+                            FilterChip(
+                                selected = !goldInUsd,
+                                onClick = { goldInUsd = false },
+                                label = { Text("ทองไทย (฿/บาท)", fontSize = 10.sp) }
+                            )
+                        }
+                        val activeCandles = if (goldInUsd) goldCandlesUsd else goldCandlesThb
+                        if (activeCandles.size >= 2) {
                             RealCandlestickChart(
-                                candles = goldCandlesThb,
-                                prevClose = goldPrevThb,
-                                currency = "THB",
+                                candles = activeCandles,
+                                prevClose = if (goldInUsd) goldPrevUsd else goldPrevThb,
+                                currency = if (goldInUsd) "USD" else "THB",
                                 rangeLabel = goldQuote?.rangeLabel ?: "5D · 1H",
-                                chartHeight = 138.dp
+                                chartHeight = 142.dp
                             )
                         }
                     }
@@ -384,7 +408,7 @@ private fun MarketQuoteRow(
 }
 
 @Composable
-private fun RealCandlestickChart(
+internal fun RealCandlestickChart(
     candles: List<MarketCandle>,
     prevClose: Double,
     currency: String,

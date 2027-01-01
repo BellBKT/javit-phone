@@ -356,7 +356,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             ambientSoundTool(),
             timerAlarmTool(),
             morningBriefingTool(),
-            ezvizCameraTool()
+            ezvizCameraTool(),
+            marketChartTool()
         ) + webTools.allTools() + memoryStore.tools() + tasksStore.tools() + routineStore.tools()
     }
     private val toolsByName: Map<String, Tool> by lazy { allTools.associateBy { it.name } }
@@ -430,6 +431,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val ringingAlert = _ringingAlert.asStateFlow()
     private val _activeEzvizCamera = MutableStateFlow<BkIpCamera?>(null)
     val activeEzvizCamera = _activeEzvizCamera.asStateFlow()
+    private val _activeMarketChartSymbol = MutableStateFlow<String?>(null)
+    val activeMarketChartSymbol = _activeMarketChartSymbol.asStateFlow()
     private val _ezvizInspecting = MutableStateFlow(false)
     val ezvizInspecting = _ezvizInspecting.asStateFlow()
     private val _ezvizInspectResult = MutableStateFlow("")
@@ -476,7 +479,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         sentryFilesProvider = { cameraEngine.listSentryFiles() },
         statusProvider = {
             JSONObject()
-                .put("version", "2.7.1")
+                .put("version", "2.8.0")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -640,6 +643,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             "- timer_alarm: ตั้งเวลานับถอยหลัง (set_timer) หรือตั้งนาฬิกาปลุก (set_alarm) พร้อมแจ้งเตือนออกเสียงทุกห้อง (เช่น 'อีก 10 นาทีเตือนปิดแก๊ส' หรือ 'ปลุก 6 โมงครึ่ง')\n" +
             "- morning_briefing: รายงานสรุปตอนเช้าแบบ J.A.R.V.I.S. (อากาศสด + ทอง 96.5% + หุ้น + น้ำมัน + ข่าวเด่น 3 เรื่อง) เมื่อผู้ใช้ทักตอนเช้าหรือขอสรุปข่าวประจำวัน\n" +
             "- ezviz_camera: เปิดดูกล้องวงจรปิด EZVIZ / RTSP ในบ้าน (open/close/list) หรือแคปภาพสดจากกล้องให้ AI วิเคราะห์ (inspect) เช่น 'เปิดดูกล้องหน้าบ้าน' หรือ 'ดูกล้องหน้าบ้านให้หน่อย มีใครมาไหม'\n" +
+            "- market_chart: เปิดหรือปิดกราฟแท่งเทียนราคาทองคำโลก (XAU/USD) / บิตคอยน์ / หุ้น ลอยขึ้นมาบนหน้าหุ่นยนต์หลักทันที (action: 'open'/'close', symbol: 'ทองคำ'/'BTC'/'NVDA'/'TSLA'/'PTT') เช่น 'เปิดกราฟทองคำ', 'ดูกราฟทองต่างประเทศ', 'เปิดกราฟบิตคอยน์', 'ปิดกราฟ'\n" +
             "- save_memory / recall_memory / add_task / set_reminder / list_tasks\n" +
             "- open_app / open_screen ('smart_home','memory','tasks','apps','chat','system','night_stand','home') / go_home\n" +
             "- $tuyaHint$memBlock"
@@ -1734,7 +1738,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.7.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.8.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1.5-second lightweight TWINCORE 3-Screen + WS2812 UDP Telemetry Broadcaster (UDP :37022)
         viewModelScope.launch(Dispatchers.IO) {
@@ -2695,24 +2699,13 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             rows += "Bitcoin (BTC)" to "$$pStr ($cStr)"
         }
 
-        // 3. Oil Price (Bangchak prices array)
-        val oil = runCatching { webTools.runOilPrice() }.getOrNull()
-        val oilPrices = oil?.optJSONArray("prices")
-        var g95 = ""
-        var diesel = ""
-        if (oilPrices != null) {
-            for (i in 0 until oilPrices.length()) {
-                val item = oilPrices.optJSONObject(i) ?: continue
-                val n = item.optString("name", "").lowercase()
-                val p = item.optDouble("price_now", 0.0)
-                if (p <= 0.0) continue
-                if (g95.isEmpty() && n.contains("95") && n.contains("gasohol")) {
-                    g95 = String.format(Locale.US, "%.2f", p)
-                } else if (diesel.isEmpty() && n.contains("diesel") && !n.contains("premium")) {
-                    diesel = String.format(Locale.US, "%.2f", p)
-                }
-            }
-        }
+        // 3. Oil Price (Bangchak prices array — matches both Thai "แก๊สโซฮอล์ 95" & English)
+        val oil = runCatching { webTools.fetchOilPriceSilent() }.getOrNull()
+        val g95Val = BkWebTools.extractGasohol95Price(oil)
+        val dieselVal = BkWebTools.extractDieselPrice(oil)
+        if (g95Val > 0.0) cachedGasohol95Thb = g95Val
+        val g95 = if (g95Val > 0.0) String.format(Locale.US, "%.2f", g95Val) else ""
+        val diesel = if (dieselVal > 0.0) String.format(Locale.US, "%.2f", dieselVal) else ""
         if (g95.isNotBlank()) {
             parts += "ราคาน้ำมัน แก๊สโซฮอล์ 95 อยู่ที่ $g95 บาท${if (diesel.isNotBlank()) " ดีเซล $diesel บาท" else ""}"
             rows += "น้ำมัน (G95 / ดีเซล)" to "$g95 / ${diesel.ifBlank { "-" }} บ."
@@ -2958,6 +2951,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openEzvizCamera(camera: BkIpCamera) {
+        _activeMarketChartSymbol.value = null
         _ezvizInspectResult.value = ""
         _activeEzvizCamera.value = camera
         if (actionBus.screen.value != BkScreen.Home) {
@@ -3219,6 +3213,77 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun interrupt() = client.sendCmd("interrupt")
     fun setVolume(vol: Int) = client.sendCmd("volume", vol.coerceIn(0, 100))
 
+    fun openMarketChart(rawSymbolOrQuery: String = "GC=F") {
+        val sym = BkWebTools.resolveChartSymbol(rawSymbolOrQuery)
+        _activeEzvizCamera.value = null // Keep home stage uncluttered
+        _activeMarketChartSymbol.value = sym
+        if (actionBus.screen.value != BkScreen.Home) {
+            actionBus.goHome()
+        }
+        eventLog.info("MARKET", "Opened home candlestick chart '$sym'")
+        if (marketClient.snapshot.value.quotes.isEmpty() ||
+            marketClient.snapshot.value.quotes.none { it.symbol.equals(sym, ignoreCase = true) }
+        ) {
+            refreshMarketNow()
+        }
+    }
+
+    fun closeMarketChart() {
+        if (_activeMarketChartSymbol.value != null) {
+            eventLog.info("MARKET", "Closed home candlestick chart")
+        }
+        _activeMarketChartSymbol.value = null
+    }
+
+    fun toggleHomeMarketChart() {
+        if (_activeMarketChartSymbol.value != null) {
+            closeMarketChart()
+        } else {
+            openMarketChart("GC=F")
+        }
+    }
+
+    private fun marketChartTool(): Tool = Tool(
+        name = "market_chart",
+        description = "เปิดหรือปิดกราฟแท่งเทียนราคาทองคำโลก (XAU/USD), บิตคอยน์, หรือหุ้น ลอยบนหน้าหุ่นยนต์หลักทันที",
+        parameters = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put(
+                        "action",
+                        JSONObject()
+                            .put("type", "string")
+                            .put("enum", JSONArray().put("open").put("close"))
+                            .put("description", "open = เปิดกราฟแท่งเทียนบนหน้าหุ่นยนต์, close = ปิดกราฟ")
+                    )
+                    .put(
+                        "symbol",
+                        JSONObject()
+                            .put("type", "string")
+                            .put("description", "ชื่อหรือสัญลักษณ์ เช่น ทองคำ, XAU/USD, BTC, NVDA, TSLA, PTT (ค่าเริ่มต้น ทองคำโลก GC=F)")
+                    )
+            )
+            .put("required", JSONArray().put("action"))
+    ) { args ->
+        val action = args.optString("action", "open").trim().lowercase()
+        val symRaw = args.optString("symbol", "GC=F").trim()
+        if (action == "close") {
+            closeMarketChart()
+            JSONObject().put("ok", true).put("action", "closed")
+        } else {
+            val sym = BkWebTools.resolveChartSymbol(symRaw)
+            openMarketChart(sym)
+            val snap = marketClient.snapshot.value
+            val out = JSONObject().put("ok", true).put("symbol", sym)
+            if (sym == "GC=F" && snap.goldUsd > 0.0) {
+                out.put("gold_usd_oz", snap.goldUsd).put("gold_thb_baht", snap.goldThbBaht)
+            }
+            out
+        }
+    }
+
     fun sendTwincoreTestPulse() {
         twincoreBridge.pushToast("BK v2.7.0 LINKED OK!", 6_000L)
         viewModelScope.launch(Dispatchers.IO) {
@@ -3283,22 +3348,16 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             cfg.dndStartHour,
             cfg.dndEndHour
         )
-        // Refresh Gasohol 95 price quietly every 30 min so TWINCORE market dashboard stays live
-        if (nowMs - lastOilFetchMs > 30 * 60_000L) {
+        // Refresh Bangchak Gasohol 95 price quietly every 30 min (retry in 60s if still 0)
+        val oilRetryInterval = if (cachedGasohol95Thb <= 0.0) 60_000L else 30 * 60_000L
+        if (nowMs - lastOilFetchMs > oilRetryInterval) {
             lastOilFetchMs = nowMs
             runCatching {
-                val oil = webTools.runOilPrice()
-                val prices = oil.optJSONArray("prices")
-                if (prices != null) {
-                    for (i in 0 until prices.length()) {
-                        val item = prices.optJSONObject(i) ?: continue
-                        val n = item.optString("name", "").lowercase()
-                        val p = item.optDouble("price_now", 0.0)
-                        if (p > 0.0 && n.contains("95") && n.contains("gasohol")) {
-                            cachedGasohol95Thb = p
-                            break
-                        }
-                    }
+                val oil = webTools.fetchOilPriceSilent()
+                val g95 = BkWebTools.extractGasohol95Price(oil)
+                if (g95 > 0.0) {
+                    cachedGasohol95Thb = g95
+                    eventLog.info("TWINCORE", "Bangchak Oil G95 synced: $g95 THB")
                 }
             }
         }
