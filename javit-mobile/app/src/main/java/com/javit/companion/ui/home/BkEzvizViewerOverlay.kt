@@ -29,15 +29,18 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import com.javit.companion.core.camera.BkEzvizCameraHelper
 import com.javit.companion.core.camera.BkIpCamera
 import com.javit.companion.core.camera.BkRtspSdpFixProxy
+import com.javit.companion.core.camera.RtspConnectMode
 import com.javit.companion.ui.theme.BkColors
 import java.io.ByteArrayOutputStream
 
 /**
- * Lazy-loaded Media3 ExoPlayer RTSP Live Viewer for EZVIZ C6N (including legacy v5.3.2 build 230818)
- * and Hikvision LAN cameras. Releases ExoPlayer completely on close (0 MB RAM, 0% CPU when idle!)
- * and supports instant live JPEG frame capture from TextureView for Gemini Vision AI inspection!
+ * Lazy-loaded Media3 ExoPlayer RTSP Live Viewer for universal LAN IP cameras:
+ * EZVIZ C6N (legacy v5.3.2 & newer), TP-Link Tapo, Hikvision/HiLook DVR, Dahua/Imou, and ONVIF.
+ * Automatically tries Direct RTSP first (full Digest/Basic auth) and transparently falls back
+ * to BkRtspSdpFixProxy (for legacy EZVIZ C6N empty sprop) or UDP if needed.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -55,18 +58,25 @@ fun BkEzvizViewerOverlay(
 ) {
     val context = LocalContext.current
     var textureRef by remember { mutableStateOf<TextureView?>(null) }
-    var statusText by remember(camera.id) { mutableStateOf("กำลังเชื่อมต่อ RTSP (${camera.ip})...") }
-    var isPlaying by remember(camera.id) { mutableStateOf(false) }
-    var errorText by remember(camera.id) { mutableStateOf("") }
     var reloadNonce by remember(camera.id) { mutableIntStateOf(0) }
+    var connectMode by remember(camera.id, reloadNonce) { mutableStateOf(RtspConnectMode.DIRECT_TCP) }
+    var statusText by remember(camera.id, reloadNonce) { mutableStateOf("กำลังเชื่อมต่อ RTSP (${camera.ip})...") }
+    var isPlaying by remember(camera.id, reloadNonce) { mutableStateOf(false) }
+    var errorText by remember(camera.id, reloadNonce) { mutableStateOf("") }
     var lastHandledCaptureSeq by remember { mutableLongStateOf(0L) }
     val latestOnCapture by rememberUpdatedState(onCapturedFrameJpeg)
 
-    val rtspProxy = remember(camera.id, reloadNonce) {
-        runCatching { BkRtspSdpFixProxy(camera.buildRtspUrl()) }.getOrNull()
+    // Only spin up local loopback SDP-fix proxy when falling back for legacy cameras (e.g. EZVIZ C6N v5.3.2)
+    val rtspProxy = remember(camera.id, reloadNonce, connectMode) {
+        if (connectMode == RtspConnectMode.PROXY_TCP) {
+            runCatching { BkRtspSdpFixProxy(camera.buildRtspUrl()) }.getOrNull()
+        } else {
+            null
+        }
     }
 
-    val player = remember(camera.id, reloadNonce) {
+    val player = remember(camera.id, reloadNonce, connectMode) {
+        val activeMode = connectMode
         ExoPlayer.Builder(context).build().apply {
             volume = 0f // Keep LAN CCTV muted so it never triggers mic echo
             playWhenReady = true
@@ -74,11 +84,11 @@ fun BkEzvizViewerOverlay(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     when (playbackState) {
                         Player.STATE_BUFFERING -> {
-                            statusText = "กำลังดึงภาพสด RTSP..."
+                            statusText = "กำลังดึงภาพสด RTSP (${activeMode.badgeLabel})..."
                             errorText = ""
                         }
                         Player.STATE_READY -> {
-                            statusText = "สด · EZVIZ LAN RTSP"
+                            statusText = "สด · LAN RTSP (${activeMode.badgeLabel})"
                             isPlaying = true
                             errorText = ""
                         }
@@ -92,19 +102,36 @@ fun BkEzvizViewerOverlay(
 
                 override fun onRenderedFirstFrame() {
                     isPlaying = true
-                    statusText = "สด · EZVIZ LAN RTSP"
+                    statusText = "สด · LAN RTSP (${activeMode.badgeLabel})"
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
                     isPlaying = false
-                    errorText = "เชื่อมต่อไม่ได้: ${error.errorCodeName} (ตรวจ IP / รหัส 6 ตัว / LAN Live View)"
-                    statusText = "เชื่อมต่อไม่สำเร็จ"
+                    val causeChain = generateSequence<Throwable>(error) { it.cause }
+                        .joinToString(" | ") { "${it.javaClass.simpleName}: ${it.message.orEmpty()}" }
+                    val fallback = BkEzvizCameraHelper.nextFallbackMode(activeMode, error.errorCodeName, causeChain)
+                    if (fallback != null && fallback != activeMode) {
+                        errorText = ""
+                        statusText = when (fallback) {
+                            RtspConnectMode.PROXY_TCP -> "กำลังสลับโหมดแก้ SDP รุ่นเก่า (Proxy)..."
+                            RtspConnectMode.DIRECT_UDP -> "กำลังลองเชื่อมต่อแบบ UDP..."
+                            RtspConnectMode.DIRECT_TCP -> "กำลังลองเชื่อมต่อตรง..."
+                        }
+                        connectMode = fallback
+                    } else {
+                        errorText = BkEzvizCameraHelper.formatThaiRtspError(error.errorCodeName, causeChain)
+                        statusText = "เชื่อมต่อไม่สำเร็จ"
+                    }
                 }
             })
             runCatching {
-                val url = rtspProxy?.localRtspUrl ?: camera.buildRtspUrl()
+                val url = if (activeMode == RtspConnectMode.PROXY_TCP) {
+                    rtspProxy?.localRtspUrl ?: camera.buildRtspUrl()
+                } else {
+                    camera.buildRtspUrl()
+                }
                 val mediaSource = RtspMediaSource.Factory()
-                    .setForceUseRtpTcp(true)
+                    .setForceUseRtpTcp(activeMode != RtspConnectMode.DIRECT_UDP)
                     .setTimeoutMs(8_000L)
                     .createMediaSource(MediaItem.fromUri(url))
                 setMediaSource(mediaSource)
@@ -112,6 +139,13 @@ fun BkEzvizViewerOverlay(
             }.onFailure { e ->
                 errorText = e.message ?: "URL RTSP ไม่ถูกต้อง"
             }
+        }
+    }
+
+    // Ensure TextureView is immediately bound whenever player swaps (e.g. Direct -> Proxy fallback)
+    LaunchedEffect(player, textureRef) {
+        textureRef?.let { tv ->
+            runCatching { player.setVideoTextureView(tv) }
         }
     }
 

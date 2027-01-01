@@ -3,10 +3,12 @@ package com.javit.companion
 import com.javit.companion.core.camera.BkEzvizCameraHelper
 import com.javit.companion.core.camera.BkIpCamera
 import com.javit.companion.core.camera.BkRtspSdpFixProxy
+import com.javit.companion.core.camera.RtspConnectMode
 import com.javit.companion.core.satellite.BkSatelliteWavFallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -67,6 +69,73 @@ class BkV26FeaturesTest {
         val matched = BkEzvizCameraHelper.findByVoiceQuery(decoded, "ดูกล้องหน้าบ้านให้หน่อย")
         assertNotNull(matched)
         assertEquals("c1", matched?.id)
+    }
+
+    @Test
+    fun rtspFallbackStrategyHandlesMultiBrandAndLegacyCameras() {
+        // Legacy EZVIZ C6N empty sprop -> falls back from DIRECT_TCP to PROXY_TCP
+        assertEquals(
+            RtspConnectMode.PROXY_TCP,
+            BkEzvizCameraHelper.nextFallbackMode(
+                RtspConnectMode.DIRECT_TCP,
+                "ERROR_CODE_PARSING_CONTAINER_MALFORMED",
+                "IllegalArgumentException: empty sprop value"
+            )
+        )
+        // Camera rejecting TCP (461 Unsupported Transport) -> jumps to DIRECT_UDP
+        assertEquals(
+            RtspConnectMode.DIRECT_UDP,
+            BkEzvizCameraHelper.nextFallbackMode(
+                RtspConnectMode.DIRECT_TCP,
+                "ERROR_CODE_IO_UNSPECIFIED",
+                "RtspPlaybackException: DESCRIBE 461 Unsupported Transport"
+            )
+        )
+        // Wrong password (401 Unauthorized) -> stops immediately, no useless fallback
+        assertNull(
+            BkEzvizCameraHelper.nextFallbackMode(
+                RtspConnectMode.DIRECT_TCP,
+                "ERROR_CODE_IO_UNSPECIFIED",
+                "RtspPlaybackException: 401 Unauthorized"
+            )
+        )
+        // Host unreachable -> stops immediately
+        assertNull(
+            BkEzvizCameraHelper.nextFallbackMode(
+                RtspConnectMode.DIRECT_TCP,
+                "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+                "ConnectException: Connection refused"
+            )
+        )
+        // Proxy failure -> falls back once to DIRECT_UDP, then stops
+        assertEquals(
+            RtspConnectMode.DIRECT_UDP,
+            BkEzvizCameraHelper.nextFallbackMode(
+                RtspConnectMode.PROXY_TCP,
+                "ERROR_CODE_IO_UNSPECIFIED",
+                "RtspPlaybackException: SETUP error"
+            )
+        )
+        assertNull(
+            BkEzvizCameraHelper.nextFallbackMode(
+                RtspConnectMode.DIRECT_UDP,
+                "ERROR_CODE_IO_UNSPECIFIED",
+                "RtspPlaybackException: UDP failed"
+            )
+        )
+
+        // Multi-brand URLs (TP-Link Tapo with custom user, Hikvision DVR, Dahua/Imou)
+        val tapo = BkIpCamera("t1", "โรงรถ", "192.168.1.200", "tapouser", "pass1234", 554, "/stream1")
+        assertEquals("rtsp://tapouser:pass1234@192.168.1.200:554/stream1", tapo.buildRtspUrl())
+        val dvr = BkIpCamera("d1", "หน้าบ้าน DVR", "192.168.1.157", "admin", "CODE99", 554, "/Streaming/Channels/201")
+        assertEquals("rtsp://admin:CODE99@192.168.1.157:554/Streaming/Channels/201", dvr.buildRtspUrl())
+        val dahua = BkIpCamera("dh1", "หลังบ้าน", "192.168.1.210", "admin", "imoupass", 554, "/cam/realmonitor?channel=1&subtype=0")
+        assertEquals("rtsp://admin:imoupass@192.168.1.210:554/cam/realmonitor?channel=1&subtype=0", dahua.buildRtspUrl())
+
+        // Thai localized errors
+        assertTrue(BkEzvizCameraHelper.formatThaiRtspError("ERR", "401 Unauthorized").contains("401"))
+        assertTrue(BkEzvizCameraHelper.formatThaiRtspError("ERR", "404 Not Found").contains("404"))
+        assertTrue(BkEzvizCameraHelper.formatThaiRtspError("TIMEOUT", "SocketTimeoutException").contains("Timeout"))
     }
 
     @Test

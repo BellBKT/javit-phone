@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -1681,9 +1682,9 @@ private fun HudCameraSettingsPage(
 
     BkHudCard(active = savedEzvizCams.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader(Icons.Default.VideoCameraFront, "กล้องวงจรปิด EZVIZ / RTSP (${savedEzvizCams.size} ตัว)", BkColors.Cyan)
+            SectionHeader(Icons.Default.VideoCameraFront, "กล้องวงจรปิด IP / RTSP (${savedEzvizCams.size} ตัว)", BkColors.Cyan)
             Text(
-                "รองรับ EZVIZ C6N รุ่นเก่า (v5.3.2) และ Hikvision LAN RTSP — เปิด LAN Live View ในแอป EZVIZ แล้วกรอก IP + รหัสยืนยัน 6 ตัวใต้กล้อง",
+                "รองรับ EZVIZ ทุกรุ่น (C6N เก่า/ใหม่, กล้องภายนอก C3/C3W/C3N/C8C/H3/H8), TP-Link Tapo, Hikvision/HiLook DVR, Dahua/Imou และ ONVIF/RTSP ทุกยี่ห้อ (สลับ Direct/Proxy/UDP อัตโนมัติ)",
                 fontSize = 11.sp,
                 color = BkColors.TextSecondary
             )
@@ -1738,7 +1739,7 @@ private fun HudCameraSettingsPage(
 
             HorizontalDivider(color = BkColors.Border)
             Text(
-                if (editingCamId != null) "กำลังแก้ไขกล้อง \"$ezName\":" else "เพิ่มกล้อง EZVIZ / RTSP ใหม่:",
+                if (editingCamId != null) "กำลังแก้ไขกล้อง \"$ezName\":" else "เพิ่มกล้อง IP / RTSP ใหม่:",
                 fontSize = 11.sp,
                 color = if (editingCamId != null) BkColors.Amber else BkColors.Cyan,
                 fontWeight = FontWeight.SemiBold
@@ -1763,9 +1764,17 @@ private fun HudCameraSettingsPage(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
+                    value = ezUser,
+                    onValueChange = { ezUser = it },
+                    label = { Text("ชื่อผู้ใช้", fontSize = 11.sp) },
+                    placeholder = { Text("admin", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.78f)
+                )
+                OutlinedTextField(
                     value = ezPass,
                     onValueChange = { ezPass = it },
-                    label = { Text("รหัส 6 ตัวใต้กล้อง", fontSize = 11.sp) },
+                    label = { Text("รหัสผ่าน / รหัส 6 ตัว", fontSize = 10.sp) },
                     placeholder = { Text("ABCDEF", fontSize = 11.sp) },
                     visualTransformation = if (showEzPass) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -1779,7 +1788,7 @@ private fun HudCameraSettingsPage(
                         }
                     },
                     singleLine = true,
-                    modifier = Modifier.weight(1.3f)
+                    modifier = Modifier.weight(1.22f)
                 )
                 OutlinedTextField(
                     value = ezPort,
@@ -1790,22 +1799,32 @@ private fun HudCameraSettingsPage(
                     modifier = Modifier.weight(0.55f)
                 )
             }
-            Text("โปรไฟล์สตรีม EZVIZ C6N:", fontSize = 10.sp, color = BkColors.TextSecondary)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                BkEzvizCameraHelper.EZVIZ_C6N_PRESETS.forEach { (pathVal, lbl) ->
+            Text("เลือกยี่ห้อ / โปรไฟล์สตรีม (แตะเพื่อเติมอัตโนมัติ):", fontSize = 10.sp, color = BkColors.TextSecondary)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BkEzvizCameraHelper.MULTI_BRAND_PRESETS.forEach { preset ->
                     FilterChip(
-                        selected = ezPath == pathVal && ezCustomUrl.isBlank(),
-                        onClick = { ezPath = pathVal; ezCustomUrl = "" },
-                        label = { Text(lbl, fontSize = 10.sp, maxLines = 1) },
-                        modifier = Modifier.weight(1f)
+                        selected = ezPath == preset.path && ezCustomUrl.isBlank(),
+                        onClick = { ezPath = preset.path; ezCustomUrl = "" },
+                        label = { Text(preset.label, fontSize = 10.sp, maxLines = 1) }
                     )
                 }
             }
             OutlinedTextField(
+                value = ezPath,
+                onValueChange = { ezPath = it; if (ezCustomUrl.isNotBlank()) ezCustomUrl = "" },
+                label = { Text("เส้นทางสตรีม (Stream Path — แก้เลขช่อง DVR ได้)", fontSize = 10.sp) },
+                placeholder = { Text("/h264_stream หรือ /stream1 หรือ /Streaming/Channels/101", fontSize = 10.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
                 value = ezCustomUrl,
                 onValueChange = { ezCustomUrl = it },
-                label = { Text("หรือใส่ RTSP URL เอง (ไม่บังคับ)", fontSize = 10.sp) },
-                placeholder = { Text("rtsp://admin:CODE@192.168.1.157:554/Streaming/Channels/102", fontSize = 10.sp) },
+                label = { Text("หรือวาง RTSP URL เต็มเอง (ไม่บังคับ)", fontSize = 10.sp) },
+                placeholder = { Text("rtsp://user:pass@192.168.1.157:554/Streaming/Channels/101", fontSize = 10.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1814,7 +1833,7 @@ private fun HudCameraSettingsPage(
                     OutlinedButton(
                         onClick = {
                             editingCamId = null
-                            ezName = ""; ezIp = ""; ezPass = ""; ezCustomUrl = ""
+                            ezName = ""; ezIp = ""; ezUser = "admin"; ezPass = ""; ezCustomUrl = ""
                         },
                         modifier = Modifier.weight(0.45f)
                     ) {
@@ -1833,12 +1852,12 @@ private fun HudCameraSettingsPage(
                                 username = ezUser.trim().ifBlank { "admin" },
                                 password = ezPass.trim(),
                                 port = ezPort.toIntOrNull() ?: 554,
-                                streamPath = ezPath,
+                                streamPath = ezPath.trim().ifBlank { "/h264_stream" },
                                 customRtspUrl = customClean
                             )
                             vm.saveEzvizCamera(cam)
                             editingCamId = null
-                            ezName = ""; ezIp = ""; ezPass = ""; ezCustomUrl = ""
+                            ezName = ""; ezIp = ""; ezUser = "admin"; ezPass = ""; ezCustomUrl = ""
                         }
                     },
                     enabled = ezIp.isNotBlank() || ezCustomUrl.trim().startsWith("rtsp://", ignoreCase = true),
@@ -1846,7 +1865,7 @@ private fun HudCameraSettingsPage(
                 ) {
                     Icon(if (editingCamId != null) Icons.Default.Save else Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (editingCamId != null) "บันทึกการแก้ไข" else "บันทึกกล้อง EZVIZ", fontSize = 12.sp)
+                    Text(if (editingCamId != null) "บันทึกการแก้ไข" else "บันทึกกล้อง IP", fontSize = 12.sp)
                 }
             }
             Text(

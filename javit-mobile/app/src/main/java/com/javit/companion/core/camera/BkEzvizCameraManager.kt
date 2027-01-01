@@ -44,16 +44,92 @@ data class BkIpCamera(
         URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 }
 
+enum class RtspConnectMode(val badgeLabel: String) {
+    DIRECT_TCP("Direct"),
+    PROXY_TCP("Proxy C6N"),
+    DIRECT_UDP("UDP")
+}
+
+data class BkCameraPreset(
+    val path: String,
+    val label: String
+)
+
 /**
- * Pure unit-testable EZVIZ / RTSP IP camera configuration store & voice matcher.
- * Designed around user-configurable EZVIZ C6N (including legacy v5.3.2 build 230818) & Hikvision LAN RTSP cameras.
+ * Pure unit-testable universal IP / RTSP camera configuration store, multi-brand presets,
+ * smart Direct->Proxy->UDP fallback strategy, and Thai voice matcher.
+ * Supports EZVIZ C6N (legacy v5.3.2 & newer), TP-Link Tapo, Hikvision/HiLook DVR/NVR, Dahua/Imou, and Reolink/ONVIF.
  */
 object BkEzvizCameraHelper {
     val EZVIZ_C6N_PRESETS = listOf(
         "/h264_stream" to "EZVIZ C6N (แนะนำ)",
-        "/h264/ch1/main/av_stream" to "HD หลัก (ch1/main)",
-        "/h264/ch1/sub/av_stream" to "Sub ลื่นไว (ch1/sub)"
+        "/h264/ch1/main/av_stream" to "EZVIZ HD",
+        "/h264/ch1/sub/av_stream" to "EZVIZ Sub"
     )
+
+    val MULTI_BRAND_PRESETS = listOf(
+        BkCameraPreset("/h264_stream", "EZVIZ C6N เก่า"),
+        BkCameraPreset("/h264/ch1/main/av_stream", "EZVIZ C3/C6/C8 HD"),
+        BkCameraPreset("/h264/ch1/sub/av_stream", "EZVIZ C3/C6/C8 Sub"),
+        BkCameraPreset("/h265/ch1/main/av_stream", "EZVIZ H.265 (2K/3K)"),
+        BkCameraPreset("/stream1", "Tapo HD"),
+        BkCameraPreset("/stream2", "Tapo Sub"),
+        BkCameraPreset("/Streaming/Channels/101", "Hikvision ช่อง 1"),
+        BkCameraPreset("/Streaming/Channels/102", "Hikvision Sub"),
+        BkCameraPreset("/cam/realmonitor?channel=1&subtype=0", "Dahua/Imou HD"),
+        BkCameraPreset("/cam/realmonitor?channel=1&subtype=1", "Dahua/Imou Sub"),
+        BkCameraPreset("/h264Preview_01_main", "Reolink HD")
+    )
+
+    /**
+     * Decides the next automatic RTSP fallback mode when a connection attempt fails:
+     * - Direct TCP first (supports Digest-only newer EZVIZ / Tapo / Dahua / Hikvision natively)
+     * - On SDP/sprop/parsing errors (legacy EZVIZ C6N v5.3.2) -> Proxy TCP (BkRtspSdpFixProxy)
+     * - On 461 Unsupported Transport -> Direct UDP
+     * - On 401 Auth error or unreachable host -> stop immediately and surface clear Thai error
+     */
+    fun nextFallbackMode(
+        current: RtspConnectMode,
+        errorCodeName: String,
+        causeChain: String
+    ): RtspConnectMode? {
+        val hay = "$errorCodeName $causeChain".lowercase()
+        val isAuthError = hay.contains("401") || hay.contains("unauthorized")
+        val isNotFound = hay.contains("404") || hay.contains("not found")
+        val isUnreachable = hay.contains("connectexception") ||
+            hay.contains("noroutetohost") ||
+            hay.contains("unknownhost") ||
+            hay.contains("enetunreach")
+        if (isAuthError || isNotFound || isUnreachable) return null
+
+        val isUnsupportedTransport = hay.contains("461") || hay.contains("unsupported transport")
+        return when (current) {
+            RtspConnectMode.DIRECT_TCP -> when {
+                isUnsupportedTransport -> RtspConnectMode.DIRECT_UDP
+                hay.contains("timeout") -> null
+                else -> RtspConnectMode.PROXY_TCP
+            }
+            RtspConnectMode.PROXY_TCP -> when {
+                hay.contains("timeout") -> null
+                else -> RtspConnectMode.DIRECT_UDP
+            }
+            RtspConnectMode.DIRECT_UDP -> null
+        }
+    }
+
+    fun formatThaiRtspError(errorCodeName: String, causeChain: String): String {
+        val hay = "$errorCodeName $causeChain".lowercase()
+        return when {
+            hay.contains("401") || hay.contains("unauthorized") ->
+                "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (401) — ตรวจชื่อผู้ใช้และรหัสผ่านกล้อง"
+            hay.contains("404") || hay.contains("not found") ->
+                "ไม่พบเส้นทางภาพ (404) — ลองเปลี่ยนโปรไฟล์สตรีมให้ตรงยี่ห้อกล้อง"
+            hay.contains("timeout") || hay.contains("connectexception") || hay.contains("noroutetohost") ->
+                "ติดต่อกล้องไม่ได้ (Timeout) — ตรวจ IP, พอร์ต 554 และเช็คว่าอยู่ Wi-Fi วงเดียวกัน"
+            else ->
+                "เชื่อมต่อไม่ได้: $errorCodeName — ตรวจ IP / รหัสผ่าน / ปิดการเข้ารหัสภาพในแอปกล้อง"
+        }
+    }
 
     fun parseCamerasJson(raw: String): List<BkIpCamera> {
         if (raw.isBlank()) return emptyList()
