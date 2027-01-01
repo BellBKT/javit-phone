@@ -12,8 +12,8 @@ android {
         applicationId = "com.javit.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 61
-        versionName = "2.5.3"
+        versionCode = 62
+        versionName = "2.6.0"
 
         ndk {
             // 64-bit arm64-v8a only -> trims ~70MB of unused 32-bit binaries with 100% feature parity on modern phones
@@ -95,6 +95,11 @@ dependencies {
 
     // Godot Engine 4.4 Android Library (Option 2: AAA 3D Robot Stage — AnimationTree, LookAtModifier3D, Bloom, Particles)
     implementation("org.godotengine:godot:4.4.1.stable")
+
+    // Google Media3 ExoPlayer RTSP for EZVIZ C6N / Hikvision LAN IP Cameras (~3MB, lazy-loaded 0 MB idle)
+    val media3Version = "1.5.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-rtsp:$media3Version")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

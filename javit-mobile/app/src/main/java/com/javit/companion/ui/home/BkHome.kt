@@ -121,6 +121,10 @@ fun BkHome(
     val ambientState by vm.ambientState.collectAsState()
     val activeTimers by vm.activeTimers.collectAsState()
     val ringingAlert by vm.ringingAlert.collectAsState()
+    val activeEzvizCamera by vm.activeEzvizCamera.collectAsState()
+    val ezvizInspecting by vm.ezvizInspecting.collectAsState()
+    val ezvizInspectResult by vm.ezvizInspectResult.collectAsState()
+    val ezvizCaptureSeq by vm.ezvizCaptureSeq.collectAsState()
     var timerTickNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(activeTimers.isNotEmpty(), ambientState.sleepEndMs) {
         if (activeTimers.isEmpty() && ambientState.sleepEndMs <= 0L) return@LaunchedEffect
@@ -721,6 +725,23 @@ fun BkHome(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
+            // Lazy-loaded EZVIZ / RTSP Live Camera Overlay (0 MB RAM when closed!)
+            val ezCam = activeEzvizCamera
+            if (ezCam != null) {
+                BkEzvizViewerOverlay(
+                    camera = ezCam,
+                    cameraCount = vm.ezvizCameras().size,
+                    inspecting = ezvizInspecting,
+                    inspectResult = ezvizInspectResult,
+                    captureRequestSeq = ezvizCaptureSeq,
+                    onCapturedFrameJpeg = { vm.onEzvizFrameCaptured(it) },
+                    onInspectNow = { vm.requestEzvizAiInspect() },
+                    onNextCamera = { vm.nextEzvizCamera() },
+                    onClose = { vm.closeEzvizCamera() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             // Active Alarm / Timer Ringing Banner (1-tap dismiss)
             if (ringingAlert != null) {
                 Surface(

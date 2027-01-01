@@ -40,6 +40,7 @@ class BkWebStudioServer(
     private val backupManager: BkBackupManager,
     private val marketProvider: () -> JSONObject = { JSONObject().put("ok", false).put("items", JSONArray()) },
     private val tuyaToggleHandler: (deviceId: String, channel: Int) -> Boolean = { _, _ -> false },
+    private val sentryFilesProvider: () -> List<java.io.File> = { emptyList() },
     private val statusProvider: () -> JSONObject
 ) {
     private val _running = MutableStateFlow(false)
@@ -256,6 +257,34 @@ class BkWebStudioServer(
                 jsonOk(JSONObject().put("running", satelliteHub.running.value).put("peers", arr))
             }
 
+            method == "GET" && path == "/api/sentry" -> {
+                val arr = JSONArray()
+                sentryFilesProvider().take(24).forEach { f ->
+                    arr.put(
+                        JSONObject()
+                            .put("name", f.name)
+                            .put("size", f.length())
+                            .put("ts", f.lastModified())
+                            .put("url", "/sentry/${f.name}")
+                    )
+                }
+                jsonOk(JSONObject().put("photos", arr))
+            }
+
+            method == "GET" && path.startsWith("/sentry/") -> {
+                val name = path.removePrefix("/sentry/").trim()
+                if (name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) {
+                    jsonErr(400, "invalid filename")
+                } else {
+                    val file = sentryFilesProvider().firstOrNull { it.name == name }
+                    if (file == null || !file.exists()) {
+                        jsonErr(404, "photo not found")
+                    } else {
+                        HttpResult(200, "image/jpeg", file.readBytes())
+                    }
+                }
+            }
+
             method == "GET" && path == "/api/backup.zip" -> {
                 val zip = backupManager.createBackupZipBytes()
                 HttpResult(
@@ -424,13 +453,14 @@ class BkWebStudioServer(
       <div id="taskBox">-</div>
     </div>
     <div class="card"><h2>ไฟบ้าน Tuya</h2><div id="tuyaBox">-</div></div>
+    <div class="card" style="grid-column:1/-1"><h2>📷 ภาพกล้องเฝ้าบ้าน (Front Sentry)</h2><div id="sentryBox" style="display:flex;gap:8px;flex-wrap:wrap">-</div></div>
     <div class="card" style="grid-column:1/-1"><h2>Live Data Log (bk_log.jsonl)</h2><pre id="logBox">...</pre></div>
   </div>
 <script>
 async function j(url,opt){const r=await fetch(url,opt);return r.json();}
 async function refreshAll(){
-  const [st,sats,rts,mems,tasks,tuya,logs]=await Promise.all([
-    j('/api/status'),j('/api/satellites'),j('/api/routines'),j('/api/memory'),j('/api/tasks'),j('/api/smarthome'),j('/api/logs')
+  const [st,sats,rts,mems,tasks,tuya,sentry,logs]=await Promise.all([
+    j('/api/status'),j('/api/satellites'),j('/api/routines'),j('/api/memory'),j('/api/tasks'),j('/api/smarthome'),j('/api/sentry'),j('/api/logs')
   ]);
   document.getElementById('statusBar').innerHTML=
     `<span class="pill">BK v${'$'}{st.version||''}</span><span class="pill">Live: ${'$'}{st.liveModel} (${'$'}{st.liveState})</span>`+
@@ -450,6 +480,9 @@ async function refreshAll(){
   document.getElementById('tuyaBox').innerHTML=(tuya.devices||[]).map(d=>
     `<div class="row"><span>${'$'}{d.on?'💡':'⚫'} ${'$'}{d.name} (${'$'}{d.room})</span><span>${'$'}{d.online?'Online':'Offline'}</span></div>`
   ).join('')||'ยังไม่ได้เชื่อมต่อ Tuya';
+  document.getElementById('sentryBox').innerHTML=(sentry.photos||[]).slice(0,12).map(p=>
+    `<a href="${'$'}{p.url}" target="_blank" style="text-decoration:none;color:#7fa6c9;font-size:10px;text-align:center"><img src="${'$'}{p.url}" style="width:120px;height:150px;object-fit:cover;border-radius:8px;border:1px solid #163b5e;display:block;margin-bottom:3px"/>${'$'}{p.name.slice(0,18)}</a>`
+  ).join('')||'ยังไม่มีภาพจากกล้องเฝ้าบ้าน';
   document.getElementById('logBox').textContent=(logs.logs||[]).map(l=>l.line).join('\n');
 }
 async function addMem(){const el=document.getElementById('memIn');if(!el.value.trim())return;await j('/api/memory',{method:'POST',body:JSON.stringify({text:el.value})});el.value='';refreshAll();}

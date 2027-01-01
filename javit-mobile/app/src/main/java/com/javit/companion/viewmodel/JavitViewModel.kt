@@ -29,6 +29,8 @@ import com.javit.companion.core.ai.LiveToolCall
 import com.javit.companion.core.audio.CapyNanoTtsEngine
 import com.javit.companion.core.backup.BkBackupManager
 import com.javit.companion.core.camera.BkCameraEngine
+import com.javit.companion.core.camera.BkEzvizCameraHelper
+import com.javit.companion.core.camera.BkIpCamera
 import com.javit.companion.core.flasher.BkEspFlasher
 import com.javit.companion.core.flasher.DetectedUsbBoard
 import com.javit.companion.core.flasher.FirmwareCatalogItem
@@ -53,6 +55,7 @@ import com.javit.companion.core.routines.BkRoutineStore
 import com.javit.companion.core.scheduler.BkClockAlarm
 import com.javit.companion.core.scheduler.BkCountdownTimer
 import com.javit.companion.core.scheduler.BkTimerAlarmHelper
+import com.javit.companion.core.satellite.BkSatelliteWavFallback
 import com.javit.companion.core.satellite.RemoteReleaseInfo
 import com.javit.companion.core.satellite.SatelliteBoardConfig
 import com.javit.companion.core.satellite.SatelliteHub
@@ -348,7 +351,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             youtubeMusicTool(),
             ambientSoundTool(),
             timerAlarmTool(),
-            morningBriefingTool()
+            morningBriefingTool(),
+            ezvizCameraTool()
         ) + webTools.allTools() + memoryStore.tools() + tasksStore.tools() + routineStore.tools()
     }
     private val toolsByName: Map<String, Tool> by lazy { allTools.associateBy { it.name } }
@@ -414,6 +418,21 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val activeTimers = _activeTimers.asStateFlow()
     private val _ringingAlert = MutableStateFlow<String?>(null)
     val ringingAlert = _ringingAlert.asStateFlow()
+    private val _activeEzvizCamera = MutableStateFlow<BkIpCamera?>(null)
+    val activeEzvizCamera = _activeEzvizCamera.asStateFlow()
+    private val _ezvizInspecting = MutableStateFlow(false)
+    val ezvizInspecting = _ezvizInspecting.asStateFlow()
+    private val _ezvizInspectResult = MutableStateFlow("")
+    val ezvizInspectResult = _ezvizInspectResult.asStateFlow()
+    private val _ezvizCaptureSeq = MutableStateFlow(0L)
+    val ezvizCaptureSeq = _ezvizCaptureSeq.asStateFlow()
+    @Volatile
+    private var pendingEzvizFrameLatch: java.util.concurrent.CountDownLatch? = null
+    @Volatile
+    private var pendingEzvizFrameJpeg: ByteArray? = null
+    @Volatile
+    private var liveQuotaBlockedUntilMs: Long = 0L
+    private val satFallbackBuf = BkSatelliteWavFallback.UtteranceBuffer()
     @Volatile
     private var lastLiveActivityMs: Long = 0L
     @Volatile
@@ -435,9 +454,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         backupManager = backupManager,
         marketProvider = { marketClient.toSatelliteJson() },
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
+        sentryFilesProvider = { cameraEngine.listSentryFiles() },
         statusProvider = {
             JSONObject()
-                .put("version", "2.5.3")
+                .put("version", "2.6.0")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -449,6 +469,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 .put("dndEnabled", _settings.value.dndEnabled)
                 .put("musicPlaying", _musicState.value.playing || ambientState.value.active)
                 .put("activeTimers", _activeTimers.value.size)
+                .put("ezvizCameras", BkEzvizCameraHelper.parseCamerasJson(_settings.value.ezvizCamerasJson).size)
         }
     )
     val webStudioRunning = webStudio.running
@@ -573,6 +594,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             "- ambient_sound: เปิดเสียงธรรมชาติกล่อมนอนออฟไลน์ 24kHz (sound: 'rain'/'ocean'/'brown'/'lofi', sleep_minutes, to_satellites: true ถ้าสั่งให้ออกบอร์ดรอง)\n" +
             "- timer_alarm: ตั้งเวลานับถอยหลัง (set_timer) หรือตั้งนาฬิกาปลุก (set_alarm) พร้อมแจ้งเตือนออกเสียงทุกห้อง (เช่น 'อีก 10 นาทีเตือนปิดแก๊ส' หรือ 'ปลุก 6 โมงครึ่ง')\n" +
             "- morning_briefing: รายงานสรุปตอนเช้าแบบ J.A.R.V.I.S. (อากาศสด + ทอง 96.5% + หุ้น + น้ำมัน + ข่าวเด่น 3 เรื่อง) เมื่อผู้ใช้ทักตอนเช้าหรือขอสรุปข่าวประจำวัน\n" +
+            "- ezviz_camera: เปิดดูกล้องวงจรปิด EZVIZ / RTSP ในบ้าน (open/close/list) หรือแคปภาพสดจากกล้องให้ AI วิเคราะห์ (inspect) เช่น 'เปิดดูกล้องหน้าบ้าน' หรือ 'ดูกล้องหน้าบ้านให้หน่อย มีใครมาไหม'\n" +
             "- save_memory / recall_memory / add_task / set_reminder / list_tasks\n" +
             "- open_app / open_screen ('smart_home','memory','tasks','apps','chat','system','night_stand','home') / go_home\n" +
             "- $tuyaHint$memBlock"
@@ -711,8 +733,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     updateSettings { it.copy(wakeEnabled = false) }
                     if (!_settings.value.satelliteHubEnabled) JavitBackgroundService.stop(app)
                     val low = message.lowercase()
-                    if (_settings.value.autoSpeak && (low.contains("429") || low.contains("quota") || low.contains("โควตา"))) {
-                        audio.speakNow("โควตาเจมิไนเต็มชั่วคราวครับ แต่ยังสั่งเปิดปิดไฟและใช้งานออฟไลน์ได้ปกติครับ")
+                    if (low.contains("429") || low.contains("quota") || low.contains("โควตา")) {
+                        liveQuotaBlockedUntilMs = System.currentTimeMillis() + 180_000L
+                        if (_settings.value.autoSpeak) {
+                            audio.speakNow("โควตาเจมิไนเต็มชั่วคราวครับ แต่ยังสั่งเปิดปิดไฟและใช้งานผ่านระบบสำรองได้ปกติครับ")
+                        }
                     }
                 }
 
@@ -1285,7 +1310,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 liveAudio.setStandbyGate(false)
                 liveAudio.setMicMuted(true)
                 // A1: Only open Gemini Live if not ALREADY connecting or ready (prevents double-connect race!)
-                if (!liveClient.isConnectingOrReady() && _hasApiKey.value) {
+                if (System.currentTimeMillis() < liveQuotaBlockedUntilMs) {
+                    // Quota 429 fallback mode: buffer 16kHz satellite speech for Flash Lite REST + Capy TTS!
+                    satFallbackBuf.reset()
+                    eventLog.info("SAT", "Satellite $ip using 429 fallback voice buffer")
+                } else if (!liveClient.isConnectingOrReady() && _hasApiKey.value) {
                     sfx.play(BkSfxKind.SATELLITE)
                     startLiveSession(withPhoneMic = false)
                 } else if (liveClient.isReady() && room.isNotBlank()) {
@@ -1294,7 +1323,14 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 liveAudio.flushSpeaker()
             }
             SatelliteProtocol.CTRL_STOP -> {
-                liveClient.sendAudioStreamEnd()
+                if (System.currentTimeMillis() < liveQuotaBlockedUntilMs && !liveClient.isReady()) {
+                    val samples = satFallbackBuf.drainSamples()
+                    if (samples.size >= 4_000) {
+                        handleSatellite429FallbackAudio(ip, samples)
+                    }
+                } else {
+                    liveClient.sendAudioStreamEnd()
+                }
             }
             SatelliteProtocol.CTRL_INTERRUPT -> {
                 liveAudio.setStandbyGate(false)
@@ -1582,6 +1618,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 liveAudio.setMicMuted(true)
                 if (liveClient.isReady()) {
                     liveClient.sendAudio16k(pcm, pcm.size)
+                } else if (System.currentTimeMillis() < liveQuotaBlockedUntilMs) {
+                    satFallbackBuf.append(pcm)
                 } else if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
                     startLiveSession(withPhoneMic = false)
                 }
@@ -1597,7 +1635,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.5.3 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.6.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1-second lightweight Timer & Clock Alarm watcher (0% overhead when empty)
         viewModelScope.launch(Dispatchers.IO) {
@@ -2789,6 +2827,259 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             broadcastAnnouncementToSatellites(summary)
         }
         JSONObject().put("ok", true).put("briefing", summary)
+    }
+
+    // ---- v2.6.0: EZVIZ / RTSP IP Cameras + Gemini Vision Inspect + 429 Satellite Fallback ----
+    fun ezvizCameras(): List<BkIpCamera> =
+        BkEzvizCameraHelper.parseCamerasJson(_settings.value.ezvizCamerasJson)
+
+    fun saveEzvizCamera(camera: BkIpCamera) {
+        val list = ezvizCameras().filterNot { it.id == camera.id } + camera
+        updateSettings { it.copy(ezvizCamerasJson = BkEzvizCameraHelper.encodeCamerasJson(list)) }
+        _notice.value = "บันทึกกล้อง \"${camera.name}\" (${camera.ip}) แล้ว"
+        eventLog.info("EZVIZ", "Saved camera '${camera.name}' url=${camera.safeDisplayUrl()}")
+    }
+
+    fun deleteEzvizCamera(id: String) {
+        val list = ezvizCameras().filterNot { it.id == id }
+        updateSettings { it.copy(ezvizCamerasJson = BkEzvizCameraHelper.encodeCamerasJson(list)) }
+        if (_activeEzvizCamera.value?.id == id) closeEzvizCamera()
+    }
+
+    fun openEzvizCamera(camera: BkIpCamera) {
+        _ezvizInspectResult.value = ""
+        _activeEzvizCamera.value = camera
+        if (actionBus.screen.value != BkScreen.Home) {
+            actionBus.goHome()
+        }
+        eventLog.info("EZVIZ", "Opened live view '${camera.name}' (${camera.safeDisplayUrl()})")
+    }
+
+    fun nextEzvizCamera() {
+        val list = ezvizCameras()
+        if (list.size <= 1) return
+        val curId = _activeEzvizCamera.value?.id
+        val idx = list.indexOfFirst { it.id == curId }.coerceAtLeast(0)
+        openEzvizCamera(list[(idx + 1) % list.size])
+    }
+
+    fun closeEzvizCamera() {
+        if (_activeEzvizCamera.value != null) {
+            eventLog.info("EZVIZ", "Closed live view")
+        }
+        _activeEzvizCamera.value = null
+        _ezvizInspecting.value = false
+        _ezvizInspectResult.value = ""
+    }
+
+    fun onEzvizFrameCaptured(jpeg: ByteArray) {
+        pendingEzvizFrameJpeg = jpeg
+        pendingEzvizFrameLatch?.countDown()
+    }
+
+    fun requestEzvizAiInspect(question: String = "อธิบายภาพจากกล้องวงจรปิดนี้แบบกระชับ บอกว่าเห็นคน รถ หรือสิ่งผิดปกติอะไรไหมเป็นภาษาไทย") {
+        val cam = _activeEzvizCamera.value ?: return
+        if (_ezvizInspecting.value) return
+        _ezvizInspecting.value = true
+        _ezvizInspectResult.value = ""
+        viewModelScope.launch(Dispatchers.IO) {
+            val answer = captureAndInspectEzvizBlocking(cam, question)
+            _ezvizInspecting.value = false
+            _ezvizInspectResult.value = answer
+            appendMessage(ChatMessage(role = 'a', text = "📹 ${cam.name}: $answer"))
+            audio.speakNow(answer)
+        }
+    }
+
+    private fun captureAndInspectEzvizBlocking(cam: BkIpCamera, question: String): String {
+        val key = vault.get("gemini")
+        if (key.isNullOrBlank()) return "ยังไม่ได้ใส่ Gemini API Key ครับ"
+        val latch = java.util.concurrent.CountDownLatch(1)
+        pendingEzvizFrameJpeg = null
+        pendingEzvizFrameLatch = latch
+        _ezvizCaptureSeq.value = _ezvizCaptureSeq.value + 1L
+        val gotFrame = latch.await(7, java.util.concurrent.TimeUnit.SECONDS)
+        val jpeg = pendingEzvizFrameJpeg
+        pendingEzvizFrameLatch = null
+        if (!gotFrame || jpeg == null || jpeg.size < 512) {
+            return "ยังจับภาพสดจากกล้อง ${cam.name} ไม่ทันครับ ลองรอให้ภาพขึ้นแล้วกดใหม่อีกครั้ง"
+        }
+        val b64 = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP)
+        val req = JSONObject().put(
+            "contents",
+            org.json.JSONArray().put(
+                JSONObject().put("role", "user").put(
+                    "parts",
+                    org.json.JSONArray()
+                        .put(JSONObject().put("text", "นี่คือภาพสดจากกล้องวงจรปิด \"${cam.name}\" คำถาม: $question (ตอบภาษาไทยสั้นกระชับ 1-2 ประโยค)"))
+                        .put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().put("mimeType", "image/jpeg").put("data", b64)
+                            )
+                        )
+                )
+            )
+        )
+        return runCatching {
+            val (content, model) = geminiRestClient.generate(key, req)
+            val parts = content.optJSONArray("parts")
+            val sb = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    sb.append(parts.optJSONObject(i)?.optString("text", "").orEmpty())
+                }
+            }
+            val txt = sb.toString().trim().ifBlank { "ไม่พบสิ่งผิดปกติในภาพครับ" }
+            eventLog.info("EZVIZ", "Vision inspect ok ($model): ${txt.take(60)}")
+            txt
+        }.getOrElse { e ->
+            eventLog.warn("EZVIZ", "Vision inspect failed: ${e.message}")
+            "วิเคราะห์ภาพไม่สำเร็จ: ${e.message}"
+        }
+    }
+
+    private fun handleSatellite429FallbackAudio(ip: String, pcm16k: ShortArray) {
+        val key = vault.get("gemini") ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val wav = BkSatelliteWavFallback.pcm16ToWavBytes(pcm16k, BkSatelliteWavFallback.SAMPLE_RATE)
+            val b64 = android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)
+            val sttReq = JSONObject().put(
+                "contents",
+                org.json.JSONArray().put(
+                    JSONObject().put("role", "user").put(
+                        "parts",
+                        org.json.JSONArray()
+                            .put(JSONObject().put("text", "ถอดเสียงพูดภาษาไทยนี้เป็นข้อความสั้นๆ เฉพาะคำพูดของผู้ใช้เท่านั้น ห้ามอธิบายเพิ่ม"))
+                            .put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject().put("mimeType", "audio/wav").put("data", b64)
+                                )
+                            )
+                    )
+                )
+            )
+            val spoken = runCatching {
+                val (content, _) = geminiRestClient.generate(key, sttReq)
+                content.optJSONArray("parts")?.optJSONObject(0)?.optString("text", "")?.trim().orEmpty()
+            }.getOrDefault("")
+            if (spoken.isBlank()) {
+                eventLog.warn("SAT", "429 fallback STT empty for $ip")
+                return@launch
+            }
+            eventLog.info("SAT", "429 fallback heard from $ip: $spoken")
+            val reply = executeFallbackTextCommand(spoken, satelliteRoomFor(ip))
+            val pcm24k = ttsBroadcaster.synthesizeTo24kPcm(reply, _settings.value.ttsSpeed, _settings.value.offlineTtsEngine)
+            if (pcm24k != null && pcm24k.isNotEmpty()) {
+                satelliteHub.sendSpeaker24kToActive(pcm24k)
+                satelliteHub.sendCtrlToActive(SatelliteProtocol.CTRL_SPEAK_END)
+            }
+        }
+    }
+
+    private suspend fun executeFallbackTextCommand(spoken: String, room: String): String {
+        val matchedRoutine = routineStore.findByNameOrTrigger(spoken)
+        if (matchedRoutine != null && spoken.length <= 32) {
+            return routineStore.runById(matchedRoutine.id)
+        }
+        val intent = LocalCommandRouter.route(spoken, smartHome.state.value.devices)
+        if (intent != null) {
+            return when (intent) {
+                is LocalIntent.TellTime -> "ตอนนี้เวลา ${SimpleDateFormat("HH:mm", Locale.US).format(Date())} น. ครับ"
+                is LocalIntent.TellDate -> "วันนี้${SimpleDateFormat("EEEE ที่ d MMMM yyyy", Locale("th", "TH")).format(Date())} ครับ"
+                is LocalIntent.ToggleSwitch -> {
+                    val ok = smartHome.setDevicePower(intent.device.id, intent.on, intent.channel).isSuccess
+                    if (ok) intent.replyTh else "สั่งงาน ${intent.device.name} ไม่สำเร็จครับ"
+                }
+                is LocalIntent.SwitchAll -> {
+                    smartHome.state.value.devices.forEach { d ->
+                        smartHome.setDevicePower(d.id, intent.on, 1)
+                    }
+                    intent.replyTh
+                }
+                else -> "รับทราบคำสั่ง $spoken แล้วครับ"
+            }
+        }
+        // Fallback smart light heuristic for Thai commands ("เปิดไฟ...", "ปิดไฟ...")
+        val low = spoken.lowercase()
+        if ((low.contains("เปิดไฟ") || low.contains("ปิดไฟ")) && smartHome.configured()) {
+            val turnOn = low.contains("เปิดไฟ") && !low.contains("ปิดไฟ")
+            val target = spoken.replace("เปิดไฟ", "").replace("ปิดไฟ", "").replace("ให้หน่อย", "").replace("ครับ", "").trim().ifBlank { room }
+            val args = JSONObject()
+                .put("action", "switch")
+                .put("device", target)
+                .put("power", if (turnOn) "on" else "off")
+            val res = smartHome.runToolBlocking(args)
+            return if (res.optBoolean("ok", false)) {
+                "${if (turnOn) "เปิด" else "ปิด"}ไฟ${if (target.isNotBlank()) " $target" else ""}ให้แล้วครับ"
+            } else {
+                res.optString("error", "สั่งงานไฟไม่สำเร็จครับ")
+            }
+        }
+        // General short REST answer (separate quota pool from Live!)
+        val key = vault.get("gemini") ?: return "โควตาเจมิไนเต็มชั่วคราวครับ"
+        return runCatching {
+            restAgent.reply(key, listOf(Turn('u', spoken))).take(220)
+        }.getOrDefault("โควตาเจมิไนเต็มชั่วคราว แต่สั่งเปิดปิดไฟได้ปกติครับ")
+    }
+
+    private fun ezvizCameraTool(): Tool = Tool(
+        name = "ezviz_camera",
+        description = "เปิดดูภาพสดกล้องวงจรปิด EZVIZ / RTSP ในบ้าน (open/close/list) หรือแคปภาพสดให้ AI วิเคราะห์ว่ามีใครอยู่ไหม (inspect)",
+        parameters = JSONObject()
+            .put("type", "object")
+            .put(
+                "properties",
+                JSONObject()
+                    .put("action", JSONObject().put("type", "string").put("enum", org.json.JSONArray(listOf("open", "inspect", "close", "list"))))
+                    .put("camera_name", JSONObject().put("type", "string").put("description", "ชื่อกล้อง เช่น หน้าบ้าน, โรงรถ (เว้นว่างได้เพื่อเลือกกล้องแรก)"))
+                    .put("question", JSONObject().put("type", "string").put("description", "คำถามสำหรับ action=inspect เช่น มีใครอยู่หน้าบ้านไหม"))
+            )
+            .put("required", org.json.JSONArray(listOf("action")))
+    ) { args ->
+        val action = args.optString("action", "open").trim().lowercase()
+        val camName = args.optString("camera_name", "").trim()
+        val question = args.optString("question", "มีใครหรือรถอยู่หน้ากล้องไหม อธิบายสั้นๆ").trim()
+        val cams = ezvizCameras()
+        when (action) {
+            "close" -> {
+                closeEzvizCamera()
+                JSONObject().put("ok", true).put("state", "closed")
+            }
+            "list" -> {
+                val arr = org.json.JSONArray()
+                cams.forEach { arr.put(JSONObject().put("name", it.name).put("ip", it.ip)) }
+                JSONObject().put("ok", true).put("cameras", arr)
+            }
+            "open" -> {
+                val cam = BkEzvizCameraHelper.findByVoiceQuery(cams, camName)
+                if (cam == null) {
+                    JSONObject().put("ok", false).put("error", "ยังไม่ได้เพิ่มกล้อง EZVIZ ในหน้าตั้งค่า → ธีม & กล้อง")
+                } else {
+                    openEzvizCamera(cam)
+                    JSONObject().put("ok", true).put("camera", cam.name).put("ip", cam.ip)
+                }
+            }
+            "inspect" -> {
+                val cam = BkEzvizCameraHelper.findByVoiceQuery(cams, camName)
+                if (cam == null) {
+                    JSONObject().put("ok", false).put("error", "ยังไม่ได้เพิ่มกล้อง EZVIZ ในหน้าตั้งค่า → ธีม & กล้อง")
+                } else {
+                    val alreadyOpen = _activeEzvizCamera.value?.id == cam.id
+                    if (!alreadyOpen) {
+                        openEzvizCamera(cam)
+                        Thread.sleep(2_200L) // Give RTSP TCP stream a moment to render first frame
+                    }
+                    _ezvizInspecting.value = true
+                    val answer = captureAndInspectEzvizBlocking(cam, question)
+                    _ezvizInspecting.value = false
+                    _ezvizInspectResult.value = answer
+                    JSONObject().put("ok", true).put("camera", cam.name).put("analysis", answer)
+                }
+            }
+            else -> JSONObject().put("error", "unknown action $action")
+        }
     }
 
     private fun broadcastSatellitesTool(): Tool = Tool(

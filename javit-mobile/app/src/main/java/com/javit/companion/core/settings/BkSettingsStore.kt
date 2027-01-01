@@ -67,7 +67,8 @@ data class BkSettings(
     val dndEnabled: Boolean = true,             // Silence non-urgent market/broadcast alerts during sleep hours
     val dndStartHour: Int = 23,                 // DND start hour (0..23)
     val dndEndHour: Int = 6,                    // DND end hour (0..23)
-    val alarmsJson: String = "[]"               // Persisted JSON list of BkClockAlarm
+    val alarmsJson: String = "[]",              // Persisted JSON list of BkClockAlarm
+    val ezvizCamerasJson: String = "[]"         // Persisted JSON list of user-configured EZVIZ / RTSP cameras
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -179,7 +180,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     dndEnabled = o.optBoolean("dndEnabled", true),
                     dndStartHour = o.optInt("dndStartHour", 23),
                     dndEndHour = o.optInt("dndEndHour", 6),
-                    alarmsJson = o.optString("alarmsJson", "[]")
+                    alarmsJson = o.optString("alarmsJson", "[]"),
+                    ezvizCamerasJson = o.optString("ezvizCamerasJson", "[]")
                 )
             )
         } catch (_: Exception) {
@@ -243,6 +245,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("dndStartHour", s.dndStartHour)
             .put("dndEndHour", s.dndEndHour)
             .put("alarmsJson", s.alarmsJson)
+            .put("ezvizCamerasJson", s.ezvizCamerasJson)
         return store.writeText(o.toString())
     }
 
