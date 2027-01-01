@@ -1,8 +1,11 @@
-# 🚀 BK v2.6.1 — EZVIZ C6N v5.3.2 Empty-Sprop RTSP Auto-Fix · Visible Camera Password & Edit Button
+# 🚀 BK v2.6.2 — EZVIZ C6N v5.3.2 Live RTSP Fix (CRLF-Safe SDP) · Gemini Vision Inspect · Web Sentry Gallery
 
-อัปเดตครบทั้ง **3 อุปกรณ์ใน Release เดียว**: แอพมือถือ **BK `v2.6.1`** (แก้บั๊ก `empty sprop value` ของเฟิร์มแวร์ **EZVIZ C6N `v5.3.2`** ด้วยตัวซ่อม SDP อัตโนมัติในเครื่อง + แสดงรหัสผ่านตอนกรอกพร้อมปุ่มแก้ไขกล้อง) + บอร์ดจอ 2.8" **ES3C28P `v2.3.1`** + บอร์ดจิ๋ว **ESP32-S3 Super Mini + OLED `v0.5.5`**!
+อัปเดตครบทั้ง **3 อุปกรณ์ใน Release เดียว**: แอพมือถือ **BK `v2.6.2`** (แก้บั๊ก CRLF `\r\n` ในตัวซ่อม SDP ของกล้อง **EZVIZ C6N `v5.3.2`** ให้ Media3 เล่นภาพสดได้ 100%) + บอร์ดจอ 2.8" **ES3C28P `v2.3.1`** + บอร์ดจิ๋ว **ESP32-S3 Super Mini + OLED `v0.5.5`**!
 
-### 🔧 สิ่งที่แก้ใน `v2.6.1`
+### 🔧 สิ่งที่แก้ใน `v2.6.2`
+- **รักษา `\r\n` ใน `BkRtspSdpFixProxy` (`[ \t]*` แทน `\s*`):** แก้ Error `Malformed SDP line` ที่ทำให้บรรทัด `a=fmtp:96` ไปติดกับ `m=audio 0 RTP/AVP 104` บนกล้อง EZVIZ C6N `v5.3.2`
+
+### 🔧 รวมฟีเจอร์ทั้งหมดจาก `v2.6.1` & `v2.6.0`
 - **แก้ `IllegalArgumentException: empty sprop value` ของกล้อง EZVIZ C6N `v5.3.2` 100%:** เพิ่ม `BkRtspSdpFixProxy` ซ่อมบรรทัด `sprop-parameter-sets=` ที่กล้อง EZVIZ ส่งมาเป็นค่าว่างอัตโนมัติ (ไม่เพิ่มขนาด APK) ทำให้เปิดดูภาพสดและให้ Gemini Vision ส่องภาพจากกล้อง C6N ได้จริงทันที!
 - **แสดงรหัสผ่าน 6 ตัวให้เห็นชัดเจนตอนกรอก** (พร้อมปุ่มไอคอนตา 👁️ กดซ่อน/แสดง) + เพิ่มปุ่ม **`✏️ แก้ไข`** บนกล้องที่บันทึกไว้แล้ว
 
@@ -59,7 +62,7 @@
 - **ลดภาระ GPU จริงลง >50% + แก้เกจ GPU ให้ตรงความจริง:** ปรับ `scaling_3d_scale = 0.75` (ลดพิกเซล Shader จาก 2.59M → 1.45M แต่ภาพคมชัดเท่าเดิม) + ปิด Shadow Depth Pass ซ้ำบนมือถือ + ซ่อนซีน 3D ตอนพักจอกิน GPU แค่ ~2% + ปรับสูตรคำนวณเกจ GPU ให้เทียบกับงบเฟรมจริงของ 30/45 FPS
 - **สั่งเปิด-ปิดไฟอยู่หน้าหุ่นเหมือนเดิม + กลับหน้าหลักอัตโนมัติ:** ห้าม AI เรียก `open_screen('smart_home')` เมื่อแค่สั่งเปิด/ปิดไฟ และหากสั่งให้เปิดหน้าย่อยดู ระบบจะพากลับหน้าหุ่น 3D หลักอัตโนมัติหลังไม่แตะจอ 12 วินาที
 
-### 📱 แอพมือถือ BK Phone Main (`v2.6.1`) — ภาพหน้าจอจริง
+### 📱 แอพมือถือ BK Phone Main (`v2.6.2`) — ภาพหน้าจอจริง
 ![BK Phone Main v2.3.1 UI Showcase](https://raw.githubusercontent.com/BellBKT/javit-phone/main/docs/images/bk_app_features_guide.jpg)
 
 ### 🖥️ บอร์ดรอง ES3C28P 2.8" ทัชสกรีนภาษาไทย (`v2.3.1`)
@@ -101,7 +104,7 @@
 
 | ไฟล์ | เวอร์ชัน | ใช้สำหรับ |
 |---|---|---|
-| **`BK.apk`** | **`v2.6.1`** | แอพมือถือ Android BK (`arm64-v8a` ~105 MB) ติดตั้งทับเวอร์ชันเดิมได้เลย |
+| **`BK.apk`** | **`v2.6.2`** | แอพมือถือ Android BK (`arm64-v8a` ~105 MB) ติดตั้งทับเวอร์ชันเดิมได้เลย |
 | **`BK-ES3C28P-Satellite-factory.bin`** | **`v2.3.1`** | แฟลชบอร์ด **ES3C28P 2.8"** ครั้งแรกที่ **`0x0`** (16MB Flash) |
 | **`BK-ES3C28P-Satellite-app.bin`** | **`v2.3.1`** | อัปเดตบอร์ด **ES3C28P 2.8"** ไร้สายผ่าน **Wi-Fi OTA 1 แตะ** (หรือ `0x10000`) |
 | **`BK-S3-SuperMini-v0.5.5-factory.bin`** | **`v0.5.5`** | แฟลชบอร์ด **ESP32-S3 Super Mini + OLED** ครั้งแรกที่ **`0x0`** (4MB Flash) |

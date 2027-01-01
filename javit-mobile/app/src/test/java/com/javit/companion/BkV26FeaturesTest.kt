@@ -19,14 +19,16 @@ class BkV26FeaturesTest {
             "Content-Base: rtsp://192.168.1.116:554/h264_stream/\r\nContent-Length: 210\r\n\r\n"
         val body = "v=0\r\na=control:rtsp://192.168.1.116:554/h264_stream/\r\n" +
             "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n" +
-            "a=fmtp:96 profile-level-id=420029; packetization-mode=1; sprop-parameter-sets=\r\n"
+            "a=fmtp:96 profile-level-id=420029; packetization-mode=1; sprop-parameter-sets=\r\n" +
+            "m=audio 0 RTP/AVP 104\r\n"
 
         val (pHeaders, pBody) = BkRtspSdpFixProxy.patchRtspResponse(
             headers, body, "192.168.1.116:554", "127.0.0.1:45678"
         )
         assertTrue(pHeaders.contains("Content-Base: rtsp://127.0.0.1:45678/h264_stream/"))
         assertTrue(pBody.contains("a=control:rtsp://127.0.0.1:45678/h264_stream/"))
-        assertTrue(pBody.contains("sprop-parameter-sets=${BkRtspSdpFixProxy.FALLBACK_H264_SPROP}"))
+        // Strictly verify CRLF is preserved between a=fmtp and m=audio!
+        assertTrue(pBody.contains("sprop-parameter-sets=${BkRtspSdpFixProxy.FALLBACK_H264_SPROP}\r\nm=audio 0 RTP/AVP 104\r\n"))
         assertEquals(pBody.toByteArray(Charsets.ISO_8859_1).size, BkRtspSdpFixProxy.extractContentLength(pHeaders))
 
         // 401 with Digest + Basic -> keeps Basic, drops Digest so loopback URI rewrite never breaks auth

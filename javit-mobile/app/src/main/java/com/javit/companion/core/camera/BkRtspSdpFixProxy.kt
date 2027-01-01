@@ -194,7 +194,8 @@ class BkRtspSdpFixProxy(
         // Valid H.264 Baseline SPS+PPS fallback; MediaCodec immediately reconfigures when EZVIZ sends in-band IDR SPS/PPS!
         const val FALLBACK_H264_SPROP = "Z0IAKeKQFge2BqwYBBuHiRFQ,aM48gA=="
         private val contentLengthRegex = Regex("(?im)^Content-Length\\s*:\\s*(\\d+)")
-        private val emptySpropRegex = Regex("(?i)sprop-parameter-sets=\\s*(?=;|\\r|\\n|$)")
+        // Use [ \t]* (NEVER \s*) so \r\n line endings are strictly preserved for Media3 SessionDescriptionParser!
+        private val emptySpropRegex = Regex("(?i)sprop-parameter-sets=[ \\t]*(?=;|\\r|\\n|$)")
 
         fun extractContentLength(headers: String): Int =
             contentLengthRegex.find(headers)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
