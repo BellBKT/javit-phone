@@ -457,7 +457,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         sentryFilesProvider = { cameraEngine.listSentryFiles() },
         statusProvider = {
             JSONObject()
-                .put("version", "2.6.0")
+                .put("version", "2.6.1")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -1635,7 +1635,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.6.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.6.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1-second lightweight Timer & Clock Alarm watcher (0% overhead when empty)
         viewModelScope.launch(Dispatchers.IO) {

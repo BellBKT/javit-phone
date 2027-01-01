@@ -30,6 +30,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import com.javit.companion.core.camera.BkIpCamera
+import com.javit.companion.core.camera.BkRtspSdpFixProxy
 import com.javit.companion.ui.theme.BkColors
 import java.io.ByteArrayOutputStream
 
@@ -60,6 +61,10 @@ fun BkEzvizViewerOverlay(
     var reloadNonce by remember(camera.id) { mutableIntStateOf(0) }
     var lastHandledCaptureSeq by remember { mutableLongStateOf(0L) }
     val latestOnCapture by rememberUpdatedState(onCapturedFrameJpeg)
+
+    val rtspProxy = remember(camera.id, reloadNonce) {
+        runCatching { BkRtspSdpFixProxy(camera.buildRtspUrl()) }.getOrNull()
+    }
 
     val player = remember(camera.id, reloadNonce) {
         ExoPlayer.Builder(context).build().apply {
@@ -97,7 +102,7 @@ fun BkEzvizViewerOverlay(
                 }
             })
             runCatching {
-                val url = camera.buildRtspUrl()
+                val url = rtspProxy?.localRtspUrl ?: camera.buildRtspUrl()
                 val mediaSource = RtspMediaSource.Factory()
                     .setForceUseRtpTcp(true)
                     .setTimeoutMs(8_000L)
@@ -110,12 +115,13 @@ fun BkEzvizViewerOverlay(
         }
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, rtspProxy) {
         onDispose {
             runCatching {
                 player.clearVideoTextureView(textureRef)
                 player.release()
             }
+            runCatching { rtspProxy?.close() }
         }
     }
 

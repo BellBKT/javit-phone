@@ -1,4 +1,4 @@
-# 🤖 BK Phone Main — AI Robot Companion (`v2.6.0`)
+# 🤖 BK Phone Main — AI Robot Companion (`v2.6.1`)
 ### ระบบผู้ช่วยหุ่นยนต์ AI สไตล์ Iron Man J.A.R.V.I.S. (Android Phone Main + Godot 4.4 3D Engine + Multi-Satellite ESP32-S3)
 
 ย้ายสมอง AI หลักทั้งหมดมารันบนสมาร์ตโฟน Android 100% (ออกแบบและทดสอบจริงบน **Xiaomi 11T Pro** Wi-Fi-only แนวตั้ง) ขับเคลื่อนเวทีหุ่นยนต์ 3D **BK ต้นฉบับ** ด้วย **Godot Engine 4.4** เต็มรูปแบบ เชื่อมต่อไร้สายกับ **บอร์ดรอง ESP32-S3 หลายตัวพร้อมกัน** (ทั้ง **ES3C28P 2.8" ทัชสกรีนภาษาไทย** และ **ESP32-S3 Super Mini + OLED 0.96"**) พร้อม **กราฟแท่งเทียนทองคำ 96.5% / หุ้น / คริปโต OHLC สด**, ระบบ **Mesh Wi-Fi Auto-Roam**, ควบคุมบ้านอัจฉริยะ Tuya, รีโมต IR, กล้อง AI, กล้องเฝ้าบ้าน และตั้งค่า/อัปเดต OTA บอร์ดทุกตัวได้จากในแอพเดียว
@@ -7,7 +7,7 @@
 
 ---
 
-## 📱 ภาพหน้าจอจริงและการทำงานของแอพมือถือ BK (`v2.6.0`)
+## 📱 ภาพหน้าจอจริงและการทำงานของแอพมือถือ BK (`v2.6.1`)
 
 ![BK Phone Main v2.3.1 UI Showcase](docs/images/bk_app_features_guide.jpg)
 
@@ -96,7 +96,7 @@
 
 | อุปกรณ์ / บอร์ด | โฟลเดอร์ซอร์สโค้ด | เวอร์ชันล่าสุด | ไฟล์สำหรับติดตั้ง / แฟลชครั้งแรก (`0x0`) | ไฟล์อัปเดตเฉพาะแอป (`0x10000`) | วิธีอัปเดต |
 |---|---|---|---|---|---|
-| **มือถือหลัก Android (arm64-v8a)** | `javit-mobile/` | **`v2.6.0`** | `BK.apk` | — | ติดตั้งทับเวอร์ชันเดิมได้เลย (ไม่เสียค่าตั้งค่า) |
+| **มือถือหลัก Android (arm64-v8a)** | `javit-mobile/` | **`v2.6.1`** | `BK.apk` | — | ติดตั้งทับเวอร์ชันเดิมได้เลย (ไม่เสียค่าตั้งค่า) |
 | **ES3C28P 2.8"** *(Flash 16MB, PSRAM 8MB)* | `firmware/es3c28p-satellite/` | **`v2.3.1`** | `BK-ES3C28P-Satellite-factory.bin` | `BK-ES3C28P-Satellite-app.bin` | **Wi-Fi OTA 1 แตะ** ในแอพ BK (หรือ USB-OTG) |
 | **ESP32-S3 Super Mini + OLED** *(Flash 4MB, PSRAM 2MB)* | `firmware/s3-supermini-satellite/` | **`v0.5.5`** | `BK-S3-SuperMini-v0.5.5-factory.bin` | `BK-S3-SuperMini-v0.5.5-app.bin` | **USB-OTG จากมือถือ** หรือ `esptool --baud 115200` |
 

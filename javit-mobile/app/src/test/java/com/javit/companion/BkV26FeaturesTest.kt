@@ -2,13 +2,41 @@ package com.javit.companion
 
 import com.javit.companion.core.camera.BkEzvizCameraHelper
 import com.javit.companion.core.camera.BkIpCamera
+import com.javit.companion.core.camera.BkRtspSdpFixProxy
 import com.javit.companion.core.satellite.BkSatelliteWavFallback
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BkV26FeaturesTest {
+
+    @Test
+    fun rtspSdpFixProxyPatchesEzvizC6nEmptySpropAndBasicAuth() {
+        // Real captured EZVIZ C6N v5.3.2 SDP response!
+        val headers = "RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Type: application/sdp\r\n" +
+            "Content-Base: rtsp://192.168.1.116:554/h264_stream/\r\nContent-Length: 210\r\n\r\n"
+        val body = "v=0\r\na=control:rtsp://192.168.1.116:554/h264_stream/\r\n" +
+            "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n" +
+            "a=fmtp:96 profile-level-id=420029; packetization-mode=1; sprop-parameter-sets=\r\n"
+
+        val (pHeaders, pBody) = BkRtspSdpFixProxy.patchRtspResponse(
+            headers, body, "192.168.1.116:554", "127.0.0.1:45678"
+        )
+        assertTrue(pHeaders.contains("Content-Base: rtsp://127.0.0.1:45678/h264_stream/"))
+        assertTrue(pBody.contains("a=control:rtsp://127.0.0.1:45678/h264_stream/"))
+        assertTrue(pBody.contains("sprop-parameter-sets=${BkRtspSdpFixProxy.FALLBACK_H264_SPROP}"))
+        assertEquals(pBody.toByteArray(Charsets.ISO_8859_1).size, BkRtspSdpFixProxy.extractContentLength(pHeaders))
+
+        // 401 with Digest + Basic -> keeps Basic, drops Digest so loopback URI rewrite never breaks auth
+        val h401 = "RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\n" +
+            "WWW-Authenticate: Digest realm=\"abc\", nonce=\"123\"\r\n" +
+            "WWW-Authenticate: Basic realm=\"abc\"\r\n\r\n"
+        val (p401, _) = BkRtspSdpFixProxy.patchRtspResponse(h401, "", "192.168.1.116:554", "127.0.0.1:45678")
+        assertFalse(p401.contains("Digest"))
+        assertTrue(p401.contains("Basic"))
+    }
 
     @Test
     fun ezvizC6nCameraBuildsRtspUrlAndRoundTripsJson() {
