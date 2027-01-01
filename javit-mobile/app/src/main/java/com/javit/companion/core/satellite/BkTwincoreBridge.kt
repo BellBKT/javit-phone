@@ -213,6 +213,9 @@ class BkTwincoreBridge(
         fun mapSwitchToAsciiLabel(name: String, index: Int): String {
             val n = name.trim()
             return when {
+                n.contains("แอร์") -> "AIRCON"
+                n.contains("พัดลม") -> "FAN"
+                n.contains("ปลั๊ก") -> "PLUG"
                 n.contains("ในบ้าน") -> "INDOOR"
                 n.contains("ระเบียง") -> "PORCH"
                 n.contains("หน้าบ้าน") -> "FRONT"
@@ -223,9 +226,6 @@ class BkTwincoreBridge(
                 n.contains("สวน") -> "GARDEN"
                 n.contains("ร้าน") -> "SHOP"
                 n.contains("ศาลา") -> "SALA"
-                n.contains("แอร์") -> "AIRCON"
-                n.contains("พัดลม") -> "FAN"
-                n.contains("ปลั๊ก") -> "PLUG"
                 else -> {
                     val ascii = toAsciiText(n, 8).uppercase()
                     if (ascii.length >= 2) ascii else "SW${index + 1}"
