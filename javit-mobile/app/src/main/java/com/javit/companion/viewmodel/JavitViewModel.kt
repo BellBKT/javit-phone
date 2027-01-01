@@ -2989,8 +2989,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 is LocalIntent.TellTime -> "ตอนนี้เวลา ${SimpleDateFormat("HH:mm", Locale.US).format(Date())} น. ครับ"
                 is LocalIntent.TellDate -> "วันนี้${SimpleDateFormat("EEEE ที่ d MMMM yyyy", Locale("th", "TH")).format(Date())} ครับ"
                 is LocalIntent.ToggleSwitch -> {
-                    val ok = smartHome.setDevicePower(intent.device.id, intent.on, intent.channel).isSuccess
-                    if (ok) intent.replyTh else "สั่งงาน ${intent.device.name} ไม่สำเร็จครับ"
+                    val ok = smartHome.setDevicePower(intent.deviceId, intent.on, intent.channel).isSuccess
+                    if (ok) intent.replyTh else "สั่งงาน ${intent.deviceName} ไม่สำเร็จครับ"
                 }
                 is LocalIntent.SwitchAll -> {
                     smartHome.state.value.devices.forEach { d ->
