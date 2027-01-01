@@ -127,6 +127,8 @@ String bkAiState = "READY";      // READY | LISTENING | SPEAKING | DANCING | ALE
 bool bkDnd = false;
 bool bkMusic = false;
 bool prevBkMusic = false;
+bool prevBkActive = false;
+uint32_t bkRestReturnAt = 0;
 String bkTrack = "";
 int bkGold = 0;
 float bkGoldChg = 0.0f;
@@ -1069,13 +1071,18 @@ void sendBkCommand(const char* cmd) {
   bkUDP.endPacket();
 }
 
+bool isBkActiveForCore() {
+  return bkOnline && (bkAiState == "LISTENING" || bkAiState == "SPEAKING" || bkAiState == "ALERT");
+}
+
 void cycleCorePage() {
   if (bkMusic) {
     corePage = (corePage + 1) % 3;
   } else {
     corePage = (corePage == 0) ? 1 : 0;
   }
-  manualPageUntil = millis() + 25000UL;
+  // When PC is online and user manually peeks at BK HUB, return to PC Stats after 15s
+  manualPageUntil = millis() + (pcOnline ? 15000UL : 25000UL);
   coreNeedsFullRedraw = true;
 }
 
@@ -1330,15 +1337,30 @@ void updateNetwork() {
         lastToastSeen = "";
       }
 
-      // Auto-switch to Music Equalizer page when YouTube starts playing
+      // Auto-switch CORE based on BK activity:
+      // 1) Music playing -> Music Equalizer (Page 2)
+      // 2) BK Listening/Speaking/Alert -> BK AI Hub (Page 1)
+      // 3) BK returns to resting -> return to PC Stats (Page 0) after 2.5s grace
+      bool bkActiveNow = isBkActiveForCore();
       if (bkMusic && !prevBkMusic) {
         corePage = 2;
+        manualPageUntil = 0;
         coreNeedsFullRedraw = true;
       } else if (!bkMusic && prevBkMusic && corePage == 2) {
-        corePage = 0;
+        corePage = bkActiveNow ? 1 : 0;
         coreNeedsFullRedraw = true;
+      } else if (!bkMusic) {
+        if (bkActiveNow && !prevBkActive) {
+          corePage = 1;
+          manualPageUntil = 0;
+          bkRestReturnAt = 0;
+          coreNeedsFullRedraw = true;
+        } else if (!bkActiveNow && prevBkActive && pcOnline && corePage == 1) {
+          bkRestReturnAt = now + 2500UL;
+        }
       }
       prevBkMusic = bkMusic;
+      prevBkActive = bkActiveNow;
 
       if (changed) bkDataDirty = true;
       if (!wasBk) {
@@ -1353,8 +1375,10 @@ void updateNetwork() {
     bkOnline = false;
     bkMusic = false;
     prevBkMusic = false;
+    prevBkActive = false;
+    bkRestReturnAt = 0;
     bkTimerSec = 0;
-    if (corePage == 2) { corePage = 0; coreNeedsFullRedraw = true; }
+    if (corePage != 0) { corePage = 0; coreNeedsFullRedraw = true; }
     updateAiStatusLabel();
   }
 
@@ -1523,8 +1547,21 @@ void loop() {
     coreNeedsFullRedraw = true;
   }
 
-  // Auto-cycle Clock+Weather <-> BK Hub every 12s when PC is offline & not playing music
-  if (!pcOnline && bkOnline && !bkMusic && (int32_t)(now - manualPageUntil) >= 0) {
+  // When PC is online and BK is resting: return to PC Stats automatically after grace/manual peek
+  bool bkBusy = bkOnline && (bkMusic || isBkActiveForCore());
+  if (pcOnline && !bkBusy && corePage == 1) {
+    bool graceDone = (bkRestReturnAt > 0 && (int32_t)(now - bkRestReturnAt) >= 0);
+    bool manualDone = (manualPageUntil > 0 && (int32_t)(now - manualPageUntil) >= 0);
+    if (graceDone || manualDone || (bkRestReturnAt == 0 && manualPageUntil == 0)) {
+      bkRestReturnAt = 0;
+      manualPageUntil = 0;
+      corePage = 0;
+      coreNeedsFullRedraw = true;
+    }
+  }
+
+  // Auto-cycle Clock+Weather <-> BK Hub every 12s when PC is offline & BK is resting
+  if (!pcOnline && bkOnline && !bkBusy && (int32_t)(now - manualPageUntil) >= 0) {
     if (now - lastAutoCycle >= 12000UL) {
       lastAutoCycle = now;
       corePage = (corePage == 0) ? 1 : 0;
@@ -1537,7 +1574,14 @@ void loop() {
     lastPC = pcOnline;
     newPacket = false;
     updateMood();
-    if (corePage == 0) coreNeedsFullRedraw = true;
+    if (pcOnline && !bkBusy) {
+      corePage = 0;
+      manualPageUntil = 0;
+      bkRestReturnAt = 0;
+      coreNeedsFullRedraw = true;
+    } else if (corePage == 0) {
+      coreNeedsFullRedraw = true;
+    }
   }
 
   if (coreNeedsFullRedraw) {
