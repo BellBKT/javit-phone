@@ -418,6 +418,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     private var lastLiveActivityMs: Long = 0L
     @Volatile
     private var musicStartedAtMs: Long = 0L
+    @Volatile
+    private var lastAiYouTubePlayMs: Long = 0L
+    private val ytPlayLock = Any()
+    private var musicAutoResumeJob: Job? = null
 
     // ---- D6: BK Web Studio Local HTTP Server (:8080) ----
     val webStudio = BkWebStudioServer(
@@ -433,7 +437,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         tuyaToggleHandler = { devId, ch -> runBlocking { smartHome.toggleDevice(devId, ch).isSuccess } },
         statusProvider = {
             JSONObject()
-                .put("version", "2.5.2")
+                .put("version", "2.5.3")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -658,6 +662,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                     outTranscriptBuf.clear()
                     if (uText.isNotEmpty()) appendMessage(ChatMessage(role = 'u', text = uText))
                     if (aText.isNotEmpty()) appendMessage(ChatMessage(role = 'a', text = aText))
+                    scheduleAutoResumeMusicAfterTurn(4_000L)
                 }
 
                 override fun onToolCalls(calls: List<LiveToolCall>) {
@@ -1269,7 +1274,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 if (actionBus.screen.value == BkScreen.NightStand) {
                     actionBus.goHome()
                 }
-                pauseMediaForVoiceTurn()
+                // Only pause music on a FRESH satellite wake (not Follow-Up START talking during an active Live session!)
+                if (!liveClient.isConnectingOrReady()) {
+                    pauseMediaForVoiceTurn()
+                } else {
+                    musicAutoResumeJob?.cancel()
+                }
                 // ALWAYS mute phone mic & disarm phone Standby VAD when a satellite takes the turn!
                 // Otherwise an already-open phone mic hears the satellite speaker -> infinite echo loop!
                 liveAudio.setStandbyGate(false)
@@ -1587,7 +1597,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.5.2 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.5.3 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1-second lightweight Timer & Clock Alarm watcher (0% overhead when empty)
         viewModelScope.launch(Dispatchers.IO) {
@@ -2203,12 +2213,13 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ---- v2.5.0 / v2.5.1: YouTube Mini Player, Offline Ambient Audio, Timers/Alarms & Morning Briefing ----
+    // ---- v2.5.0 / v2.5.3: YouTube Mini Player, Offline Ambient Audio, Timers/Alarms & Morning Briefing ----
     private fun pauseMediaForVoiceTurn() {
+        musicAutoResumeJob?.cancel()
         val m = _musicState.value
         val sinceStartMs = System.currentTimeMillis() - musicStartedAtMs
-        // 12-second grace window protects newly-requested YouTube tracks from Satellite Follow-Up START talking!
-        if (m.currentTrack != null && m.playing && sinceStartMs >= 12_000L) {
+        // 20-second grace window protects newly-requested YouTube tracks from Satellite Follow-Up START talking!
+        if (m.currentTrack != null && m.playing && sinceStartMs >= 20_000L) {
             _musicState.value = m.copy(
                 playing = false,
                 pausedForVoice = true,
@@ -2216,12 +2227,25 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 commandType = "pause"
             )
         }
-        if (ambientState.value.active && sinceStartMs >= 12_000L) {
+        if (ambientState.value.active && sinceStartMs >= 20_000L) {
             ambientAudio.stop()
         }
     }
 
+    private fun scheduleAutoResumeMusicAfterTurn(delayMs: Long = 4_000L) {
+        val m = _musicState.value
+        if (m.currentTrack == null || m.playing || !m.pausedForVoice) return
+        musicAutoResumeJob?.cancel()
+        musicAutoResumeJob = viewModelScope.launch {
+            delay(delayMs)
+            if (!liveAudio.speaking.value && !_busy.value) {
+                resumeMusicIfPausedForVoice()
+            }
+        }
+    }
+
     private fun resumeMusicIfPausedForVoice() {
+        musicAutoResumeJob?.cancel()
         val m = _musicState.value
         if (m.currentTrack != null && !m.playing && m.pausedForVoice) {
             _musicState.value = m.copy(
@@ -2586,52 +2610,77 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 if (query.isEmpty()) {
                     JSONObject().put("error", "กรุณาระบุชื่อเพลง")
                 } else {
-                    val tracks = BkYouTubeSearch.search(query, limit = 6)
-                    if (tracks.isEmpty()) {
-                        JSONObject().put("ok", false).put("error", "ไม่พบเพลง $query บน YouTube")
-                    } else {
-                        val first = tracks.first()
-                        ambientAudio.stop()
-                        musicStartedAtMs = System.currentTimeMillis()
-                        val cur = _musicState.value
-                        _musicState.value = BkMusicPlayerState(
-                            currentTrack = first,
-                            queue = tracks,
-                            queueIndex = 0,
-                            playing = true,
-                            expanded = false,
-                            pausedForVoice = false,
-                            statusText = first.title,
-                            commandSeq = cur.commandSeq + 1L,
-                            commandType = "play"
-                        )
-                        if (actionBus.screen.value == BkScreen.NightStand) {
-                            actionBus.goHome()
+                    // Deduplicate rapid double tool-calls from Gemini Live (e.g. 27ms apart overwriting song #1!)
+                    val duplicateTitle = synchronized(ytPlayLock) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastAiYouTubePlayMs < 4_000L && _musicState.value.currentTrack != null) {
+                            _musicState.value.currentTrack?.title ?: ""
+                        } else {
+                            lastAiYouTubePlayMs = now
+                            null
                         }
-                        eventLog.info("MUSIC", "AI YouTube play id=${first.videoId} title=${first.title.take(48)}")
-                        JSONObject()
-                            .put("ok", true)
-                            .put("videoId", first.videoId)
-                            .put("title", first.title)
-                            .put("channel", first.channel)
-                            .put("queueSize", tracks.size)
+                    }
+                    if (duplicateTitle != null) {
+                        eventLog.info("MUSIC", "Deduped rapid AI YouTube play -> keeping: ${duplicateTitle.take(40)}")
+                        JSONObject().put("ok", true).put("deduped", true).put("title", duplicateTitle)
+                    } else {
+                        val tracks = BkYouTubeSearch.search(query, limit = 6)
+                        if (tracks.isEmpty()) {
+                            synchronized(ytPlayLock) { lastAiYouTubePlayMs = 0L }
+                            JSONObject().put("ok", false).put("error", "ไม่พบเพลง $query บน YouTube")
+                        } else {
+                            val first = tracks.first()
+                            ambientAudio.stop()
+                            musicAutoResumeJob?.cancel()
+                            musicStartedAtMs = System.currentTimeMillis()
+                            val cur = _musicState.value
+                            _musicState.value = BkMusicPlayerState(
+                                currentTrack = first,
+                                queue = tracks,
+                                queueIndex = 0,
+                                playing = true,
+                                expanded = false,
+                                pausedForVoice = false,
+                                statusText = first.title,
+                                commandSeq = cur.commandSeq + 1L,
+                                commandType = "play"
+                            )
+                            if (actionBus.screen.value == BkScreen.NightStand) {
+                                actionBus.goHome()
+                            }
+                            eventLog.info("MUSIC", "AI YouTube play id=${first.videoId} title=${first.title.take(48)}")
+                            JSONObject()
+                                .put("ok", true)
+                                .put("videoId", first.videoId)
+                                .put("title", first.title)
+                                .put("channel", first.channel)
+                                .put("queueSize", tracks.size)
+                        }
                     }
                 }
             }
             "pause" -> {
+                musicAutoResumeJob?.cancel()
                 setYouTubePlaying(false)
+                eventLog.info("MUSIC", "AI YouTube pause")
                 JSONObject().put("ok", true).put("state", "paused")
             }
             "resume" -> {
+                musicStartedAtMs = System.currentTimeMillis()
                 setYouTubePlaying(true)
+                eventLog.info("MUSIC", "AI YouTube resume")
                 JSONObject().put("ok", true).put("state", "playing")
             }
             "next" -> {
+                musicStartedAtMs = System.currentTimeMillis()
                 nextYouTubeTrack()
+                eventLog.info("MUSIC", "AI YouTube next -> ${_musicState.value.currentTrack?.title?.take(40).orEmpty()}")
                 JSONObject().put("ok", true).put("title", _musicState.value.currentTrack?.title.orEmpty())
             }
             "stop" -> {
+                musicAutoResumeJob?.cancel()
                 closeYouTubePlayer()
+                eventLog.info("MUSIC", "AI YouTube stop")
                 JSONObject().put("ok", true).put("state", "stopped")
             }
             else -> JSONObject().put("error", "unknown action $action")
