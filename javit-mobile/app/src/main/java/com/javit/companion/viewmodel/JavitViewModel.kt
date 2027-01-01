@@ -2483,16 +2483,17 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // 2. Thai 96.5% Gold & Top Market Quotes
-        val snap = marketClient.snapshot.value ?: runCatching {
-            marketClient.refresh(_settings.value.marketSymbols).getOrNull()
-        }.getOrNull()
-        val gold = snap?.goldThaiBar965
-        if (gold != null && gold > 1000.0) {
+        val curSnap = marketClient.snapshot.value
+        val snap = if (curSnap.updatedAtMs > 0L) curSnap else runCatching {
+            runBlocking { marketClient.refresh(_settings.value.marketSymbols).getOrNull() }
+        }.getOrNull() ?: curSnap
+        val gold = snap.goldThbBaht
+        if (gold > 1000.0) {
             val gStr = String.format(Locale.US, "%,.0f", gold)
             parts += "ทองคำแท่งไทย 96.5 เปอร์เซ็นต์ ประมาณ $gStr บาท"
             rows += "ทองคำไทย 96.5%" to "฿$gStr"
         }
-        val btc = snap?.quotes?.firstOrNull { it.symbol.startsWith("BTC") }
+        val btc = snap.quotes.firstOrNull { it.symbol.startsWith("BTC") }
         if (btc != null) {
             val dir = if (btc.changePct >= 0) "บวก" else "ลบ"
             val pStr = String.format(Locale.US, "%,.0f", btc.price)
