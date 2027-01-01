@@ -68,7 +68,8 @@ data class BkSettings(
     val dndStartHour: Int = 23,                 // DND start hour (0..23)
     val dndEndHour: Int = 6,                    // DND end hour (0..23)
     val alarmsJson: String = "[]",              // Persisted JSON list of BkClockAlarm
-    val ezvizCamerasJson: String = "[]"         // Persisted JSON list of user-configured EZVIZ / RTSP cameras
+    val ezvizCamerasJson: String = "[]",        // Persisted JSON list of user-configured EZVIZ / RTSP cameras
+    val twincoreEnabled: Boolean = true         // 2-way LAN UDP link to ESP32 TWINCORE (3 screens + WS2812 + Touch)
 )
 
 class BkSettingsStore(private val store: AtomicFileStore) {
@@ -181,7 +182,8 @@ class BkSettingsStore(private val store: AtomicFileStore) {
                     dndStartHour = o.optInt("dndStartHour", 23),
                     dndEndHour = o.optInt("dndEndHour", 6),
                     alarmsJson = o.optString("alarmsJson", "[]"),
-                    ezvizCamerasJson = o.optString("ezvizCamerasJson", "[]")
+                    ezvizCamerasJson = o.optString("ezvizCamerasJson", "[]"),
+                    twincoreEnabled = o.optBoolean("twincoreEnabled", true)
                 )
             )
         } catch (_: Exception) {
@@ -246,6 +248,7 @@ class BkSettingsStore(private val store: AtomicFileStore) {
             .put("dndEndHour", s.dndEndHour)
             .put("alarmsJson", s.alarmsJson)
             .put("ezvizCamerasJson", s.ezvizCamerasJson)
+            .put("twincoreEnabled", s.twincoreEnabled)
         return store.writeText(o.toString())
     }
 

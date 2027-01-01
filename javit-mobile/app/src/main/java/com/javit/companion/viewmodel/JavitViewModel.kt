@@ -56,6 +56,8 @@ import com.javit.companion.core.scheduler.BkClockAlarm
 import com.javit.companion.core.scheduler.BkCountdownTimer
 import com.javit.companion.core.scheduler.BkTimerAlarmHelper
 import com.javit.companion.core.satellite.BkSatelliteWavFallback
+import com.javit.companion.core.satellite.BkTwincoreBridge
+import com.javit.companion.core.satellite.BkTwincorePayload
 import com.javit.companion.core.satellite.RemoteReleaseInfo
 import com.javit.companion.core.satellite.SatelliteBoardConfig
 import com.javit.companion.core.satellite.SatelliteHub
@@ -232,6 +234,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         onSentryMotion = { file ->
             sfx.play(BkSfxKind.SATELLITE)
             triggerAvatarPose(AvatarAnimState.ALERT, 3200L)
+            twincoreBridge.pushToast("SENTRY MOTION ALERT")
             showLiveCard(
                 LiveHudCard(
                     kind = "SENTRY",
@@ -410,6 +413,12 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     val marketLoading = marketClient.loading
     val capyTts = CapyNanoTtsEngine(application, eventLog)
     private val ttsBroadcaster = SatelliteTtsBroadcaster(application, capyTts)
+    val twincoreBridge = BkTwincoreBridge(eventLog)
+    val twincoreLinkState = twincoreBridge.linkState
+    @Volatile
+    private var cachedGasohol95Thb: Double = 0.0
+    @Volatile
+    private var lastOilFetchMs: Long = 0L
     val ambientAudio = BkAmbientAudioEngine { pcm -> satelliteHub.broadcastSpeaker24k(pcm) }
     val ambientState = ambientAudio.state
     private val _musicState = MutableStateFlow(BkMusicPlayerState())
@@ -457,7 +466,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         sentryFilesProvider = { cameraEngine.listSentryFiles() },
         statusProvider = {
             JSONObject()
-                .put("version", "2.6.2")
+                .put("version", "2.7.0")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -470,6 +479,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 .put("musicPlaying", _musicState.value.playing || ambientState.value.active)
                 .put("activeTimers", _activeTimers.value.size)
                 .put("ezvizCameras", BkEzvizCameraHelper.parseCamerasJson(_settings.value.ezvizCamerasJson).size)
+                .put("twincoreLinked", twincoreBridge.linkState.value.isLinked())
         }
     )
     val webStudioRunning = webStudio.running
@@ -1358,6 +1368,8 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         else if (!next.satelliteHubEnabled && satelliteHub.running.value) satelliteHub.stop()
         if (next.webStudioEnabled && !webStudio.running.value) webStudio.start()
         else if (!next.webStudioEnabled && webStudio.running.value) webStudio.stop()
+        if (next.twincoreEnabled && !twincoreBridge.linkState.value.running) twincoreBridge.start()
+        else if (!next.twincoreEnabled && twincoreBridge.linkState.value.running) twincoreBridge.stop()
 
         // If voice / model / AI name / gender changed while Live session is open, reconnect seamlessly so new voice applies immediately!
         val voiceConfigChanged = prev.liveVoiceName != next.liveVoiceName ||
@@ -1628,6 +1640,10 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         satelliteHub.configure(initCfg.satelliteKey, initCfg.satelliteMirrorPhone)
         if (initCfg.satelliteHubEnabled) satelliteHub.start()
         if (initCfg.webStudioEnabled) webStudio.start()
+        twincoreBridge.attachCommandHandler { cmd, _ ->
+            handleTwincoreCommand(cmd)
+        }
+        if (initCfg.twincoreEnabled) twincoreBridge.start()
         routineStore.rescheduleAllEnabled()
 
         eventLog.installUncaughtCrashLogger()
@@ -1635,7 +1651,18 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.6.2 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.7.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+
+        // 1.5-second lightweight TWINCORE 3-Screen + WS2812 UDP Telemetry Broadcaster (UDP :37022)
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(2_000L)
+            while (true) {
+                if (_settings.value.twincoreEnabled && twincoreBridge.linkState.value.running) {
+                    runCatching { broadcastTwincoreSnapshot() }
+                }
+                delay(1_500L)
+            }
+        }
 
         // 1-second lightweight Timer & Clock Alarm watcher (0% overhead when empty)
         viewModelScope.launch(Dispatchers.IO) {
@@ -2505,6 +2532,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun fireTimerOrAlarmAnnouncement(banner: String, spokenMsg: String) {
         eventLog.info("ALARM", "Fired: $spokenMsg")
+        twincoreBridge.pushToast("ALARM / TIMER DONE!")
         pauseMediaForVoiceTurn()
         _ringingAlert.value = banner
         _notice.value = banner
@@ -3108,12 +3136,158 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     fun interrupt() = client.sendCmd("interrupt")
     fun setVolume(vol: Int) = client.sendCmd("volume", vol.coerceIn(0, 100))
 
+    fun sendTwincoreTestPulse() {
+        twincoreBridge.pushToast("BK v2.7.0 LINKED OK!", 6_000L)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!twincoreBridge.linkState.value.running && _settings.value.twincoreEnabled) {
+                twincoreBridge.start()
+            }
+            broadcastTwincoreSnapshot()
+        }
+        _notice.value = "ส่งสัญญาณทดสอบไปที่จอ TWINCORE แล้วครับ"
+    }
+
+    private fun handleTwincoreCommand(cmd: String) {
+        viewModelScope.launch(Dispatchers.Main) {
+            when (cmd) {
+                "double_tap", "toggle_music_or_stop_alarm" -> {
+                    when {
+                        _ringingAlert.value != null -> {
+                            dismissRingingAlert()
+                            twincoreBridge.pushToast("ALARM STOPPED")
+                        }
+                        _musicState.value.currentTrack != null -> {
+                            toggleYouTubePlayPause()
+                            val playingNow = _musicState.value.playing
+                            twincoreBridge.pushToast(if (playingNow) "MUSIC PLAYING" else "MUSIC PAUSED")
+                        }
+                        ambientState.value.active -> {
+                            stopAmbientSound()
+                            twincoreBridge.pushToast("AMBIENT STOPPED")
+                        }
+                        _hasApiKey.value && !liveClient.isConnectingOrReady() -> {
+                            startLiveSession(withPhoneMic = true)
+                            twincoreBridge.pushToast("BK LISTENING...")
+                        }
+                        else -> twincoreBridge.pushToast("BK READY")
+                    }
+                }
+                "stop_alarm" -> {
+                    dismissRingingAlert()
+                    twincoreBridge.pushToast("ALARM STOPPED")
+                }
+                "toggle_music" -> {
+                    if (_musicState.value.currentTrack != null) {
+                        toggleYouTubePlayPause()
+                    }
+                }
+                "wake" -> {
+                    if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
+                        startLiveSession(withPhoneMic = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun broadcastTwincoreSnapshot() {
+        val nowMs = System.currentTimeMillis()
+        val cfg = _settings.value
+        val cal = java.util.Calendar.getInstance()
+        val inDnd = BkTimerAlarmHelper.isInDndWindow(
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cfg.dndEnabled,
+            cfg.dndStartHour,
+            cfg.dndEndHour
+        )
+        // Refresh Gasohol 95 price quietly every 30 min so TWINCORE market dashboard stays live
+        if (nowMs - lastOilFetchMs > 30 * 60_000L) {
+            lastOilFetchMs = nowMs
+            runCatching {
+                val oil = webTools.runOilPrice()
+                val prices = oil.optJSONArray("prices")
+                if (prices != null) {
+                    for (i in 0 until prices.length()) {
+                        val item = prices.optJSONObject(i) ?: continue
+                        val n = item.optString("name", "").lowercase()
+                        val p = item.optDouble("price_now", 0.0)
+                        if (p > 0.0 && n.contains("95") && n.contains("gasohol")) {
+                            cachedGasohol95Thb = p
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        val music = _musicState.value
+        val amb = ambientState.value
+        val isMusicOn = music.playing || amb.active
+        val trackTitle = when {
+            music.playing && music.currentTrack != null -> music.currentTrack.title
+            amb.active -> "AMBIENT ${amb.kind.name}"
+            else -> ""
+        }
+        val aiState = when {
+            _ringingAlert.value != null || _liveCard.value?.kind == "SENTRY" -> "ALERT"
+            liveSpeaking.value || mobileSpeaking.value -> "SPEAKING"
+            isMusicOn -> "DANCING"
+            liveClient.isReady() || _busy.value || satelliteHub.isSatelliteBusy() -> "LISTENING"
+            inDnd -> "SLEEP"
+            else -> "READY"
+        }
+
+        val snap = marketClient.snapshot.value
+        val btcQuote = snap.quotes.firstOrNull { it.symbol.equals("BTC-USD", ignoreCase = true) }
+        val soonestTimer = _activeTimers.value.minByOrNull { it.fireAtMs }
+        val timerSec = soonestTimer?.let { ((it.fireAtMs - nowMs) / 1000L).toInt().coerceAtLeast(0) } ?: 0
+
+        // Compact ASCII Tuya summary: e.g. "INDOOR:1,PORCH:0,FRONT:0"
+        val tuyaEntries = mutableListOf<String>()
+        var swIdx = 0
+        for (d in smartHome.state.value.devices) {
+            if (!d.isSwitchable() && !d.isAc()) continue
+            if (d.name.contains("gateway", ignoreCase = true) || d.name.contains("hub", ignoreCase = true)) continue
+            val chCount = d.channels.coerceAtLeast(1)
+            if (chCount == 1) {
+                val lbl = BkTwincoreBridge.mapSwitchToAsciiLabel(d.name, swIdx++)
+                tuyaEntries += "$lbl:${if (d.isOn(1)) 1 else 0}"
+            } else {
+                for (ch in 1..chCount) {
+                    val chName = d.channelNames[ch]?.ifBlank { null } ?: "${d.name} $ch"
+                    val lbl = BkTwincoreBridge.mapSwitchToAsciiLabel(chName, swIdx++)
+                    tuyaEntries += "$lbl:${if (d.isOn(ch)) 1 else 0}"
+                    if (tuyaEntries.size >= 4) break
+                }
+            }
+            if (tuyaEntries.size >= 4) break
+        }
+
+        val payload = BkTwincorePayload(
+            aiState = aiState,
+            dnd = inDnd,
+            musicPlaying = isMusicOn,
+            trackTitle = trackTitle,
+            goldThb = snap.goldThbBaht.toInt(),
+            goldChgPct = snap.goldChangePct,
+            btcUsd = btcQuote?.price?.toInt() ?: 0,
+            oilThb = cachedGasohol95Thb,
+            timerSec = timerSec,
+            timerLabel = soonestTimer?.label.orEmpty(),
+            satellitesOnline = satelliteHub.peers.value.count { it.isOnline() },
+            tuyaSummary = tuyaEntries.joinToString(","),
+            toast = twincoreBridge.activeToast(nowMs)
+        )
+        twincoreBridge.broadcastState(payload)
+    }
+
     override fun onCleared() {
         liveClient.disconnect()
         liveAudio.stop()
         cameraEngine.stopAll()
         proximitySensor.setEnabled(false)
         webStudio.stop()
+        twincoreBridge.stop()
         audio.release()
         ambientAudio.stop()
         capyTts.release()

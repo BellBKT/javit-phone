@@ -2877,6 +2877,38 @@ private fun SatelliteEsp32SettingsPage(
                     onCheckedChange = { on -> vm.updateSettings { it.copy(satelliteBroadcastAlerts = on) } }
                 )
             }
+            val twincoreState by vm.twincoreLinkState.collectAsState()
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    val linked = twincoreState.isLinked()
+                    Text("เชื่อมจอ TWINCORE (3 จอ + ไฟ WS2812 + ปุ่มทัช)", color = BkColors.TextPrimary, fontSize = 12.sp)
+                    Text(
+                        if (linked) "🟢 เชื่อมต่อแล้ว (${twincoreState.peerIp}) · UDP :37022/:37023"
+                        else "ส่งสถานะ AI, เพลง, ทองคำ, Tuya, Timer ไป ESP32 TWINCORE ผ่าน Wi-Fi",
+                        color = if (linked) BkColors.Emerald else BkColors.TextSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+                Switch(
+                    checked = settings.twincoreEnabled,
+                    onCheckedChange = { on -> vm.updateSettings { it.copy(twincoreEnabled = on) } }
+                )
+            }
+            if (settings.twincoreEnabled) {
+                OutlinedButton(
+                    onClick = { vm.sendTwincoreTestPulse() },
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Tv, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("🖥️ ทดสอบส่งข้อมูลไปจอ TWINCORE", fontSize = 11.sp)
+                }
+            }
             if (satPeers.any { it.isOnline() }) {
                 OutlinedButton(
                     onClick = { vm.broadcastAnnouncementToSatellites("ทดสอบระบบประกาศเสียงออกบอร์ดรองทุกตัวในบ้านครับ") },

@@ -1,0 +1,66 @@
+package com.javit.companion
+
+import com.javit.companion.core.satellite.BkTwincoreBridge
+import com.javit.companion.core.satellite.BkTwincorePayload
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BkV27TwincoreTest {
+
+    @Test
+    fun buildsCompactTwincoreUdpJsonPayload() {
+        val payload = BkTwincorePayload(
+            aiState = "DANCING",
+            dnd = false,
+            musicPlaying = true,
+            trackTitle = "Daft Punk - Get Lucky (Official Audio) 🎵",
+            goldThb = 48550,
+            goldChgPct = 0.6234,
+            btcUsd = 94250,
+            oilThb = 35.854,
+            timerSec = 295,
+            timerLabel = "ต้มมาม่า Noodle",
+            satellitesOnline = 2,
+            tuyaSummary = "INDOOR:1,PORCH:0,FRONT:0",
+            toast = "LIGHT INDOOR ON"
+        )
+        val raw = BkTwincoreBridge.buildPacketJson(payload)
+        val o = JSONObject(raw)
+        assertEquals(1, o.getInt("v"))
+        assertEquals("DANCING", o.getString("ai"))
+        assertFalse(o.getBoolean("dnd"))
+        assertTrue(o.getBoolean("music"))
+        assertEquals("Daft Punk - Get Lucky (Off", o.getString("track"))
+        assertEquals(48550, o.getInt("gold"))
+        assertEquals(0.62, o.getDouble("gold_chg"), 0.001)
+        assertEquals(94250, o.getInt("btc"))
+        assertEquals(35.85, o.getDouble("oil"), 0.001)
+        assertEquals(295, o.getInt("timer_sec"))
+        assertEquals("Noodle", o.getString("timer_lbl"))
+        assertEquals(2, o.getInt("sat_on"))
+        assertEquals("INDOOR:1,PORCH:0,FRONT:0", o.getString("tuya"))
+        assertEquals("LIGHT INDOOR ON", o.getString("toast"))
+        assertTrue("Payload should remain compact for ESP32 UDP buffer", raw.length < 350)
+    }
+
+    @Test
+    fun mapsThaiSwitchNamesToCrispAsciiLabels() {
+        assertEquals("INDOOR", BkTwincoreBridge.mapSwitchToAsciiLabel("ไฟในบ้าน", 0))
+        assertEquals("PORCH", BkTwincoreBridge.mapSwitchToAsciiLabel("ไฟระเบียง", 1))
+        assertEquals("FRONT", BkTwincoreBridge.mapSwitchToAsciiLabel("ไฟหน้าบ้าน", 2))
+        assertEquals("AIRCON", BkTwincoreBridge.mapSwitchToAsciiLabel("แอร์ห้องนอน", 3))
+        assertEquals("SW5", BkTwincoreBridge.mapSwitchToAsciiLabel("อุปกรณ์พิเศษ", 4))
+    }
+
+    @Test
+    fun parsesIncomingTwincoreTouchCommands() {
+        assertEquals("double_tap", BkTwincoreBridge.parseIncomingCommand("""{"cmd":"double_tap"}"""))
+        assertEquals("ping", BkTwincoreBridge.parseIncomingCommand("""{"cmd":"PING","ip":"192.168.1.140"}"""))
+        assertNull(BkTwincoreBridge.parseIncomingCommand(""))
+        assertNull(BkTwincoreBridge.parseIncomingCommand("not-json"))
+    }
+}
