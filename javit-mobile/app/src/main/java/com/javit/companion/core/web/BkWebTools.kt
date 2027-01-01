@@ -609,7 +609,7 @@ class BkWebTools(
         else -> "สภาพอากาศปกติ (WMO $code)"
     }
 
-    private companion object {
+    companion object {
         val THAI_CITIES = mapOf(
             "กรุงเทพ" to Triple(13.7563, 100.5018, "กรุงเทพมหานคร"),
             "กทม" to Triple(13.7563, 100.5018, "กรุงเทพมหานคร"),
