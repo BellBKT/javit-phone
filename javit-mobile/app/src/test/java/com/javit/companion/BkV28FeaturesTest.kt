@@ -1,5 +1,8 @@
 package com.javit.companion
 
+import com.javit.companion.core.market.BkMarketClient
+import com.javit.companion.core.market.MarketCandle
+import com.javit.companion.core.market.MarketQuote
 import com.javit.companion.core.web.BkWebTools
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,6 +10,38 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BkV28FeaturesTest {
+
+    @Test
+    fun holidayGoldFallbackTrimsRecentCandlesAndKeepsLiveMeta() {
+        val primaryEmpty = MarketQuote(
+            symbol = "GC=F",
+            label = "GOLD",
+            price = 3588.9,
+            changePct = -0.39,
+            currency = "USD",
+            prevClose = 3603.1,
+            candles = emptyList()
+        )
+        val raw1mo = (1..100).map { i ->
+            MarketCandle(ts = 1_700_000_000L + i * 3600L, open = 3500.0 + i, high = 3510.0 + i, low = 3495.0 + i, close = 3505.0 + i)
+        }
+        val fallback = MarketQuote(
+            symbol = "GC=F",
+            label = "GOLD",
+            price = 3588.9,
+            changePct = -2.1,
+            currency = "USD",
+            prevClose = 3665.8,
+            candles = raw1mo,
+            rangeLabel = "1M · 1H"
+        )
+        val merged = BkMarketClient.trimToRecentCandles(fallback, 48, primaryEmpty)
+        assertEquals(48, merged.candles.size)
+        assertEquals(3588.9, merged.price, 0.001)
+        assertEquals(3603.1, merged.prevClose, 0.001)
+        assertEquals(-0.39, merged.changePct, 0.001)
+        assertEquals(raw1mo.last().ts, merged.candles.last().ts)
+    }
 
     @Test
     fun extractsBangchakThaiAndEnglishOilPrices() {

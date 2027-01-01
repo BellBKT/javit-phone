@@ -128,9 +128,14 @@ class BkMarketClient(
         }
     }
 
-    private fun fetchYahooChart(symbol: String): MarketQuote? {
+    private fun fetchYahooChartRaw(
+        symbol: String,
+        range: String,
+        interval: String,
+        rangeLabel: String
+    ): MarketQuote? {
         val enc = URLEncoder.encode(symbol, "UTF-8")
-        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=5d&interval=1h"
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$enc?range=$range&interval=$interval"
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
@@ -139,8 +144,24 @@ class BkMarketClient(
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val text = resp.body?.string().orEmpty()
-            return parseYahooChartJson(symbol, text)
+            return parseYahooChartJson(symbol, text)?.copy(rangeLabel = rangeLabel)
         }
+    }
+
+    private fun fetchYahooChart(symbol: String): MarketQuote? {
+        val primary = fetchYahooChartRaw(symbol, "5d", "1h", "5D · 1H")
+        if (primary != null && primary.candles.size >= 2) return primary
+
+        // Holiday / weekend fallback (e.g. COMEX GC=F returns 0 candles on 5d/1h during holidays)
+        val fallback1h = fetchYahooChartRaw(symbol, "1mo", "1h", "1M · 1H")
+            ?.let { trimToRecentCandles(it, 48, primary) }
+        if (fallback1h != null && fallback1h.candles.size >= 2) return fallback1h
+
+        val fallback1d = fetchYahooChartRaw(symbol, "1mo", "1d", "1M · 1D")
+            ?.let { trimToRecentCandles(it, 30, primary) }
+        if (fallback1d != null && fallback1d.candles.size >= 2) return fallback1d
+
+        return primary ?: fallback1h ?: fallback1d
     }
 
     fun toSatelliteJson(): JSONObject {
@@ -281,6 +302,31 @@ class BkMarketClient(
             "ETH-USD" -> "ETH"
             "^SET.BK" -> "SET"
             else -> symbol.uppercase(Locale.US).removeSuffix(".BK")
+        }
+
+        /** Keeps the most recent N candles from a 1mo holiday fallback while preserving live 5d price/change. */
+        fun trimToRecentCandles(
+            fallback: MarketQuote,
+            maxCandles: Int,
+            primary: MarketQuote? = null
+        ): MarketQuote {
+            val recent = if (fallback.candles.size > maxCandles) {
+                fallback.candles.takeLast(maxCandles)
+            } else {
+                fallback.candles
+            }
+            val spark = recent.map { it.close }
+            val hi = recent.maxOfOrNull { it.high } ?: fallback.periodHigh
+            val lo = recent.minOfOrNull { it.low } ?: fallback.periodLow
+            return fallback.copy(
+                price = primary?.price?.takeIf { it > 0.0 } ?: fallback.price,
+                prevClose = primary?.prevClose?.takeIf { it > 0.0 } ?: fallback.prevClose,
+                changePct = if (primary != null && primary.price > 0.0) primary.changePct else fallback.changePct,
+                candles = recent,
+                sparkline = if (spark.isNotEmpty()) spark else fallback.sparkline,
+                periodHigh = hi,
+                periodLow = lo
+            )
         }
 
         fun parseYahooChartJson(symbol: String, rawJson: String): MarketQuote? {

@@ -228,6 +228,12 @@ fun BkMarketChartOverlay(
                         rangeLabel = activeQuote.rangeLabel,
                         chartHeight = 132.dp
                     )
+                } else {
+                    Text(
+                        "กำลังโหลดแท่งเทียนราคาตลาด — กดปุ่มรีเฟรชด้านบนเพื่ออัปเดต",
+                        color = BkColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
