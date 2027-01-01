@@ -55,6 +55,7 @@ import com.javit.companion.core.routines.BkRoutineStore
 import com.javit.companion.core.scheduler.BkClockAlarm
 import com.javit.companion.core.scheduler.BkCountdownTimer
 import com.javit.companion.core.scheduler.BkTimerAlarmHelper
+import com.javit.companion.core.satellite.BkSatellitePreRollQueue
 import com.javit.companion.core.satellite.BkSatelliteWavFallback
 import com.javit.companion.core.satellite.BkTwincoreBridge
 import com.javit.companion.core.satellite.BkTwincorePayload
@@ -442,6 +443,15 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var liveQuotaBlockedUntilMs: Long = 0L
     private val satFallbackBuf = BkSatelliteWavFallback.UtteranceBuffer()
+    private val satPreRoll = BkSatellitePreRollQueue()
+    @Volatile
+    private var satPendingStreamEnd: Boolean = false
+    @Volatile
+    private var lastSatAudioSentMs: Long = 0L
+    @Volatile
+    private var lastSatTurnEndMs: Long = 0L
+    @Volatile
+    private var lastSatStartCtrlMs: Long = 0L
     @Volatile
     private var lastLiveActivityMs: Long = 0L
     @Volatile
@@ -466,7 +476,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         sentryFilesProvider = { cameraEngine.listSentryFiles() },
         statusProvider = {
             JSONObject()
-                .put("version", "2.7.0")
+                .put("version", "2.7.1")
                 .put("liveModel", liveActiveModel.value)
                 .put("liveState", liveState.value.name)
                 .put("weather", _homeWeatherBadge.value)
@@ -576,12 +586,36 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         val coreMem = memoryStore.buildCorePromptSummary(700)
         val memBlock = if (coreMem.isNotEmpty()) "\nความจำสำคัญเกี่ยวกับผู้ใช้:\n$coreMem\n" else ""
         val tuyaHint = if (smartHome.configured()) {
-            "คุณควบคุมไฟบ้าน/แอร์ Tuya ได้ด้วย tool smart_home เท่านั้น — ห้ามเรียก open_screen(screen=\"smart_home\") เมื่อผู้ใช้แค่สั่งเปิดหรือปิดไฟ (ให้คงอยู่หน้าหุ่นยนต์หลักไว้ เว้นแต่ผู้ใช้สั่งชัดเจนว่า 'เปิดหน้าไฟบ้าน' หรือ 'ขอดูหน้าควบคุมไฟ')"
+            val tuyaDevs = smartHome.state.value.devices.filter {
+                (it.isSwitchable() || it.isAc()) &&
+                    !it.name.contains("gateway", ignoreCase = true) &&
+                    !it.name.contains("hub", ignoreCase = true)
+            }
+            val listSummary = if (tuyaDevs.isNotEmpty()) {
+                val items = tuyaDevs.flatMap { d ->
+                    val ch = d.channels.coerceAtLeast(1)
+                    if (ch == 1) {
+                        listOf("${d.name}(id=${d.id},ch=1,${if (d.isOn(1)) "ON" else "OFF"})")
+                    } else {
+                        (1..ch).map { c ->
+                            val lbl = d.channelNames[c]?.ifBlank { null } ?: "${d.name}#$c"
+                            "$lbl(id=${d.id},ch=$c,${if (d.isOn(c)) "ON" else "OFF"})"
+                        }
+                    }
+                }.take(10).joinToString(", ")
+                " รายชื่ออุปกรณ์ไฟบ้านที่มีจริงตอนนี้: [$items] (เรียก smart_home สั่งเปิด/ปิดได้เลยทันทีไม่ต้องเสียเวลา list ซ้ำ)."
+            } else ""
+            "คุณควบคุมไฟบ้าน/แอร์ Tuya ได้ด้วย tool smart_home เท่านั้น — ห้ามเรียก open_screen(screen=\"smart_home\") เมื่อผู้ใช้แค่สั่งเปิดหรือปิดไฟ (ให้คงอยู่หน้าหุ่นยนต์หลักไว้ เว้นแต่ผู้ใช้สั่งชัดเจนว่า 'เปิดหน้าไฟบ้าน' หรือ 'ขอดูหน้าควบคุมไฟ').$listSummary"
         } else {
             "คุณเปิดหน้าสวิตช์ไฟด้วย open_screen(screen=\"smart_home\") ได้เฉพาะเมื่อผู้ใช้ขอดูหน้าไฟบ้าน"
         }
+        val savedCams = BkEzvizCameraHelper.parseCamerasJson(s.ezvizCamerasJson)
+        val camListHint = if (savedCams.isNotEmpty()) {
+            val camNames = savedCams.joinToString(", ") { "\"${it.name}\"" }
+            " กล้องวงจรปิดที่มีจริงในบ้านตอนนี้มี ${savedCams.size} ตัวคือ [$camNames] — เวลาผู้ใช้สั่งเปิด/สลับ/ดูกล้อง ให้จับคู่เข้าชื่อที่มีจริงนี้เท่านั้นและใช้ชื่อที่เปิดจริงในการตอบ."
+        } else ""
         val voiceRule = if (forLiveVoice) {
-            "ภาษาหลักคือภาษาไทย: ฟังและตอบเป็นภาษาไทยที่ชัดเจน เป็นธรรมชาติ น้ำเสียงสม่ำเสมอ ไม่ต้องอ่านเครื่องหมาย markdown หรือชื่อ tool ออกเสียง."
+            "ภาษาหลักคือภาษาไทย (และคำศัพท์ภาษาอังกฤษเท่านั้น — ห้ามถอดเสียงเป็นภาษาเวียดนาม เกาหลี จีน หรือภาษาอื่นเด็ดขาด หากเสียงพูดไม่ชัดให้ตีความเป็นคำสั่งภาษาไทยที่ใกล้เคียงกับอุปกรณ์ในบ้าน เช่น เปิดไฟ ปิดไฟ กล้องร้าน กล้องศาลา เปิดเพลง). ฟังและตอบเป็นภาษาไทยที่ชัดเจน เป็นธรรมชาติ น้ำเสียงสม่ำเสมอ ไม่ต้องอ่านเครื่องหมาย markdown หรือชื่อ tool ออกเสียง."
         } else {
             "ตอบเป็นภาษาไทยชัดเจน อ่านง่าย."
         }
@@ -590,10 +624,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
         val roomHint = if (activeRoom.isNotBlank()) {
             " ขณะนี้ผู้ใช้เรียกจากบอร์ดรองในห้อง \"$activeRoom\" — หากสั่งเปิด/ปิดไฟหรือแอร์โดยไม่ได้ระบุชื่อห้อง ให้เลือกสั่งอุปกรณ์ในห้อง \"$activeRoom\" ก่อนเป็นอันดับแรก."
         } else ""
-        return "คุณคือ \"$aiName\" ผู้ช่วย AI ประจำเครื่องบนมือถือ Xiaomi 11T Pro (100% Phone-First) บุคลิก: $styleText $genderRule เวลาปัจจุบัน: $now. $userHint $cityHint$roomHint $voiceRule\n" +
+        return "คุณคือ \"$aiName\" ผู้ช่วย AI ประจำเครื่องบนมือถือ Xiaomi 11T Pro (100% Phone-First) บุคลิก: $styleText $genderRule เวลาปัจจุบัน: $now. $userHint $cityHint$roomHint$camListHint $voiceRule\n" +
             "กฎสำคัญมาก (ห้ามละเมิด):\n" +
             "1) คำถามความรู้ทั่วไปทุกเรื่อง (วิทยาศาสตร์ ประวัติศาสตร์ อาหาร การงาน โค้ด คำแนะนำ แปลภาษา ฯลฯ) ให้ตอบจากความรู้ AI ของคุณอย่างละเอียดและฉลาดทันที ห้ามปฏิเสธว่าไม่มีระบบนี้เด็ดขาด!\n" +
             "2) คำถามข้อมูลสด/ควบคุมเครื่อง ให้เรียก tool ที่เกี่ยวข้องทันที ห้ามเดาและห้ามบอกว่ายังไม่ได้เชื่อมต่อ:\n" +
+            "3) กฎเหล็กห้ามมโน: ทุกครั้งที่ผู้ใช้สั่งเปิด/ปิดไฟ, เปิด/สลับ/ปิดกล้อง, เปิด/หยุดเพลง, ตั้งเวลา หรือควบคุมอุปกรณ์ คุณต้องเรียก Tool จริงในเทิร์นนั้นทุกครั้ง! ห้ามตอบว่า 'เปิดให้แล้ว/ปิดให้แล้ว/สลับให้แล้ว' หากยังไม่ได้เรียก Tool สำเร็จในเทิร์นนี้เด็ดขาด!\n" +
             "- get_weather: สภาพอากาศสด พยากรณ์ 5 วัน และ PM2.5 (ใช้พิกัด GPS จริงของมือถืออัตโนมัติ)\n" +
             "- get_oil_price / get_market_quote / convert_currency / get_news / web_search / calculate\n" +
             "- ir_remote: สั่งรีโมตอินฟราเรด IR Blaster ในตัวเครื่อง (ทีวี Samsung/LG/Sony/TCL, พัดลม Hatari, แอร์รุ่นเก่า)\n" +
@@ -653,11 +688,23 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                         val pre = liveAudio.drainPreRoll()
                         for (chunk in pre) liveClient.sendAudio16k(chunk, chunk.size)
                     }
+                    // Flush any buffered satellite speech captured during the ~700-800ms WebSocket handshake!
+                    val satPre = satPreRoll.drain()
+                    if (satPre.isNotEmpty()) {
+                        eventLog.info("SAT", "Flushed ${satPre.size} pre-roll audio chunks to Gemini Live")
+                        for (chunk in satPre) liveClient.sendAudio16k(chunk, chunk.size)
+                    }
+                    if (satPendingStreamEnd) {
+                        satPendingStreamEnd = false
+                        liveClient.sendAudioStreamEnd()
+                    }
                 }
 
                 override fun onAudio24k(pcm: ShortArray) {
-                    lastLiveActivityMs = System.currentTimeMillis()
+                    val now = System.currentTimeMillis()
+                    lastLiveActivityMs = now
                     if (satelliteHub.activePeerIp() != null) {
+                        lastSatAudioSentMs = now
                         satelliteHub.sendSpeaker24kToActive(pcm)
                     }
                     if (satelliteHub.shouldMirrorOnPhone()) {
@@ -686,7 +733,11 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 override fun onTurnComplete() {
-                    lastLiveActivityMs = System.currentTimeMillis()
+                    val now = System.currentTimeMillis()
+                    lastLiveActivityMs = now
+                    if (satelliteHub.activePeerIp() != null) {
+                        lastSatTurnEndMs = now
+                    }
                     satelliteHub.sendCtrlToActive(SatelliteProtocol.CTRL_SPEAK_END)
                     val uText = inTranscriptBuf.toString().trim()
                     val aText = outTranscriptBuf.toString().trim()
@@ -1300,9 +1351,19 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleSatelliteCtrl(ip: String, code: Byte) {
-        lastLiveActivityMs = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        lastLiveActivityMs = now
         when (code) {
             SatelliteProtocol.CTRL_START -> {
+                // Guard against duplicate Follow-Up START talking bursts and post-reply speaker echo on satellites
+                if (liveClient.isReady() && (now - lastSatTurnEndMs) < 750L) {
+                    eventLog.info("SAT", "Ignored post-reply echo START from $ip (${now - lastSatTurnEndMs}ms)")
+                    return
+                }
+                if (liveClient.isConnectingOrReady() && (now - lastSatStartCtrlMs) < 800L) {
+                    return
+                }
+                lastSatStartCtrlMs = now
                 val room = satelliteRoomFor(ip)
                 eventLog.info("SAT", "Satellite $ip${if (room.isNotBlank()) " [$room]" else ""} START talking")
                 // Wake phone out of NightStand screensaver back to 3D Robot immediately when a satellite wakes!
@@ -1320,11 +1381,13 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 liveAudio.setStandbyGate(false)
                 liveAudio.setMicMuted(true)
                 // A1: Only open Gemini Live if not ALREADY connecting or ready (prevents double-connect race!)
-                if (System.currentTimeMillis() < liveQuotaBlockedUntilMs) {
+                if (now < liveQuotaBlockedUntilMs) {
                     // Quota 429 fallback mode: buffer 16kHz satellite speech for Flash Lite REST + Capy TTS!
                     satFallbackBuf.reset()
                     eventLog.info("SAT", "Satellite $ip using 429 fallback voice buffer")
                 } else if (!liveClient.isConnectingOrReady() && _hasApiKey.value) {
+                    satPreRoll.clear()
+                    satPendingStreamEnd = false
                     sfx.play(BkSfxKind.SATELLITE)
                     startLiveSession(withPhoneMic = false)
                 } else if (liveClient.isReady() && room.isNotBlank()) {
@@ -1333,16 +1396,25 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
                 liveAudio.flushSpeaker()
             }
             SatelliteProtocol.CTRL_STOP -> {
-                if (System.currentTimeMillis() < liveQuotaBlockedUntilMs && !liveClient.isReady()) {
+                if (now < liveQuotaBlockedUntilMs && !liveClient.isReady()) {
                     val samples = satFallbackBuf.drainSamples()
                     if (samples.size >= 4_000) {
                         handleSatellite429FallbackAudio(ip, samples)
                     }
-                } else {
+                } else if (liveClient.isReady()) {
+                    val pre = satPreRoll.drain()
+                    for (chunk in pre) liveClient.sendAudio16k(chunk, chunk.size)
                     liveClient.sendAudioStreamEnd()
+                } else if (liveClient.isConnectingOrReady()) {
+                    // User finished a short command before WebSocket handshake completed -> flush + end onReady!
+                    satPendingStreamEnd = true
                 }
             }
             SatelliteProtocol.CTRL_INTERRUPT -> {
+                lastSatAudioSentMs = 0L
+                lastSatTurnEndMs = 0L
+                satPreRoll.clear()
+                satPendingStreamEnd = false
                 liveAudio.setStandbyGate(false)
                 liveAudio.setMicMuted(true)
                 liveAudio.flushSpeaker()
@@ -1628,12 +1700,23 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             onMic16k = { _, pcm ->
                 liveAudio.setStandbyGate(false)
                 liveAudio.setMicMuted(true)
+                val now = System.currentTimeMillis()
+                // Suppress brief post-reply speaker echo tail so satellite doesn't feed its own voice back to AI
+                if (lastSatTurnEndMs > 0L && (now - lastSatTurnEndMs) < 550L) {
+                    return@attachCallbacks
+                }
                 if (liveClient.isReady()) {
+                    val pre = satPreRoll.drain()
+                    for (chunk in pre) liveClient.sendAudio16k(chunk, chunk.size)
                     liveClient.sendAudio16k(pcm, pcm.size)
-                } else if (System.currentTimeMillis() < liveQuotaBlockedUntilMs) {
+                } else if (now < liveQuotaBlockedUntilMs) {
                     satFallbackBuf.append(pcm)
-                } else if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
-                    startLiveSession(withPhoneMic = false)
+                } else {
+                    // Buffer satellite audio during the ~700-800ms Gemini Live WebSocket handshake!
+                    satPreRoll.offer(pcm)
+                    if (_hasApiKey.value && !liveClient.isConnectingOrReady()) {
+                        startLiveSession(withPhoneMic = false)
+                    }
                 }
             }
         )
@@ -1651,7 +1734,7 @@ class JavitViewModel(application: Application) : AndroidViewModel(application) {
             eventLog.append(level, tag, msg, ms)
         }
 
-        eventLog.info("SYSTEM", "BK v2.7.0 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
+        eventLog.info("SYSTEM", "BK v2.7.1 started liveModel=${initCfg.preferredModel} theme=${initCfg.hudTheme} avatars=${avatarCatalog.avatars.value.size} offlineTts=${initCfg.offlineTtsEngine}")
 
         // 1.5-second lightweight TWINCORE 3-Screen + WS2812 UDP Telemetry Broadcaster (UDP :37022)
         viewModelScope.launch(Dispatchers.IO) {

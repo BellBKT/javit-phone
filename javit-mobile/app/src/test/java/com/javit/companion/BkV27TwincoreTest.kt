@@ -1,5 +1,8 @@
 package com.javit.companion
 
+import com.javit.companion.core.camera.BkEzvizCameraHelper
+import com.javit.companion.core.camera.BkIpCamera
+import com.javit.companion.core.satellite.BkSatellitePreRollQueue
 import com.javit.companion.core.satellite.BkTwincoreBridge
 import com.javit.companion.core.satellite.BkTwincorePayload
 import org.json.JSONObject
@@ -62,5 +65,35 @@ class BkV27TwincoreTest {
         assertEquals("ping", BkTwincoreBridge.parseIncomingCommand("""{"cmd":"PING","ip":"192.168.1.140"}"""))
         assertNull(BkTwincoreBridge.parseIncomingCommand(""))
         assertNull(BkTwincoreBridge.parseIncomingCommand("not-json"))
+    }
+
+    @Test
+    fun satellitePreRollQueuePreservesOrderAndRespectsBound() {
+        val q = BkSatellitePreRollQueue(maxSamples = 640)
+        q.offer(ShortArray(320) { 1 })
+        q.offer(ShortArray(320) { 2 })
+        assertEquals(640, q.sampleCount())
+        // Third chunk evicts oldest chunk (value 1) -> keeps [2, 3]
+        q.offer(ShortArray(320) { 3 })
+        assertEquals(640, q.sampleCount())
+        val drained = q.drain()
+        assertEquals(2, drained.size)
+        assertEquals(2.toShort(), drained[0][0])
+        assertEquals(3.toShort(), drained[1][0])
+        assertEquals(0, q.sampleCount())
+    }
+
+    @Test
+    fun fuzzyThaiCameraMatcherResolvesSttSlipsAccurately() {
+        val cams = listOf(
+            BkIpCamera(id = "shop", name = "ร้าน", ip = "192.168.1.116"),
+            BkIpCamera(id = "sala", name = "ศาลา", ip = "192.168.1.114")
+        )
+        // Real captured STT slip: "เป็นกล้องสาขา" -> must match "ศาลา", NOT fall back to "ร้าน"!
+        assertEquals("sala", BkEzvizCameraHelper.findByVoiceQuery(cams, "เป็นกล้องสาขา")?.id)
+        assertEquals("sala", BkEzvizCameraHelper.findByVoiceQuery(cams, "กล้องสลา")?.id)
+        assertEquals("sala", BkEzvizCameraHelper.findByVoiceQuery(cams, "สลับเป็นกล้องศาลา")?.id)
+        assertEquals("shop", BkEzvizCameraHelper.findByVoiceQuery(cams, "กล้องร้าน")?.id)
+        assertEquals("shop", BkEzvizCameraHelper.findByVoiceQuery(cams, "เปิดกล้องล้าน")?.id)
     }
 }

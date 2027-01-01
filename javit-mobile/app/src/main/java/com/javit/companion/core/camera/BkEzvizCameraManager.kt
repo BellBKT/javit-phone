@@ -176,8 +176,90 @@ object BkEzvizCameraHelper {
         if (cameras.isEmpty()) return null
         val q = query.trim().lowercase()
         if (q.isEmpty()) return cameras.first()
-        return cameras.firstOrNull { it.name.lowercase() == q }
-            ?: cameras.firstOrNull { q.contains(it.name.lowercase()) || it.name.lowercase().contains(q) }
-            ?: cameras.first()
+
+        // 1. Exact or direct substring match
+        cameras.firstOrNull { it.name.lowercase() == q }?.let { return it }
+        cameras.firstOrNull { q.contains(it.name.lowercase()) || it.name.lowercase().contains(q) }?.let { return it }
+
+        // 2. Strip Thai filler words + phonetic normalization + edit-distance fuzzy match
+        //    Handles common STT slips like "เป็นกล้องสาขา" / "กล้องสลา" -> "ศาลา", "กล้องล้าน" -> "ร้าน"
+        val cleanQ = normalizeThaiPhonetic(stripCameraFiller(q))
+        if (cleanQ.isNotEmpty()) {
+            var bestCam: BkIpCamera? = null
+            var bestScore = 0.0
+            for (cam in cameras) {
+                val cleanName = normalizeThaiPhonetic(stripCameraFiller(cam.name.lowercase()))
+                if (cleanName.isEmpty()) continue
+                if (cleanQ == cleanName || cleanQ.contains(cleanName) || cleanName.contains(cleanQ)) {
+                    return cam
+                }
+                val dist = levenshtein(cleanQ, cleanName)
+                val maxLen = maxOf(cleanQ.length, cleanName.length)
+                val score = 1.0 - (dist.toDouble() / maxLen.toDouble())
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCam = cam
+                }
+            }
+            if (bestCam != null && bestScore >= 0.45) {
+                return bestCam
+            }
+        }
+        return cameras.first()
+    }
+
+    internal fun stripCameraFiller(raw: String): String {
+        var s = raw.trim().lowercase()
+        val fillers = listOf(
+            "เปิดดู", "เปิด", "สลับเป็น", "สลับไปที่", "สลับไป", "สลับ", "เปลี่ยนเป็น", "เปลี่ยนไป",
+            "ดู", "กล้องวงจรปิด", "กล้อง", "มุม", "ห้อง", "ให้หน่อย", "หน่อย", "ครับ", "ค่ะ", "คะ", "เป็น", "ไปที่"
+        )
+        for (f in fillers) s = s.replace(f, "")
+        return s.replace(" ", "").trim()
+    }
+
+    /** Normalizes Thai sound-alike consonants & removes tone marks for resilient voice matching. */
+    internal fun normalizeThaiPhonetic(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            when (ch) {
+                // Drop Thai tone marks & silent markers
+                '\u0E48', '\u0E49', '\u0E4A', '\u0E4B', '\u0E4C', '\u0E47' -> Unit
+                // Group Thai homophone consonants
+                'ศ', 'ษ', 'ส', 'ซ' -> sb.append('ส')
+                'ข', 'ฃ', 'ค', 'ฅ', 'ฆ' -> sb.append('ค')
+                'ล', 'ร', 'ฬ' -> sb.append('ล')
+                'ท', 'ธ', 'ฑ', 'ฒ', 'ถ', 'ฐ' -> sb.append('ท')
+                'พ', 'ภ', 'ผ' -> sb.append('พ')
+                'น', 'ณ' -> sb.append('น')
+                'ต', 'ฏ' -> sb.append('ต')
+                'ด', 'ฎ' -> sb.append('ด')
+                'ช', 'ฉ', 'ฌ' -> sb.append('ช')
+                'ย', 'ญ' -> sb.append('ย')
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun levenshtein(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var prev = IntArray(b.length + 1) { it }
+        var curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = minOf(
+                    prev[j] + 1,
+                    curr[j - 1] + 1,
+                    prev[j - 1] + cost
+                )
+            }
+            val tmp = prev; prev = curr; curr = tmp
+        }
+        return prev[b.length]
     }
 }
