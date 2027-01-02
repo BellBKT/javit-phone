@@ -33,8 +33,8 @@
 #include "javit_frames.h"
 
 // ---------------- SETTINGS YOU MAY EDIT ----------------
-const char* WIFI_SSID = "Ais_Fiber_2.4";
-const char* WIFI_PASS = "68618638";
+const char* WIFI_SSID = "YOUR_WIFI_SSID";
+const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
 const uint16_t PC_UDP_PORT = 37021;
 const uint16_t BK_UDP_PORT = 37022;
 const uint16_t BK_CMD_PORT = 37023;
